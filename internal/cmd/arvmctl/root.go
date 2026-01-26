@@ -21,10 +21,19 @@ GitHub Actions runner orchestrator.`,
 	Version: version.Version,
 }
 
+var versionCmd = &cobra.Command{
+	Use:   "version",
+	Short: "Print version information",
+	Run: func(cmd *cobra.Command, args []string) {
+		fmt.Println(version.Info())
+	},
+}
+
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&serverURL, "server", "s", "http://localhost:8443", "arvm server URL")
 	rootCmd.PersistentFlags().StringVarP(&apiToken, "token", "t", "", "API token for authentication")
 	rootCmd.SetVersionTemplate(fmt.Sprintf("%s\n", version.Info()))
+	rootCmd.AddCommand(versionCmd)
 }
 
 // Execute runs the root command.

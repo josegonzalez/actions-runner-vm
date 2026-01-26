@@ -21,9 +21,18 @@ Orbstack Machines, and LXD Clusters.`,
 	Version: version.Version,
 }
 
+var versionCmd = &cobra.Command{
+	Use:   "version",
+	Short: "Print version information",
+	Run: func(cmd *cobra.Command, args []string) {
+		fmt.Println(version.Info())
+	},
+}
+
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "", "config file path")
 	rootCmd.SetVersionTemplate(fmt.Sprintf("%s\n", version.Info()))
+	rootCmd.AddCommand(versionCmd)
 }
 
 // Execute runs the root command.
