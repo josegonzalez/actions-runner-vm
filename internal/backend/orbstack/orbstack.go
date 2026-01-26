@@ -1,0 +1,230 @@
+// Package orbstack implements the Orbstack backend.
+package orbstack
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+// Backend implements the Orbstack backend using the orb CLI.
+type Backend struct {
+	name string
+	cfg  config.BackendConfig
+	log  *logging.Logger
+}
+
+// New creates a new Orbstack backend.
+func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
+	return &Backend{
+		name: cfg.Name,
+		cfg:  cfg,
+		log:  log,
+	}, nil
+}
+
+func (b *Backend) Type() types.BackendType {
+	return types.BackendOrbstack
+}
+
+func (b *Backend) Name() string {
+	return b.name
+}
+
+func (b *Backend) Initialize(ctx context.Context) error {
+	// Check if orb CLI is available
+	cmd := exec.CommandContext(ctx, "orb", "version")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("orb CLI not available: %w", err)
+	}
+	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("Orbstack initialized")
+	return nil
+}
+
+func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
+	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Orbstack machine")
+
+	// Create the machine using orb create
+	args := []string{"create", "-a", "amd64", spec.Image, spec.Name}
+	cmd := exec.CommandContext(ctx, "orb", args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create machine: %w, output: %s", err, string(output))
+	}
+
+	// Get machine info
+	instance, err := b.Get(ctx, spec.Name)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get machine info: %w", err)
+	}
+
+	return instance, nil
+}
+
+type orbMachine struct {
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	Distro  string `json:"distro"`
+	Arch    string `json:"arch"`
+	Default bool   `json:"default"`
+}
+
+func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
+	cmd := exec.CommandContext(ctx, "orb", "list", "-f", "json")
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list machines: %w", err)
+	}
+
+	var machines []orbMachine
+	if err := json.Unmarshal(output, &machines); err != nil {
+		return nil, fmt.Errorf("failed to parse machine list: %w", err)
+	}
+
+	for _, m := range machines {
+		if m.Name == id {
+			status := types.StatusStopped
+			if m.State == "running" {
+				status = types.StatusRunning
+			} else if m.State == "starting" {
+				status = types.StatusStarting
+			}
+
+			return &types.Instance{
+				ID:         m.Name,
+				Name:       m.Name,
+				Status:     status,
+				BackendRef: m.Name,
+			}, nil
+		}
+	}
+
+	return nil, fmt.Errorf("machine not found: %s", id)
+}
+
+func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
+	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Orbstack machine")
+
+	args := []string{"delete", id}
+	if force {
+		args = append(args, "-f")
+	}
+
+	cmd := exec.CommandContext(ctx, "orb", args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to delete machine: %w, output: %s", err, string(output))
+	}
+	return nil
+}
+
+func (b *Backend) Start(ctx context.Context, id string) error {
+	cmd := exec.CommandContext(ctx, "orb", "start", id)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to start machine: %w, output: %s", err, string(output))
+	}
+	return nil
+}
+
+func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
+	args := []string{"stop", id}
+	cmd := exec.CommandContext(ctx, "orb", args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to stop machine: %w, output: %s", err, string(output))
+	}
+	return nil
+}
+
+func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin io.Reader) (*types.ExecResult, error) {
+	args := append([]string{"run", id}, cmdArgs...)
+	cmd := exec.CommandContext(ctx, "orb", args...)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			return nil, err
+		}
+	}
+
+	return &types.ExecResult{
+		Stdout:   stdout.String(),
+		Stderr:   stderr.String(),
+		ExitCode: exitCode,
+	}, nil
+}
+
+func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		instance, err := b.Get(ctx, id)
+		if err != nil {
+			time.Sleep(time.Second)
+			continue
+		}
+
+		if instance.Status == types.StatusRunning {
+			// Try to run a simple command to verify it's really ready
+			result, err := b.Exec(ctx, id, []string{"echo", "ready"}, nil)
+			if err == nil && result.ExitCode == 0 {
+				return nil
+			}
+		}
+
+		time.Sleep(time.Second)
+	}
+
+	return fmt.Errorf("timeout waiting for machine to be ready")
+}
+
+func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
+	// Orbstack doesn't have a native log streaming, return empty reader
+	return io.NopCloser(strings.NewReader("")), nil
+}
+
+func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
+	// Read content
+	content, err := io.ReadAll(src)
+	if err != nil {
+		return fmt.Errorf("failed to read source: %w", err)
+	}
+
+	// Use cat to write the file via stdin
+	args := []string{"run", id, "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
+	cmd := exec.CommandContext(ctx, "orb", args...)
+	cmd.Stdin = bytes.NewReader(content)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
+	}
+	return nil
+}

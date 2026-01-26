@@ -1,0 +1,672 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoad_YAML(t *testing.T) {
+	content := `
+global:
+  log_level: debug
+  data_dir: /tmp/arvm
+  max_concurrent_runners: 25
+
+github:
+  app_id: 12345
+  installation_id: 67890
+  private_key: "test-key"
+  scope:
+    type: organization
+    name: test-org
+
+backends:
+  - name: test-backend
+    type: orbstack
+
+pools:
+  - name: test-pool
+    backend: test-backend
+    labels:
+      - self-hosted
+      - linux
+    instance:
+      image: ubuntu:22.04
+      cpus: 4
+      memory_mb: 8192
+    max_runners: 5
+    ephemeral: true
+
+api:
+  listen: "127.0.0.1:8080"
+  auth:
+    mode: none
+
+database:
+  path: /tmp/arvm/test.db
+`
+
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Failed to load config: %v", err)
+	}
+
+	if cfg.Global.LogLevel != "debug" {
+		t.Errorf("Expected log_level=debug, got %s", cfg.Global.LogLevel)
+	}
+	if cfg.Global.MaxConcurrentRunners != 25 {
+		t.Errorf("Expected max_concurrent_runners=25, got %d", cfg.Global.MaxConcurrentRunners)
+	}
+	if cfg.GitHub.AppID != 12345 {
+		t.Errorf("Expected app_id=12345, got %d", cfg.GitHub.AppID)
+	}
+	if len(cfg.Backends) != 1 {
+		t.Errorf("Expected 1 backend, got %d", len(cfg.Backends))
+	}
+	if len(cfg.Pools) != 1 {
+		t.Errorf("Expected 1 pool, got %d", len(cfg.Pools))
+	}
+	if cfg.Pools[0].Enabled != true {
+		t.Error("Expected pool to be enabled by default")
+	}
+}
+
+func TestLoad_TOML(t *testing.T) {
+	content := `
+[global]
+log_level = "info"
+data_dir = "/tmp/arvm"
+max_concurrent_runners = 10
+
+[github]
+app_id = 123
+installation_id = 456
+private_key = "test"
+
+[github.scope]
+type = "repository"
+name = "owner/repo"
+
+[[backends]]
+name = "backend1"
+type = "incus-vm"
+
+[[pools]]
+name = "pool1"
+backend = "backend1"
+labels = ["self-hosted"]
+
+[pools.instance]
+image = "ubuntu:22.04"
+
+[api]
+listen = "0.0.0.0:8443"
+
+[api.auth]
+mode = "required"
+`
+
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Failed to load config: %v", err)
+	}
+
+	if cfg.GitHub.Scope.Type != "repository" {
+		t.Errorf("Expected scope type=repository, got %s", cfg.GitHub.Scope.Type)
+	}
+}
+
+func TestLoad_JSON(t *testing.T) {
+	content := `{
+	"global": {
+		"log_level": "warn",
+		"data_dir": "/var/lib/arvm"
+	},
+	"github": {
+		"app_id": 111,
+		"installation_id": 222,
+		"private_key": "key",
+		"scope": {
+			"type": "organization",
+			"name": "myorg"
+		}
+	},
+	"backends": [
+		{"name": "b1", "type": "lxd"}
+	],
+	"pools": [
+		{"name": "p1", "backend": "b1", "labels": ["test"]}
+	]
+}`
+
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Failed to load config: %v", err)
+	}
+
+	if cfg.Global.LogLevel != "warn" {
+		t.Errorf("Expected log_level=warn, got %s", cfg.Global.LogLevel)
+	}
+}
+
+func TestLoad_InvalidPath(t *testing.T) {
+	_, err := Load("/nonexistent/path/config.yaml")
+	if err == nil {
+		t.Error("Expected error for nonexistent file")
+	}
+}
+
+func TestLoad_EmptyPath(t *testing.T) {
+	_, err := Load("")
+	if err == nil {
+		t.Error("Expected error for empty path")
+	}
+}
+
+func TestLoad_UnsupportedFormat(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.xml")
+	if err := os.WriteFile(cfgPath, []byte("<config/>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Load(cfgPath)
+	if err == nil {
+		t.Error("Expected error for unsupported format")
+	}
+}
+
+func TestLoad_InvalidYAML(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("invalid: yaml: content:"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Load(cfgPath)
+	if err == nil {
+		t.Error("Expected error for invalid YAML")
+	}
+}
+
+func TestValidate_Valid(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope: ScopeConfig{
+				Type: "organization",
+				Name: "test-org",
+			},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+		},
+		Pools: []PoolConfig{
+			{Name: "p1", Backend: "b1", Labels: []string{"test"}},
+		},
+		API: APIConfig{
+			Auth: AuthConfig{Mode: "none"},
+		},
+	}
+
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Expected valid config, got error: %v", err)
+	}
+}
+
+func TestValidate_MissingAppID(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			InstallationID: 456,
+			PrivateKey:     "test",
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for missing app_id")
+	}
+}
+
+func TestValidate_MissingPrivateKey(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for missing private key")
+	}
+}
+
+func TestValidate_InvalidScopeType(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope: ScopeConfig{
+				Type: "invalid",
+				Name: "test",
+			},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for invalid scope type")
+	}
+}
+
+func TestValidate_NoBackends(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for no backends")
+	}
+}
+
+func TestValidate_DuplicateBackendName(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "same", Type: "orbstack"},
+			{Name: "same", Type: "lxd"},
+		},
+		Pools: []PoolConfig{
+			{Name: "p1", Backend: "same", Labels: []string{"test"}},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for duplicate backend name")
+	}
+}
+
+func TestValidate_PoolReferencesUnknownBackend(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+		},
+		Pools: []PoolConfig{
+			{Name: "p1", Backend: "unknown", Labels: []string{"test"}},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for unknown backend reference")
+	}
+}
+
+func TestValidate_InvalidAuthMode(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+		},
+		Pools: []PoolConfig{
+			{Name: "p1", Backend: "b1", Labels: []string{"test"}},
+		},
+		API: APIConfig{
+			Auth: AuthConfig{Mode: "invalid"},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for invalid auth mode")
+	}
+}
+
+func TestGetBackend(t *testing.T) {
+	cfg := &Config{
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+			{Name: "b2", Type: "lxd"},
+		},
+	}
+
+	b := cfg.GetBackend("b1")
+	if b == nil || b.Name != "b1" {
+		t.Error("Expected to find backend b1")
+	}
+
+	b = cfg.GetBackend("nonexistent")
+	if b != nil {
+		t.Error("Expected nil for nonexistent backend")
+	}
+}
+
+func TestGetPool(t *testing.T) {
+	cfg := &Config{
+		Pools: []PoolConfig{
+			{Name: "p1", Backend: "b1"},
+			{Name: "p2", Backend: "b2"},
+		},
+	}
+
+	p := cfg.GetPool("p2")
+	if p == nil || p.Name != "p2" {
+		t.Error("Expected to find pool p2")
+	}
+
+	p = cfg.GetPool("nonexistent")
+	if p != nil {
+		t.Error("Expected nil for nonexistent pool")
+	}
+}
+
+func TestSetDefaults(t *testing.T) {
+	cfg := &Config{}
+	cfg.setDefaults()
+
+	if cfg.Global.LogLevel != "info" {
+		t.Errorf("Expected default log_level=info, got %s", cfg.Global.LogLevel)
+	}
+	if cfg.Global.MaxConcurrentRunners != 50 {
+		t.Errorf("Expected default max_concurrent_runners=50, got %d", cfg.Global.MaxConcurrentRunners)
+	}
+	if cfg.API.Listen != "127.0.0.1:8443" {
+		t.Errorf("Expected default listen=127.0.0.1:8443, got %s", cfg.API.Listen)
+	}
+	if cfg.API.Auth.Mode != "optional" {
+		t.Errorf("Expected default auth.mode=optional, got %s", cfg.API.Auth.Mode)
+	}
+	if cfg.Logging.RunnerLogs.RetentionDays != 7 {
+		t.Errorf("Expected default runner log retention=7, got %d", cfg.Logging.RunnerLogs.RetentionDays)
+	}
+}
+
+func TestLoad_InvalidTOML(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("invalid toml [[["), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Load(cfgPath)
+	if err == nil {
+		t.Error("Expected error for invalid TOML")
+	}
+}
+
+func TestLoad_InvalidJSON(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte("{invalid json}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Load(cfgPath)
+	if err == nil {
+		t.Error("Expected error for invalid JSON")
+	}
+}
+
+func TestValidate_MissingInstallationID(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:      123,
+			PrivateKey: "test",
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for missing installation_id")
+	}
+}
+
+func TestValidate_MissingScopeType(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope: ScopeConfig{
+				Name: "test",
+			},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for missing scope type")
+	}
+}
+
+func TestValidate_MissingScopeName(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope: ScopeConfig{
+				Type: "organization",
+			},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for missing scope name")
+	}
+}
+
+func TestValidate_BackendWithoutName(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Type: "orbstack"},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for backend without name")
+	}
+}
+
+func TestValidate_BackendWithoutType(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1"},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for backend without type")
+	}
+}
+
+func TestValidate_NoPools(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+		},
+		Pools: []PoolConfig{},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for no pools")
+	}
+}
+
+func TestValidate_PoolWithoutName(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+		},
+		Pools: []PoolConfig{
+			{Backend: "b1", Labels: []string{"test"}},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for pool without name")
+	}
+}
+
+func TestValidate_DuplicatePoolName(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+		},
+		Pools: []PoolConfig{
+			{Name: "same", Backend: "b1", Labels: []string{"test"}},
+			{Name: "same", Backend: "b1", Labels: []string{"test"}},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for duplicate pool name")
+	}
+}
+
+func TestValidate_PoolWithoutBackend(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+		},
+		Pools: []PoolConfig{
+			{Name: "p1", Labels: []string{"test"}},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for pool without backend")
+	}
+}
+
+func TestValidate_PoolWithoutLabels(t *testing.T) {
+	cfg := &Config{
+		GitHub: GitHubConfig{
+			AppID:          123,
+			InstallationID: 456,
+			PrivateKey:     "test",
+			Scope:          ScopeConfig{Type: "organization", Name: "org"},
+		},
+		Backends: []BackendConfig{
+			{Name: "b1", Type: "orbstack"},
+		},
+		Pools: []PoolConfig{
+			{Name: "p1", Backend: "b1"},
+		},
+	}
+
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for pool without labels")
+	}
+}
+
+func TestLoad_YML_Extension(t *testing.T) {
+	content := `
+github:
+  app_id: 123
+  installation_id: 456
+  private_key: "test"
+  scope:
+    type: organization
+    name: test
+backends:
+  - name: b1
+    type: orbstack
+pools:
+  - name: p1
+    backend: b1
+    labels: [test]
+`
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Failed to load .yml config: %v", err)
+	}
+	if cfg.GitHub.AppID != 123 {
+		t.Error("Expected app_id=123")
+	}
+}
+
+func TestMain(m *testing.M) {
+	os.Exit(m.Run())
+}

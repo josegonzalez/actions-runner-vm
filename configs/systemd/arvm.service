@@ -1,0 +1,38 @@
+[Unit]
+Description=Actions Runner VM Orchestrator
+Documentation=https://github.com/josegonzalez/actions-runner-vm
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=arvm
+Group=arvm
+ExecStart=/usr/local/bin/arvm serve --config /etc/arvm/config.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+TimeoutStopSec=30
+
+# Security hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+
+# Allow access to state directory
+ReadWritePaths=/var/lib/arvm
+ReadOnlyPaths=/etc/arvm
+
+# Environment
+Environment=HOME=/var/lib/arvm
+
+[Install]
+WantedBy=multi-user.target

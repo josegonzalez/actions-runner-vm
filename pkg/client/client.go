@@ -1,0 +1,310 @@
+// Package client provides an API client for arvmctl.
+package client
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// Client is the arvm API client.
+type Client struct {
+	baseURL    string
+	token      string
+	httpClient *http.Client
+}
+
+// Runner represents a runner instance.
+type Runner struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	PoolID         string    `json:"pool_id"`
+	BackendType    string    `json:"backend_type"`
+	InstanceID     string    `json:"instance_id"`
+	GitHubRunnerID int64     `json:"github_runner_id"`
+	State          string    `json:"state"`
+	CurrentJobID   int64     `json:"current_job_id,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// Pool represents a runner pool.
+type Pool struct {
+	Name       string   `json:"name"`
+	Backend    string   `json:"backend"`
+	Labels     []string `json:"labels"`
+	MaxRunners int      `json:"max_runners"`
+	Enabled    bool     `json:"enabled"`
+}
+
+// PoolStatus contains pool status information.
+type PoolStatus struct {
+	Name           string `json:"name"`
+	Enabled        bool   `json:"enabled"`
+	TotalRunners   int    `json:"total_runners"`
+	IdleRunners    int    `json:"idle_runners"`
+	BusyRunners    int    `json:"busy_runners"`
+	PendingRunners int    `json:"pending_runners"`
+}
+
+// Job represents a job record.
+type Job struct {
+	ID          int64     `json:"id"`
+	GitHubJobID int64     `json:"github_job_id"`
+	RunnerID    string    `json:"runner_id"`
+	PoolID      string    `json:"pool_id"`
+	Status      string    `json:"status"`
+	StartedAt   time.Time `json:"started_at"`
+	CompletedAt time.Time `json:"completed_at,omitempty"`
+}
+
+// New creates a new API client.
+func New(baseURL, token string) *Client {
+	return &Client{
+		baseURL: baseURL,
+		token:   token,
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second,
+		},
+	}
+}
+
+func (c *Client) doRequest(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	u, err := url.JoinPath(c.baseURL, path)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	return c.httpClient.Do(req)
+}
+
+// ListRunners returns a list of runners.
+func (c *Client) ListRunners(ctx context.Context, pool, state string) ([]Runner, error) {
+	path := "/api/v1/runners"
+	params := url.Values{}
+	if pool != "" {
+		params.Set("pool", pool)
+	}
+	if state != "" {
+		params.Set("state", state)
+	}
+	if len(params) > 0 {
+		path += "?" + params.Encode()
+	}
+
+	resp, err := c.doRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+
+	var runners []Runner
+	if err := json.NewDecoder(resp.Body).Decode(&runners); err != nil {
+		return nil, err
+	}
+	return runners, nil
+}
+
+// GetRunner returns a single runner by ID.
+func (c *Client) GetRunner(ctx context.Context, id string) (*Runner, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+id, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+
+	var runner Runner
+	if err := json.NewDecoder(resp.Body).Decode(&runner); err != nil {
+		return nil, err
+	}
+	return &runner, nil
+}
+
+// GetRunnerLogs returns the logs for a runner.
+func (c *Client) GetRunnerLogs(ctx context.Context, id string) (string, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+id+"/logs", nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// FollowRunnerLogs follows runner logs in real-time.
+func (c *Client) FollowRunnerLogs(ctx context.Context, id string) error {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+id+"/logs?follow=true", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		fmt.Println(scanner.Text())
+	}
+	return scanner.Err()
+}
+
+// DeleteRunner force terminates a runner.
+func (c *Client) DeleteRunner(ctx context.Context, id string) error {
+	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/runners/"+id, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+	return nil
+}
+
+// ListPools returns a list of pools.
+func (c *Client) ListPools(ctx context.Context) ([]Pool, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/pools", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+
+	var pools []Pool
+	if err := json.NewDecoder(resp.Body).Decode(&pools); err != nil {
+		return nil, err
+	}
+	return pools, nil
+}
+
+// GetPoolStatus returns the status of a pool.
+func (c *Client) GetPoolStatus(ctx context.Context, name string) (*PoolStatus, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/pools/"+name+"/status", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+
+	var status PoolStatus
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
+// EnablePool enables a pool.
+func (c *Client) EnablePool(ctx context.Context, name string) error {
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/pools/"+name+"/enable", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+	return nil
+}
+
+// DisablePool disables a pool.
+func (c *Client) DisablePool(ctx context.Context, name string) error {
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/pools/"+name+"/disable", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+	return nil
+}
+
+// ListJobs returns job history.
+func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string) ([]Job, error) {
+	path := "/api/v1/jobs"
+	params := url.Values{}
+	params.Set("since", since.String())
+	if pool != "" {
+		params.Set("pool", pool)
+	}
+	path += "?" + params.Encode()
+
+	resp, err := c.doRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+
+	var jobs []Job
+	if err := json.NewDecoder(resp.Body).Decode(&jobs); err != nil {
+		return nil, err
+	}
+	return jobs, nil
+}
+
+// CreateToken creates a new API token.
+func (c *Client) CreateToken(ctx context.Context, name string, scopes []string) (string, error) {
+	// This would typically POST to /api/v1/tokens
+	// For now, return placeholder
+	return "", fmt.Errorf("token creation not yet implemented")
+}
+
+// RevokeToken revokes an API token.
+func (c *Client) RevokeToken(ctx context.Context, id string) error {
+	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/tokens/"+id, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+	return nil
+}

@@ -1,0 +1,90 @@
+global:
+  log_level: info
+  data_dir: /var/lib/arvm
+  max_concurrent_runners: 50
+
+github:
+  app_id: 123456
+  installation_id: 78901234
+  private_key_path: /etc/arvm/github-app.pem
+  # Alternative: inline private key
+  # private_key: |
+  #   -----BEGIN RSA PRIVATE KEY-----
+  #   ...
+  #   -----END RSA PRIVATE KEY-----
+  scope:
+    type: organization  # or "repository"
+    name: my-org        # org name or "owner/repo"
+  # For GitHub Enterprise:
+  # api_url: https://github.mycompany.com/api/v3
+
+backends:
+  - name: orbstack-local
+    type: orbstack
+    # Uses `orb` CLI for machine management
+
+  # - name: incus-vms
+  #   type: incus-vm
+  #   remote: local
+  #   project: default
+
+  # - name: incus-containers
+  #   type: incus-container
+  #   remote: local
+  #   project: default
+
+  # - name: lxd-cluster
+  #   type: lxd
+  #   remote: production
+  #   project: runners
+
+pools:
+  - name: linux-large
+    backend: orbstack-local
+    labels:
+      - self-hosted
+      - linux
+      - x64
+      - large
+    instance:
+      image: ubuntu:22.04
+      cpus: 8
+      memory_mb: 16384
+      disk_gb: 100
+    max_runners: 10
+    min_runners: 0
+    ephemeral: true
+
+  - name: linux-small
+    backend: orbstack-local
+    labels:
+      - self-hosted
+      - linux
+      - x64
+      - small
+    instance:
+      image: ubuntu:22.04
+      cpus: 2
+      memory_mb: 4096
+      disk_gb: 50
+    max_runners: 20
+    min_runners: 0
+    ephemeral: true
+
+api:
+  listen: 127.0.0.1:8443
+  auth:
+    mode: optional  # none | optional | required
+  tls:
+    enabled: false
+    # cert_file: /etc/arvm/server.crt
+    # key_file: /etc/arvm/server.key
+
+database:
+  path: /var/lib/arvm/state.db
+
+logging:
+  runner_logs:
+    retention_days: 7
+  job_history:
+    retention_days: 30

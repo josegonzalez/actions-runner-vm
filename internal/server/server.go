@@ -1,0 +1,168 @@
+// Package server implements the main arvm server.
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/api"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/github"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
+	"github.com/josegonzalez/actions-runner-vm/internal/runner"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
+)
+
+// Server is the main arvm server.
+type Server struct {
+	cfg        *config.Config
+	log        *logging.Logger
+	store      *store.Store
+	backends   *backend.Coordinator
+	poolMgr    *pool.Manager
+	runnerMgr  *runner.Manager
+	dispatcher *dispatcher.Dispatcher
+	listener   *github.Listener
+	apiServer  *api.Server
+}
+
+// New creates a new Server instance.
+func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
+	// Initialize SQLite store
+	s, err := store.New(cfg.Database.Path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize store: %w", err)
+	}
+
+	// Initialize backend coordinator
+	coord, err := backend.NewCoordinator(cfg.Backends, log.WithComponent("backend"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize backends: %w", err)
+	}
+
+	// Initialize GitHub client
+	ghClient, err := github.NewClient(cfg.GitHub, log.WithComponent("github"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
+	}
+
+	// Initialize pool manager
+	poolMgr := pool.NewManager(cfg.Pools, s, log.WithComponent("pool"))
+
+	// Initialize runner manager
+	runnerMgr := runner.NewManager(s, coord, ghClient, poolMgr, log.WithComponent("runner"))
+
+	// Initialize job dispatcher
+	disp := dispatcher.New(
+		cfg.Global.MaxConcurrentRunners,
+		runnerMgr,
+		poolMgr,
+		log.WithComponent("dispatcher"),
+	)
+
+	// Initialize GitHub listener
+	listener := github.NewListener(ghClient, disp, log.WithComponent("listener"))
+
+	// Initialize API server
+	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, log.WithComponent("api"))
+
+	return &Server{
+		cfg:        cfg,
+		log:        log,
+		store:      s,
+		backends:   coord,
+		poolMgr:    poolMgr,
+		runnerMgr:  runnerMgr,
+		dispatcher: disp,
+		listener:   listener,
+		apiServer:  apiServer,
+	}, nil
+}
+
+// Run starts the server and blocks until context is cancelled.
+func (s *Server) Run(ctx context.Context) error {
+	s.log.Info().Msg("Initializing server components")
+
+	// Initialize backends
+	if err := s.backends.Initialize(ctx); err != nil {
+		return fmt.Errorf("failed to initialize backends: %w", err)
+	}
+
+	// Start pool manager
+	if err := s.poolMgr.Start(ctx); err != nil {
+		return fmt.Errorf("failed to start pool manager: %w", err)
+	}
+
+	// Start runner manager
+	if err := s.runnerMgr.Start(ctx); err != nil {
+		return fmt.Errorf("failed to start runner manager: %w", err)
+	}
+
+	// Start dispatcher
+	if err := s.dispatcher.Start(ctx); err != nil {
+		return fmt.Errorf("failed to start dispatcher: %w", err)
+	}
+
+	// Start GitHub listener (long-poll)
+	if err := s.listener.Start(ctx); err != nil {
+		return fmt.Errorf("failed to start GitHub listener: %w", err)
+	}
+
+	// Start API server in goroutine
+	apiErrCh := make(chan error, 1)
+	go func() {
+		apiErrCh <- s.apiServer.ListenAndServe()
+	}()
+
+	s.log.Info().Str("listen", s.cfg.API.Listen).Msg("Server started")
+
+	// Wait for shutdown or error
+	select {
+	case <-ctx.Done():
+		s.log.Info().Msg("Shutting down server")
+	case err := <-apiErrCh:
+		if err != nil && err != http.ErrServerClosed {
+			return fmt.Errorf("API server error: %w", err)
+		}
+	}
+
+	// Graceful shutdown
+	return s.shutdown()
+}
+
+func (s *Server) shutdown() error {
+	s.log.Info().Msg("Starting graceful shutdown")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Stop accepting new jobs
+	s.listener.Stop()
+
+	// Stop dispatcher (waits for in-flight jobs)
+	s.dispatcher.Stop()
+
+	// Stop runner manager
+	s.runnerMgr.Stop()
+
+	// Stop pool manager
+	s.poolMgr.Stop()
+
+	// Shutdown API server
+	if err := s.apiServer.Shutdown(ctx); err != nil {
+		s.log.Error().Err(err).Msg("Error shutting down API server")
+	}
+
+	// Close store
+	if err := s.store.Close(); err != nil {
+		s.log.Error().Err(err).Msg("Error closing store")
+	}
+
+	s.log.Info().Msg("Shutdown complete")
+	return nil
+}

@@ -1,0 +1,267 @@
+// Package config handles configuration loading and validation.
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+	"gopkg.in/yaml.v3"
+)
+
+// Config represents the complete application configuration.
+type Config struct {
+	Global   GlobalConfig    `yaml:"global" toml:"global" json:"global"`
+	GitHub   GitHubConfig    `yaml:"github" toml:"github" json:"github"`
+	Backends []BackendConfig `yaml:"backends" toml:"backends" json:"backends"`
+	Pools    []PoolConfig    `yaml:"pools" toml:"pools" json:"pools"`
+	API      APIConfig       `yaml:"api" toml:"api" json:"api"`
+	Database DatabaseConfig  `yaml:"database" toml:"database" json:"database"`
+	Logging  LoggingConfig   `yaml:"logging" toml:"logging" json:"logging"`
+}
+
+// GlobalConfig contains global settings.
+type GlobalConfig struct {
+	LogLevel             string `yaml:"log_level" toml:"log_level" json:"log_level"`
+	DataDir              string `yaml:"data_dir" toml:"data_dir" json:"data_dir"`
+	MaxConcurrentRunners int    `yaml:"max_concurrent_runners" toml:"max_concurrent_runners" json:"max_concurrent_runners"`
+}
+
+// GitHubConfig contains GitHub App authentication settings.
+type GitHubConfig struct {
+	AppID          int64       `yaml:"app_id" toml:"app_id" json:"app_id"`
+	InstallationID int64       `yaml:"installation_id" toml:"installation_id" json:"installation_id"`
+	PrivateKeyPath string      `yaml:"private_key_path" toml:"private_key_path" json:"private_key_path"`
+	PrivateKey     string      `yaml:"private_key" toml:"private_key" json:"private_key"`
+	Scope          ScopeConfig `yaml:"scope" toml:"scope" json:"scope"`
+	APIURL         string      `yaml:"api_url" toml:"api_url" json:"api_url"`
+}
+
+// ScopeConfig defines the runner scope.
+type ScopeConfig struct {
+	Type string `yaml:"type" toml:"type" json:"type"` // "organization" or "repository"
+	Name string `yaml:"name" toml:"name" json:"name"` // org name or owner/repo
+}
+
+// BackendConfig defines a backend configuration.
+type BackendConfig struct {
+	Name     string            `yaml:"name" toml:"name" json:"name"`
+	Type     string            `yaml:"type" toml:"type" json:"type"` // incus-vm, incus-container, orbstack, lxd
+	Remote   string            `yaml:"remote" toml:"remote" json:"remote"`
+	Project  string            `yaml:"project" toml:"project" json:"project"`
+	Settings map[string]string `yaml:"settings" toml:"settings" json:"settings"`
+}
+
+// PoolConfig defines a runner pool.
+type PoolConfig struct {
+	Name       string         `yaml:"name" toml:"name" json:"name"`
+	Backend    string         `yaml:"backend" toml:"backend" json:"backend"`
+	Labels     []string       `yaml:"labels" toml:"labels" json:"labels"`
+	Instance   InstanceConfig `yaml:"instance" toml:"instance" json:"instance"`
+	MaxRunners int            `yaml:"max_runners" toml:"max_runners" json:"max_runners"`
+	MinRunners int            `yaml:"min_runners" toml:"min_runners" json:"min_runners"`
+	Ephemeral  bool           `yaml:"ephemeral" toml:"ephemeral" json:"ephemeral"`
+	Enabled    bool           `yaml:"enabled" toml:"enabled" json:"enabled"`
+}
+
+// InstanceConfig defines instance specifications.
+type InstanceConfig struct {
+	Image    string `yaml:"image" toml:"image" json:"image"`
+	CPUs     int    `yaml:"cpus" toml:"cpus" json:"cpus"`
+	MemoryMB int    `yaml:"memory_mb" toml:"memory_mb" json:"memory_mb"`
+	DiskGB   int    `yaml:"disk_gb" toml:"disk_gb" json:"disk_gb"`
+}
+
+// APIConfig contains HTTP API settings.
+type APIConfig struct {
+	Listen string     `yaml:"listen" toml:"listen" json:"listen"`
+	Auth   AuthConfig `yaml:"auth" toml:"auth" json:"auth"`
+	TLS    TLSConfig  `yaml:"tls" toml:"tls" json:"tls"`
+}
+
+// AuthConfig contains API authentication settings.
+type AuthConfig struct {
+	Mode string `yaml:"mode" toml:"mode" json:"mode"` // none, optional, required
+}
+
+// TLSConfig contains TLS settings.
+type TLSConfig struct {
+	Enabled  bool   `yaml:"enabled" toml:"enabled" json:"enabled"`
+	CertFile string `yaml:"cert_file" toml:"cert_file" json:"cert_file"`
+	KeyFile  string `yaml:"key_file" toml:"key_file" json:"key_file"`
+}
+
+// DatabaseConfig contains database settings.
+type DatabaseConfig struct {
+	Path string `yaml:"path" toml:"path" json:"path"`
+}
+
+// LoggingConfig contains log retention settings.
+type LoggingConfig struct {
+	RunnerLogs RetentionConfig `yaml:"runner_logs" toml:"runner_logs" json:"runner_logs"`
+	JobHistory RetentionConfig `yaml:"job_history" toml:"job_history" json:"job_history"`
+}
+
+// RetentionConfig defines retention settings.
+type RetentionConfig struct {
+	RetentionDays int `yaml:"retention_days" toml:"retention_days" json:"retention_days"`
+}
+
+// Load reads and parses a configuration file.
+func Load(path string) (*Config, error) {
+	if path == "" {
+		return nil, fmt.Errorf("config path is required")
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+
+	cfg := &Config{}
+	ext := strings.ToLower(filepath.Ext(path))
+
+	switch ext {
+	case ".yaml", ".yml":
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("failed to parse YAML config: %w", err)
+		}
+	case ".toml":
+		if err := toml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("failed to parse TOML config: %w", err)
+		}
+	case ".json":
+		if err := json.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("failed to parse JSON config: %w", err)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported config format: %s", ext)
+	}
+
+	cfg.setDefaults()
+	return cfg, nil
+}
+
+func (c *Config) setDefaults() {
+	if c.Global.LogLevel == "" {
+		c.Global.LogLevel = "info"
+	}
+	if c.Global.DataDir == "" {
+		c.Global.DataDir = "/var/lib/arvm"
+	}
+	if c.Global.MaxConcurrentRunners == 0 {
+		c.Global.MaxConcurrentRunners = 50
+	}
+	if c.API.Listen == "" {
+		c.API.Listen = "127.0.0.1:8443"
+	}
+	if c.API.Auth.Mode == "" {
+		c.API.Auth.Mode = "optional"
+	}
+	if c.Database.Path == "" {
+		c.Database.Path = filepath.Join(c.Global.DataDir, "state.db")
+	}
+	if c.Logging.RunnerLogs.RetentionDays == 0 {
+		c.Logging.RunnerLogs.RetentionDays = 7
+	}
+	if c.Logging.JobHistory.RetentionDays == 0 {
+		c.Logging.JobHistory.RetentionDays = 30
+	}
+	for i := range c.Pools {
+		if c.Pools[i].MaxRunners == 0 {
+			c.Pools[i].MaxRunners = 10
+		}
+		c.Pools[i].Enabled = true
+	}
+}
+
+// Validate checks the configuration for errors.
+func (c *Config) Validate() error {
+	if c.GitHub.AppID == 0 {
+		return fmt.Errorf("github.app_id is required")
+	}
+	if c.GitHub.InstallationID == 0 {
+		return fmt.Errorf("github.installation_id is required")
+	}
+	if c.GitHub.PrivateKeyPath == "" && c.GitHub.PrivateKey == "" {
+		return fmt.Errorf("github.private_key_path or github.private_key is required")
+	}
+	if c.GitHub.Scope.Type == "" {
+		return fmt.Errorf("github.scope.type is required")
+	}
+	if c.GitHub.Scope.Type != "organization" && c.GitHub.Scope.Type != "repository" {
+		return fmt.Errorf("github.scope.type must be 'organization' or 'repository'")
+	}
+	if c.GitHub.Scope.Name == "" {
+		return fmt.Errorf("github.scope.name is required")
+	}
+
+	if len(c.Backends) == 0 {
+		return fmt.Errorf("at least one backend is required")
+	}
+	backendNames := make(map[string]bool)
+	for _, b := range c.Backends {
+		if b.Name == "" {
+			return fmt.Errorf("backend name is required")
+		}
+		if backendNames[b.Name] {
+			return fmt.Errorf("duplicate backend name: %s", b.Name)
+		}
+		backendNames[b.Name] = true
+		if b.Type == "" {
+			return fmt.Errorf("backend type is required for %s", b.Name)
+		}
+	}
+
+	if len(c.Pools) == 0 {
+		return fmt.Errorf("at least one pool is required")
+	}
+	poolNames := make(map[string]bool)
+	for _, p := range c.Pools {
+		if p.Name == "" {
+			return fmt.Errorf("pool name is required")
+		}
+		if poolNames[p.Name] {
+			return fmt.Errorf("duplicate pool name: %s", p.Name)
+		}
+		poolNames[p.Name] = true
+		if p.Backend == "" {
+			return fmt.Errorf("pool backend is required for %s", p.Name)
+		}
+		if !backendNames[p.Backend] {
+			return fmt.Errorf("pool %s references unknown backend: %s", p.Name, p.Backend)
+		}
+		if len(p.Labels) == 0 {
+			return fmt.Errorf("pool %s must have at least one label", p.Name)
+		}
+	}
+
+	if c.API.Auth.Mode != "none" && c.API.Auth.Mode != "optional" && c.API.Auth.Mode != "required" {
+		return fmt.Errorf("api.auth.mode must be 'none', 'optional', or 'required'")
+	}
+
+	return nil
+}
+
+// GetBackend returns the backend configuration by name.
+func (c *Config) GetBackend(name string) *BackendConfig {
+	for i := range c.Backends {
+		if c.Backends[i].Name == name {
+			return &c.Backends[i]
+		}
+	}
+	return nil
+}
+
+// GetPool returns the pool configuration by name.
+func (c *Config) GetPool(name string) *PoolConfig {
+	for i := range c.Pools {
+		if c.Pools[i].Name == name {
+			return &c.Pools[i]
+		}
+	}
+	return nil
+}
