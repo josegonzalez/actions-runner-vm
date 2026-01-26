@@ -1,0 +1,341 @@
+# actions-runner-vm
+
+A GitHub Actions runner orchestrator for non-Kubernetes environments. Similar to Actions Runner Controller (ARC), but designed to work with VM and container backends like Orbstack, Incus, and LXD.
+
+## Features
+
+- **Multiple Backends**: Support for Orbstack machines, Incus VMs, Incus containers, and LXD clusters
+- **GitHub App Authentication**: Secure authentication using GitHub Apps
+- **Scale Set API**: Long-polling for job acquisition (like ARC)
+- **Pool-based Configuration**: Define runner pools with specific backends, labels, and resource limits
+- **HTTP API**: RESTful API for monitoring and management
+- **CLI Tools**: `arvm` daemon and `arvmctl` management CLI
+- **Prometheus Metrics**: Built-in metrics for monitoring
+- **SQLite Persistence**: Lightweight state storage
+
+## Installation
+
+### From Source
+
+```bash
+# Clone the repository
+git clone https://github.com/josegonzalez/actions-runner-vm.git
+cd actions-runner-vm
+
+# Build
+make build
+
+# Binaries are in ./bin/
+./bin/arvm --help
+./bin/arvmctl --help
+```
+
+### Requirements
+
+- Go 1.21 or later
+- One of the supported backends:
+  - [Orbstack](https://orbstack.dev/) (macOS)
+  - [Incus](https://linuxcontainers.org/incus/) (Linux)
+  - [LXD](https://canonical.com/lxd) (Linux)
+
+## Quick Start
+
+### 1. Create a GitHub App
+
+1. Go to your organization/user settings → Developer settings → GitHub Apps
+2. Create a new GitHub App with these permissions:
+   - **Repository permissions**:
+     - Actions: Read and write
+     - Administration: Read and write
+     - Metadata: Read-only
+   - **Organization permissions** (if using org-level runners):
+     - Self-hosted runners: Read and write
+3. Generate and download a private key
+4. Install the app on your organization/repository
+5. Note the App ID and Installation ID
+
+### 2. Create Configuration
+
+```yaml
+# config.yaml
+global:
+  log_level: info
+  data_dir: /var/lib/arvm
+  max_concurrent_runners: 50
+
+github:
+  app_id: 123456
+  installation_id: 78901234
+  private_key_path: /path/to/private-key.pem
+  scope:
+    type: organization  # or "repository"
+    name: my-org        # org name or owner/repo
+
+backends:
+  - name: orbstack-local
+    type: orbstack
+
+pools:
+  - name: linux-runners
+    backend: orbstack-local
+    labels:
+      - self-hosted
+      - linux
+      - x64
+    instance:
+      image: ubuntu:22.04
+      cpus: 4
+      memory_mb: 8192
+      disk_gb: 50
+    max_runners: 10
+    ephemeral: true
+
+api:
+  listen: 127.0.0.1:8443
+  auth:
+    mode: optional  # none | optional | required
+
+database:
+  path: /var/lib/arvm/state.db
+```
+
+### 3. Start the Server
+
+```bash
+arvm serve --config config.yaml
+```
+
+### 4. Use in Your Workflows
+
+```yaml
+# .github/workflows/example.yml
+jobs:
+  build:
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "Running on arvm!"
+```
+
+## Configuration Reference
+
+### Global Settings
+
+| Field | Description | Default |
+|-------|-------------|---------|
+| `log_level` | Logging level (trace, debug, info, warn, error) | `info` |
+| `data_dir` | Directory for data storage | `/var/lib/arvm` |
+| `max_concurrent_runners` | Maximum runners across all pools | `50` |
+
+### GitHub Settings
+
+| Field | Description | Required |
+|-------|-------------|----------|
+| `app_id` | GitHub App ID | Yes |
+| `installation_id` | GitHub App Installation ID | Yes |
+| `private_key_path` | Path to private key PEM file | Yes* |
+| `private_key` | Private key content (alternative) | Yes* |
+| `scope.type` | `organization` or `repository` | Yes |
+| `scope.name` | Organization name or `owner/repo` | Yes |
+| `api_url` | GitHub API URL (for GHES) | No |
+
+### Backend Types
+
+| Type | Description |
+|------|-------------|
+| `orbstack` | Orbstack Linux machines (macOS) |
+| `incus-vm` | Incus virtual machines |
+| `incus-container` | Incus system containers |
+| `lxd` | LXD virtual machines |
+
+### Pool Settings
+
+| Field | Description | Default |
+|-------|-------------|---------|
+| `name` | Pool name (unique) | Required |
+| `backend` | Backend name to use | Required |
+| `labels` | Runner labels for matching | Required |
+| `instance.image` | OS image to use | Required |
+| `instance.cpus` | Number of CPUs | Backend default |
+| `instance.memory_mb` | Memory in MB | Backend default |
+| `instance.disk_gb` | Disk size in GB | Backend default |
+| `max_runners` | Maximum runners in pool | `10` |
+| `min_runners` | Minimum idle runners | `0` |
+| `ephemeral` | Delete runner after job | `false` |
+
+### API Authentication Modes
+
+| Mode | Description |
+|------|-------------|
+| `none` | No authentication (binds to localhost only) |
+| `optional` | Accept authenticated and unauthenticated requests |
+| `required` | Require Bearer token for all requests |
+
+## CLI Reference
+
+### arvm (Server)
+
+```bash
+# Start the server
+arvm serve --config config.yaml
+
+# Show version
+arvm version
+```
+
+### arvmctl (Management)
+
+```bash
+# List runners
+arvmctl runner list
+arvmctl runner list --pool linux-runners --state idle
+
+# View runner logs
+arvmctl runner logs <runner-id>
+arvmctl runner logs <runner-id> --follow
+
+# Delete a runner
+arvmctl runner delete <runner-id>
+
+# List pools
+arvmctl pool list
+
+# Get pool status
+arvmctl pool status linux-runners
+
+# Enable/disable pool
+arvmctl pool enable linux-runners
+arvmctl pool disable linux-runners
+
+# View job history
+arvmctl job list --since 24h
+arvmctl job list --since 1h --pool linux-runners
+
+# Validate configuration
+arvmctl config validate --config config.yaml
+```
+
+## HTTP API
+
+### Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/health` | Health check |
+| GET | `/api/v1/runners` | List runners |
+| GET | `/api/v1/runners/{id}` | Get runner details |
+| GET | `/api/v1/runners/{id}/logs` | Get runner logs |
+| DELETE | `/api/v1/runners/{id}` | Force terminate runner |
+| GET | `/api/v1/pools` | List pools |
+| GET | `/api/v1/pools/{name}/status` | Get pool status |
+| POST | `/api/v1/pools/{name}/enable` | Enable pool |
+| POST | `/api/v1/pools/{name}/disable` | Disable pool |
+| GET | `/api/v1/jobs` | List job history |
+| GET | `/api/v1/metrics` | Get metrics |
+
+### Example Requests
+
+```bash
+# Health check
+curl http://localhost:8443/health
+
+# List runners
+curl http://localhost:8443/api/v1/runners
+
+# Get pool status
+curl http://localhost:8443/api/v1/pools/linux-runners/status
+
+# With authentication
+curl -H "Authorization: Bearer <token>" http://localhost:8443/api/v1/runners
+```
+
+## Systemd Service
+
+```bash
+# Copy service file
+sudo cp configs/systemd/arvm.service /etc/systemd/system/
+
+# Edit configuration path in service file
+sudo systemctl edit arvm
+
+# Enable and start
+sudo systemctl enable arvm
+sudo systemctl start arvm
+
+# Check status
+sudo systemctl status arvm
+journalctl -u arvm -f
+```
+
+## Metrics
+
+Prometheus metrics are available at `/api/v1/metrics`:
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `arvm_runners_total` | Gauge | Total runners by pool and state |
+| `arvm_jobs_total` | Counter | Total jobs processed |
+| `arvm_job_duration_seconds` | Histogram | Job execution duration |
+| `arvm_runner_provisioning_duration_seconds` | Histogram | Runner provisioning time |
+| `arvm_api_requests_total` | Counter | API requests by method/path/status |
+| `arvm_queue_size` | Gauge | Current job queue size |
+| `arvm_active_jobs` | Gauge | Currently running jobs |
+
+## Development
+
+```bash
+# Run tests
+make test
+
+# Run tests with coverage
+make test-coverage
+
+# Build
+make build
+
+# Clean
+make clean
+
+# Format code
+go fmt ./...
+
+# Lint
+golangci-lint run
+```
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                      GitHub Actions                          │
+└─────────────────────┬───────────────────────────────────────┘
+                      │ Long-poll HTTPS
+┌─────────────────────▼───────────────────────────────────────┐
+│                    Scale Set Listener                        │
+└─────────────────────┬───────────────────────────────────────┘
+                      │
+┌─────────────────────▼───────────────────────────────────────┐
+│                    Job Dispatcher                            │
+└─────────────────────┬───────────────────────────────────────┘
+                      │
+┌─────────────────────▼───────────────────────────────────────┐
+│                    Pool Manager                              │
+│                  (Label Matching)                            │
+└─────────────────────┬───────────────────────────────────────┘
+                      │
+┌─────────────────────▼───────────────────────────────────────┐
+│                   Runner Manager                             │
+│              (Lifecycle Management)                          │
+└─────────────────────┬───────────────────────────────────────┘
+                      │
+┌─────────────────────▼───────────────────────────────────────┐
+│                 Backend Coordinator                          │
+├─────────────┬─────────────┬─────────────┬──────────────────┤
+│  Orbstack   │  Incus VM   │   Incus     │      LXD         │
+│  Backend    │  Backend    │  Container  │    Backend       │
+└─────────────┴─────────────┴─────────────┴──────────────────┘
+```
+
+## License
+
+MIT License - see LICENSE file for details.
