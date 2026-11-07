@@ -235,6 +235,34 @@ func TestValidate_Valid(t *testing.T) {
 	}
 }
 
+func TestValidate_NegativeLimits(t *testing.T) {
+	base := func() *Config {
+		return &Config{
+			GitHub: GitHubConfig{
+				AppID:          123,
+				InstallationID: 456,
+				PrivateKey:     "test",
+				Scope:          ScopeConfig{Type: "organization", Name: "test-org"},
+			},
+			Backends: []BackendConfig{{Name: "b1", Type: "orbstack"}},
+			Pools:    []PoolConfig{{Name: "p1", Backend: "b1", Labels: []string{"test"}}},
+			API:      APIConfig{Auth: AuthConfig{Mode: "none"}},
+		}
+	}
+
+	cfg := base()
+	cfg.Global.MaxConcurrentRunners = -1
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for negative max_concurrent_runners")
+	}
+
+	cfg = base()
+	cfg.Global.DispatchConcurrency = -1
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for negative dispatch_concurrency")
+	}
+}
+
 func TestValidate_MissingAppID(t *testing.T) {
 	cfg := &Config{
 		GitHub: GitHubConfig{
@@ -410,6 +438,9 @@ func TestSetDefaults(t *testing.T) {
 	}
 	if cfg.Global.MaxConcurrentRunners != 50 {
 		t.Errorf("Expected default max_concurrent_runners=50, got %d", cfg.Global.MaxConcurrentRunners)
+	}
+	if cfg.Global.DispatchConcurrency != 50 {
+		t.Errorf("Expected default dispatch_concurrency=50, got %d", cfg.Global.DispatchConcurrency)
 	}
 	if cfg.API.Listen != "127.0.0.1:8443" {
 		t.Errorf("Expected default listen=127.0.0.1:8443, got %s", cfg.API.Listen)

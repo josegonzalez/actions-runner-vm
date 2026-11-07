@@ -15,6 +15,7 @@ func TestBackendTypes(t *testing.T) {
 		{BackendIncusContainer, "incus-container"},
 		{BackendOrbstack, "orbstack"},
 		{BackendLXD, "lxd"},
+		{BackendDocker, "docker"},
 	}
 
 	for _, tt := range tests {

@@ -76,7 +76,7 @@ func setupTest(t *testing.T) (*Dispatcher, *mockRunnerCreator, *pool.Manager, *s
 	poolMgr := pool.NewManager(pools, s, log)
 
 	mock := &mockRunnerCreator{}
-	d := New(5, mock, poolMgr, log)
+	d := New(5, 100, mock, poolMgr, log)
 
 	return d, mock, poolMgr, s
 }
@@ -169,7 +169,7 @@ func TestDispatch_SpillsOverToPoolWithCapacity(t *testing.T) {
 
 	log := logging.New("debug")
 	mock := &mockRunnerCreator{}
-	d := New(1, mock, pool.NewManager(pools, s, log), log)
+	d := New(1, 100, mock, pool.NewManager(pools, s, log), log)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -194,6 +194,51 @@ func TestDispatch_SpillsOverToPoolWithCapacity(t *testing.T) {
 
 	if len(created) != 1 || created[0] != "runner-pi-b" {
 		t.Errorf("Expected runner created in pi-b, got %v", created)
+	}
+
+	d.Stop()
+}
+
+func TestDispatch_GlobalRunnerLimit(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	labels := []string{"self-hosted", "linux"}
+	pools := []config.PoolConfig{
+		{Name: "pool-a", Backend: "b1", Labels: labels, MaxRunners: 10, Enabled: true},
+		{Name: "pool-b", Backend: "b2", Labels: labels, MaxRunners: 10, Enabled: true},
+	}
+
+	// One active runner fills the global limit, failed runners do not count
+	s.CreateRunner(&store.Runner{ID: "r1", Name: "r1", PoolID: "pool-a", BackendType: "b1", State: "busy"})
+	s.CreateRunner(&store.Runner{ID: "r2", Name: "r2", PoolID: "pool-b", BackendType: "b2", State: "failed"})
+
+	log := logging.New("debug")
+	mock := &mockRunnerCreator{}
+	d := New(1, 1, mock, pool.NewManager(pools, s, log), log)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := d.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	d.Dispatch(&types.Job{
+		ID:          1,
+		GitHubJobID: 12345,
+		Labels:      labels,
+		Repository:  "owner/repo",
+	})
+
+	// Wait for job to be processed
+	time.Sleep(100 * time.Millisecond)
+
+	if mock.getCreatedCount() != 0 {
+		t.Errorf("Expected no runners created at the global limit, got %d", mock.getCreatedCount())
 	}
 
 	d.Stop()

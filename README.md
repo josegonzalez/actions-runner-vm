@@ -133,7 +133,8 @@ jobs:
 |-------|-------------|---------|
 | `log_level` | Logging level (trace, debug, info, warn, error) | `info` |
 | `data_dir` | Directory for data storage | `/var/lib/arvm` |
-| `max_concurrent_runners` | Number of jobs dispatched concurrently | `50` |
+| `max_concurrent_runners` | Maximum active runners across all pools | `50` |
+| `dispatch_concurrency` | Number of jobs dispatched concurrently | `50` |
 
 ### GitHub Settings
 
@@ -155,6 +156,7 @@ jobs:
 | `incus-vm` | Incus virtual machines |
 | `incus-container` | Incus system containers |
 | `lxd` | LXD virtual machines |
+| `docker` | Docker containers using a nesting runtime such as Sysbox |
 
 ### Pool Settings
 
@@ -168,6 +170,7 @@ jobs:
 | `instance.cpus` | Number of CPUs | Backend default |
 | `instance.memory_mb` | Memory in MB | Backend default |
 | `instance.disk_gb` | Disk size in GB | Backend default |
+| `instance.nested` | Enable nested containers (incus-container only) | `false` |
 | `max_runners` | Maximum runners in pool | `10` |
 | `min_runners` | Minimum idle runners | `0` |
 | `ephemeral` | Delete runner after job | `false` |
@@ -220,6 +223,41 @@ pools:
 When several enabled pools match a job's labels, the job goes to the pool with the most free capacity, so jobs are spread across hosts and spill over when one is full. Each pool's `max_runners` is the limit for that host.
 
 **Incus cluster.** Alternatively, join the hosts into an [Incus cluster](https://linuxcontainers.org/incus/docs/main/explanation/clustering/) and use a single backend whose `remote` points at the cluster (or no `remote` when arvm runs on a cluster member). Incus decides which member each container is placed on, and the pool's `max_runners` covers the whole cluster. A highly available cluster database needs at least three members.
+
+### Nested containers
+
+Workflows that run `docker` commands, service containers, or `container:` jobs need nested containers inside the runner.
+
+**Incus containers.** Set `nested: true` on the pool. arvm enables `security.nesting` and syscall interception for `mknod` and `setxattr` on the container, and installs Docker inside it if the image does not already include it. Other Incus instance options can be passed through the backend's `settings`, which are applied as `-c key=value`.
+
+```yaml
+pools:
+  - name: pi1-runners
+    backend: pi1
+    labels: [self-hosted, linux, arm64]
+    instance:
+      image: images:ubuntu/22.04
+      nested: true
+```
+
+**Docker with Sysbox.** The `docker` backend runs each runner as a container using the [Sysbox](https://github.com/nestybox/sysbox) runtime, which can run its own Docker daemon without `--privileged`. Set `remote` to a Docker host such as `ssh://pi@pi1` (empty uses the local daemon), and optionally `settings.runtime` (default `sysbox-runc`). Sysbox must be installed on each Docker host. The image must ship an init, Docker, and `bash`, `curl` and `tar`, for example Nestybox's `systemd-docker` images or one built on them. `instance.disk_gb` is ignored by this backend.
+
+```yaml
+backends:
+  - name: pi1-docker
+    type: docker
+    remote: ssh://pi@pi1
+
+pools:
+  - name: pi1-docker-runners
+    backend: pi1-docker
+    labels: [self-hosted, linux, arm64]
+    instance:
+      image: nestybox/ubuntu-jammy-systemd-docker
+      memory_mb: 2048
+```
+
+**Raspberry Pi notes.** A 64-bit OS is required. Recent Raspberry Pi OS kernels on the Pi 5 may use 16K memory pages, which some container images do not support; setting `kernel=kernel8.img` in `config.txt` switches to a 4K page kernel.
 
 ## CLI Reference
 

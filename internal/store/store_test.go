@@ -241,6 +241,40 @@ func TestPoolState(t *testing.T) {
 	}
 }
 
+func TestCountActiveRunners(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	runners := []struct{ id, pool, state string }{
+		{"a", "pool-1", "idle"},
+		{"b", "pool-1", "failed"},
+		{"c", "pool-1", "completed"},
+		{"d", "pool-2", "busy"},
+	}
+	for _, r := range runners {
+		s.CreateRunner(&Runner{ID: r.id, Name: r.id, PoolID: r.pool, BackendType: "incus-container", State: r.state, CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	}
+
+	total, err := s.CountActiveRunners("")
+	if err != nil {
+		t.Fatalf("Failed to count runners: %v", err)
+	}
+	if total != 2 {
+		t.Errorf("Expected 2 active runners, got %d", total)
+	}
+
+	pool1, err := s.CountActiveRunners("pool-1")
+	if err != nil {
+		t.Fatalf("Failed to count runners: %v", err)
+	}
+	if pool1 != 1 {
+		t.Errorf("Expected 1 active runner in pool-1, got %d", pool1)
+	}
+}
+
 func TestCountRunnersByState(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.db")

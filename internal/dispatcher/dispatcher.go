@@ -20,6 +20,7 @@ type RunnerCreator interface {
 // Dispatcher handles job dispatching to runners.
 type Dispatcher struct {
 	maxConcurrent int
+	maxRunners    int
 	runnerCreator RunnerCreator
 	poolMgr       *pool.Manager
 	log           *logging.Logger
@@ -27,14 +28,17 @@ type Dispatcher struct {
 	stopCh        chan struct{}
 	running       bool
 	mu            sync.Mutex
+	capacityMu    sync.Mutex // serializes capacity checks with runner creation
 	wg            sync.WaitGroup
 	activeJobs    map[int64]string // job ID -> runner ID
 }
 
-// New creates a new dispatcher.
-func New(maxConcurrent int, runnerCreator RunnerCreator, poolMgr *pool.Manager, log *logging.Logger) *Dispatcher {
+// New creates a new dispatcher. maxConcurrent is the number of jobs
+// dispatched at once and maxRunners caps active runners across all pools.
+func New(maxConcurrent int, maxRunners int, runnerCreator RunnerCreator, poolMgr *pool.Manager, log *logging.Logger) *Dispatcher {
 	return &Dispatcher{
 		maxConcurrent: maxConcurrent,
+		maxRunners:    maxRunners,
 		runnerCreator: runnerCreator,
 		poolMgr:       poolMgr,
 		log:           log,
@@ -105,6 +109,41 @@ func (d *Dispatcher) worker(ctx context.Context, id int) {
 	}
 }
 
+// selectPool returns the matching pool with the most free capacity, or nil
+// when the global runner cap is reached or every matching pool is full.
+func (d *Dispatcher) selectPool(job *types.Job, pools []*pool.Pool) *pool.Pool {
+	active, err := d.poolMgr.ActiveRunners("")
+	if err != nil {
+		d.log.Error().Err(err).Msg("Failed to count active runners")
+		return nil
+	}
+	if active >= d.maxRunners {
+		d.log.Warn().Int64("job_id", job.GitHubJobID).Int("current", active).Int("max", d.maxRunners).Msg("Global runner limit reached")
+		return nil
+	}
+
+	var p *pool.Pool
+	bestFree := 0
+	for _, candidate := range pools {
+		count, err := d.poolMgr.ActiveRunners(candidate.Config.Name)
+		if err != nil {
+			d.log.Error().Err(err).Str("pool", candidate.Config.Name).Msg("Failed to count pool runners")
+			continue
+		}
+
+		free := candidate.Config.MaxRunners - count
+		if free > bestFree {
+			p = candidate
+			bestFree = free
+		}
+	}
+
+	if p == nil {
+		d.log.Warn().Int64("job_id", job.GitHubJobID).Int("pools", len(pools)).Msg("All matching pools at capacity")
+	}
+	return p
+}
+
 func (d *Dispatcher) processJob(ctx context.Context, job *types.Job) {
 	d.log.Info().Int64("job_id", job.GitHubJobID).Strs("labels", job.Labels).Msg("Processing job")
 
@@ -115,25 +154,12 @@ func (d *Dispatcher) processJob(ctx context.Context, job *types.Job) {
 		return
 	}
 
-	// Pick the matching pool with the most free capacity
-	var p *pool.Pool
-	bestFree := 0
-	for _, candidate := range pools {
-		status, err := d.poolMgr.GetStatus(candidate.Config.Name)
-		if err != nil {
-			d.log.Error().Err(err).Str("pool", candidate.Config.Name).Msg("Failed to get pool status")
-			continue
-		}
-
-		free := candidate.Config.MaxRunners - status.TotalRunners
-		if free > bestFree {
-			p = candidate
-			bestFree = free
-		}
-	}
-
+	// Hold the capacity lock until the runner is created so concurrent
+	// workers cannot overshoot the global or per-pool limits
+	d.capacityMu.Lock()
+	p := d.selectPool(job, pools)
 	if p == nil {
-		d.log.Warn().Int64("job_id", job.GitHubJobID).Int("pools", len(pools)).Msg("All matching pools at capacity")
+		d.capacityMu.Unlock()
 		// Re-queue job with delay
 		time.AfterFunc(10*time.Second, func() {
 			d.Dispatch(job)
@@ -143,6 +169,7 @@ func (d *Dispatcher) processJob(ctx context.Context, job *types.Job) {
 
 	// Create runner
 	runnerID, err := d.runnerCreator.CreateRunner(ctx, p.Config.Name, job.JITConfig)
+	d.capacityMu.Unlock()
 	if err != nil {
 		d.log.Error().Err(err).Str("pool", p.Config.Name).Msg("Failed to create runner")
 		return

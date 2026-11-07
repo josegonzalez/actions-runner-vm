@@ -1,0 +1,119 @@
+package docker
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+func TestNew(t *testing.T) {
+	cfg := config.BackendConfig{
+		Name:   "test-docker",
+		Type:   "docker",
+		Remote: "ssh://pi@pi1",
+	}
+	log := logging.New("debug")
+
+	backend, err := New(cfg, log)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if backend == nil {
+		t.Fatal("Expected backend, got nil")
+	}
+	if backend.runtime != DefaultRuntime {
+		t.Errorf("Expected runtime=%s, got %s", DefaultRuntime, backend.runtime)
+	}
+}
+
+func TestNewCustomRuntime(t *testing.T) {
+	cfg := config.BackendConfig{
+		Name:     "test-docker",
+		Settings: map[string]string{"runtime": "runc"},
+	}
+	backend, _ := New(cfg, logging.New("debug"))
+
+	if backend.runtime != "runc" {
+		t.Errorf("Expected runtime=runc, got %s", backend.runtime)
+	}
+}
+
+func TestType(t *testing.T) {
+	backend, _ := New(config.BackendConfig{Name: "test"}, logging.New("debug"))
+
+	if backend.Type() != types.BackendDocker {
+		t.Errorf("Expected type=docker, got %s", backend.Type())
+	}
+}
+
+func TestName(t *testing.T) {
+	backend, _ := New(config.BackendConfig{Name: "my-docker"}, logging.New("debug"))
+
+	if backend.Name() != "my-docker" {
+		t.Errorf("Expected name=my-docker, got %s", backend.Name())
+	}
+}
+
+func TestDockerCmdHost(t *testing.T) {
+	b1, _ := New(config.BackendConfig{Name: "test"}, logging.New("debug"))
+	if got := strings.Join(b1.dockerCmd(context.Background(), "ps").Args, " "); got != "docker ps" {
+		t.Errorf("Expected docker ps, got %s", got)
+	}
+
+	b2, _ := New(config.BackendConfig{Name: "test", Remote: "ssh://pi@pi1"}, logging.New("debug"))
+	if got := strings.Join(b2.dockerCmd(context.Background(), "ps").Args, " "); got != "docker -H ssh://pi@pi1 ps" {
+		t.Errorf("Expected docker -H ssh://pi@pi1 ps, got %s", got)
+	}
+}
+
+func TestRunArgs(t *testing.T) {
+	backend, _ := New(config.BackendConfig{Name: "test"}, logging.New("debug"))
+
+	got := strings.Join(backend.runArgs(types.InstanceSpec{
+		Name:     "runner",
+		Image:    "nestybox/ubuntu-jammy-systemd-docker",
+		CPUs:     2,
+		MemoryMB: 2048,
+		DiskGB:   20,
+	}), " ")
+	want := "run -d --name runner --hostname runner --runtime sysbox-runc --cpus 2 --memory 2048m nestybox/ubuntu-jammy-systemd-docker"
+	if got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+func TestParseInspect(t *testing.T) {
+	output := []byte(`[{
+		"Name": "/runner",
+		"Created": "2026-11-07T10:00:00Z",
+		"State": {"Status": "running", "StartedAt": "2026-11-07T10:00:01Z"},
+		"NetworkSettings": {"IPAddress": "172.17.0.2"}
+	}]`)
+
+	instance, err := parseInspect(output)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if instance.ID != "runner" {
+		t.Errorf("Expected ID=runner, got %s", instance.ID)
+	}
+	if instance.Status != types.StatusRunning {
+		t.Errorf("Expected status=running, got %s", instance.Status)
+	}
+	if instance.IPAddress != "172.17.0.2" {
+		t.Errorf("Expected IP=172.17.0.2, got %s", instance.IPAddress)
+	}
+
+	if _, err := parseInspect([]byte(`[]`)); err == nil {
+		t.Error("Expected error for empty inspect output")
+	}
+}
+
+func TestMain(m *testing.M) {
+	os.Exit(m.Run())
+}

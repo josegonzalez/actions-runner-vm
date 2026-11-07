@@ -15,6 +15,7 @@ const (
 	BackendIncusContainer BackendType = "incus-container"
 	BackendOrbstack       BackendType = "orbstack"
 	BackendLXD            BackendType = "lxd"
+	BackendDocker         BackendType = "docker"
 )
 
 // InstanceSpec defines the specification for creating an instance.
@@ -25,6 +26,7 @@ type InstanceSpec struct {
 	CPUs     int
 	MemoryMB int
 	DiskGB   int
+	Nested   bool // Allow nested containers, only used by backends that need it
 	Labels   map[string]string
 	Env      map[string]string
 }

@@ -377,6 +377,23 @@ func (s *Store) CountRunnersByState(poolID string) (map[string]int, error) {
 	return counts, rows.Err()
 }
 
+// CountActiveRunners counts runners that are not completed or failed.
+// An empty poolID counts runners across all pools.
+func (s *Store) CountActiveRunners(poolID string) (int, error) {
+	query := `SELECT COUNT(*) FROM runners WHERE state NOT IN ('completed', 'failed')`
+	args := []interface{}{}
+	if poolID != "" {
+		query += ` AND pool_id = ?`
+		args = append(args, poolID)
+	}
+
+	var count int
+	if err := s.db.QueryRow(query, args...).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 // AddRunnerLog adds a log entry for a runner.
 func (s *Store) AddRunnerLog(runnerID, level, message string) error {
 	_, err := s.db.Exec(`

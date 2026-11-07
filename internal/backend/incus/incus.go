@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -90,6 +91,17 @@ func (b *Backend) Initialize(ctx context.Context) error {
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Incus instance")
 
+	cmd := b.incusCmd(ctx, b.launchArgs(spec)...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create instance: %w, output: %s", err, string(output))
+	}
+
+	return b.Get(ctx, spec.Name)
+}
+
+// launchArgs builds the incus launch arguments for an instance.
+func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	args := []string{"launch", spec.Image, b.instanceName(spec.Name)}
 
 	// Add VM flag if this is a VM backend
@@ -105,13 +117,26 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 		args = append(args, "-c", fmt.Sprintf("limits.memory=%dMiB", spec.MemoryMB))
 	}
 
-	cmd := b.incusCmd(ctx, args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("failed to create instance: %w, output: %s", err, string(output))
+	// Allow nested containers, VMs nest natively and reject these keys
+	if spec.Nested && b.backendType == types.BackendIncusContainer {
+		args = append(args,
+			"-c", "security.nesting=true",
+			"-c", "security.syscalls.intercept.mknod=true",
+			"-c", "security.syscalls.intercept.setxattr=true",
+		)
 	}
 
-	return b.Get(ctx, spec.Name)
+	// Pass backend settings through as instance config, sorted for stable args
+	keys := make([]string, 0, len(b.cfg.Settings))
+	for k := range b.cfg.Settings {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "-c", fmt.Sprintf("%s=%s", k, b.cfg.Settings[k]))
+	}
+
+	return args
 }
 
 type incusInstance struct {

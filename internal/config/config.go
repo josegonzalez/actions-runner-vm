@@ -28,6 +28,7 @@ type GlobalConfig struct {
 	LogLevel             string `yaml:"log_level" toml:"log_level" json:"log_level"`
 	DataDir              string `yaml:"data_dir" toml:"data_dir" json:"data_dir"`
 	MaxConcurrentRunners int    `yaml:"max_concurrent_runners" toml:"max_concurrent_runners" json:"max_concurrent_runners"`
+	DispatchConcurrency  int    `yaml:"dispatch_concurrency" toml:"dispatch_concurrency" json:"dispatch_concurrency"`
 }
 
 // GitHubConfig contains GitHub App authentication settings.
@@ -49,7 +50,7 @@ type ScopeConfig struct {
 // BackendConfig defines a backend configuration.
 type BackendConfig struct {
 	Name     string            `yaml:"name" toml:"name" json:"name"`
-	Type     string            `yaml:"type" toml:"type" json:"type"` // incus-vm, incus-container, orbstack, lxd
+	Type     string            `yaml:"type" toml:"type" json:"type"` // incus-vm, incus-container, orbstack, lxd, docker
 	Remote   string            `yaml:"remote" toml:"remote" json:"remote"`
 	Project  string            `yaml:"project" toml:"project" json:"project"`
 	Settings map[string]string `yaml:"settings" toml:"settings" json:"settings"`
@@ -74,6 +75,7 @@ type InstanceConfig struct {
 	CPUs     int    `yaml:"cpus" toml:"cpus" json:"cpus"`
 	MemoryMB int    `yaml:"memory_mb" toml:"memory_mb" json:"memory_mb"`
 	DiskGB   int    `yaml:"disk_gb" toml:"disk_gb" json:"disk_gb"`
+	Nested   bool   `yaml:"nested" toml:"nested" json:"nested"`
 }
 
 // APIConfig contains HTTP API settings.
@@ -156,6 +158,9 @@ func (c *Config) setDefaults() {
 	if c.Global.MaxConcurrentRunners == 0 {
 		c.Global.MaxConcurrentRunners = 50
 	}
+	if c.Global.DispatchConcurrency == 0 {
+		c.Global.DispatchConcurrency = 50
+	}
 	if c.API.Listen == "" {
 		c.API.Listen = "127.0.0.1:8443"
 	}
@@ -198,6 +203,13 @@ func (c *Config) Validate() error {
 	}
 	if c.GitHub.Scope.Name == "" {
 		return fmt.Errorf("github.scope.name is required")
+	}
+
+	if c.Global.MaxConcurrentRunners < 0 {
+		return fmt.Errorf("global.max_concurrent_runners must not be negative")
+	}
+	if c.Global.DispatchConcurrency < 0 {
+		return fmt.Errorf("global.dispatch_concurrency must not be negative")
 	}
 
 	if len(c.Backends) == 0 {

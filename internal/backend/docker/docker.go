@@ -1,0 +1,286 @@
+// Package docker implements the Docker backend, which runs runners as
+// containers using a runtime that supports nested containers such as Sysbox.
+package docker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+// DefaultRuntime is the container runtime used when none is configured.
+const DefaultRuntime = "sysbox-runc"
+
+// Backend implements the Docker backend using the docker CLI.
+type Backend struct {
+	name    string
+	host    string
+	runtime string
+	cfg     config.BackendConfig
+	log     *logging.Logger
+}
+
+// New creates a new Docker backend.
+func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
+	runtime := cfg.Settings["runtime"]
+	if runtime == "" {
+		runtime = DefaultRuntime
+	}
+
+	return &Backend{
+		name:    cfg.Name,
+		host:    cfg.Remote,
+		runtime: runtime,
+		cfg:     cfg,
+		log:     log,
+	}, nil
+}
+
+func (b *Backend) Type() types.BackendType {
+	return types.BackendDocker
+}
+
+func (b *Backend) Name() string {
+	return b.name
+}
+
+func (b *Backend) dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
+	if b.host != "" {
+		args = append([]string{"-H", b.host}, args...)
+	}
+	return exec.CommandContext(ctx, "docker", args...)
+}
+
+func (b *Backend) Initialize(ctx context.Context) error {
+	cmd := b.dockerCmd(ctx, "info", "--format", "{{json .Runtimes}}")
+	output, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("docker not available: %w", err)
+	}
+
+	var runtimes map[string]json.RawMessage
+	if err := json.Unmarshal(output, &runtimes); err != nil {
+		return fmt.Errorf("failed to parse docker runtimes: %w", err)
+	}
+	if _, ok := runtimes[b.runtime]; !ok {
+		return fmt.Errorf("docker runtime %s is not installed", b.runtime)
+	}
+
+	b.log.Info().Str("host", b.host).Str("runtime", b.runtime).Msg("Docker initialized")
+	return nil
+}
+
+// runArgs builds the docker run arguments for an instance.
+func (b *Backend) runArgs(spec types.InstanceSpec) []string {
+	args := []string{"run", "-d", "--name", spec.Name, "--hostname", spec.Name, "--runtime", b.runtime}
+
+	// Add resource limits
+	if spec.CPUs > 0 {
+		args = append(args, "--cpus", fmt.Sprintf("%d", spec.CPUs))
+	}
+	if spec.MemoryMB > 0 {
+		args = append(args, "--memory", fmt.Sprintf("%dm", spec.MemoryMB))
+	}
+
+	// Keep the image entrypoint so its init and inner dockerd start
+	return append(args, spec.Image)
+}
+
+func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
+	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Docker container")
+
+	cmd := b.dockerCmd(ctx, b.runArgs(spec)...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create container: %w, output: %s", err, string(output))
+	}
+
+	return b.Get(ctx, spec.Name)
+}
+
+type dockerContainer struct {
+	Name    string    `json:"Name"`
+	Created time.Time `json:"Created"`
+	State   struct {
+		Status    string    `json:"Status"`
+		StartedAt time.Time `json:"StartedAt"`
+	} `json:"State"`
+	NetworkSettings struct {
+		IPAddress string `json:"IPAddress"`
+	} `json:"NetworkSettings"`
+}
+
+func parseInspect(output []byte) (*types.Instance, error) {
+	var containers []dockerContainer
+	if err := json.Unmarshal(output, &containers); err != nil {
+		return nil, fmt.Errorf("failed to parse container: %w", err)
+	}
+	if len(containers) == 0 {
+		return nil, fmt.Errorf("container not found")
+	}
+
+	c := containers[0]
+	status := types.StatusStopped
+	switch c.State.Status {
+	case "running":
+		status = types.StatusRunning
+	case "created", "restarting":
+		status = types.StatusStarting
+	case "removing":
+		status = types.StatusStopping
+	}
+
+	name := strings.TrimPrefix(c.Name, "/")
+	return &types.Instance{
+		ID:         name,
+		Name:       name,
+		Status:     status,
+		IPAddress:  c.NetworkSettings.IPAddress,
+		CreatedAt:  c.Created,
+		StartedAt:  c.State.StartedAt,
+		BackendRef: name,
+	}, nil
+}
+
+func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
+	cmd := b.dockerCmd(ctx, "inspect", "--type", "container", id)
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get container: %w", err)
+	}
+	return parseInspect(output)
+}
+
+func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
+	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Docker container")
+
+	args := []string{"rm", id}
+	if force {
+		args = []string{"rm", "-f", id}
+	}
+
+	cmd := b.dockerCmd(ctx, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to delete container: %w, output: %s", err, string(output))
+	}
+	return nil
+}
+
+func (b *Backend) Start(ctx context.Context, id string) error {
+	cmd := b.dockerCmd(ctx, "start", id)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to start container: %w, output: %s", err, string(output))
+	}
+	return nil
+}
+
+func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
+	args := []string{"stop", id}
+	if force {
+		args = []string{"kill", id}
+	}
+
+	cmd := b.dockerCmd(ctx, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to stop container: %w, output: %s", err, string(output))
+	}
+	return nil
+}
+
+func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin io.Reader) (*types.ExecResult, error) {
+	args := append([]string{"exec", "-i", id}, cmdArgs...)
+	cmd := b.dockerCmd(ctx, args...)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			return nil, err
+		}
+	}
+
+	return &types.ExecResult{
+		Stdout:   stdout.String(),
+		Stderr:   stderr.String(),
+		ExitCode: exitCode,
+	}, nil
+}
+
+func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		instance, err := b.Get(ctx, id)
+		if err == nil && instance.Status == types.StatusRunning {
+			// Wait for the inner Docker daemon to be ready
+			result, err := b.Exec(ctx, id, []string{"docker", "info"}, nil)
+			if err == nil && result.ExitCode == 0 {
+				return nil
+			}
+		}
+
+		time.Sleep(time.Second)
+	}
+
+	return fmt.Errorf("timeout waiting for container to be ready")
+}
+
+func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
+	args := []string{"logs"}
+	if !since.IsZero() {
+		args = append(args, "--since", since.Format(time.RFC3339))
+	}
+	args = append(args, id)
+
+	cmd := b.dockerCmd(ctx, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get container logs: %w", err)
+	}
+	return io.NopCloser(bytes.NewReader(output)), nil
+}
+
+func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
+	content, err := io.ReadAll(src)
+	if err != nil {
+		return fmt.Errorf("failed to read source: %w", err)
+	}
+
+	// Write content via exec
+	args := []string{"exec", "-i", id, "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
+	cmd := b.dockerCmd(ctx, args...)
+	cmd.Stdin = bytes.NewReader(content)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
+	}
+	return nil
+}

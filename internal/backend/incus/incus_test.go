@@ -2,6 +2,7 @@ package incus
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -102,5 +103,39 @@ func TestInstanceName(t *testing.T) {
 	b2, _ := NewContainer(config.BackendConfig{Name: "test", Remote: "pi1"}, log)
 	if b2.instanceName("runner") != "pi1:runner" {
 		t.Errorf("Expected pi1:runner, got %s", b2.instanceName("runner"))
+	}
+}
+
+func TestLaunchArgs(t *testing.T) {
+	log := logging.New("debug")
+	spec := types.InstanceSpec{Name: "runner", Image: "images:ubuntu/22.04", CPUs: 2, Nested: true}
+
+	// Container with nesting and settings
+	c, _ := NewContainer(config.BackendConfig{
+		Name:     "test",
+		Remote:   "pi1",
+		Settings: map[string]string{"security.privileged": "false", "boot.autostart": "false"},
+	}, log)
+	got := strings.Join(c.launchArgs(spec), " ")
+	want := "launch images:ubuntu/22.04 pi1:runner -c limits.cpu=2 " +
+		"-c security.nesting=true -c security.syscalls.intercept.mknod=true -c security.syscalls.intercept.setxattr=true " +
+		"-c boot.autostart=false -c security.privileged=false"
+	if got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+
+	// Container without nesting
+	spec.Nested = false
+	got = strings.Join(c.launchArgs(spec), " ")
+	if strings.Contains(got, "security.nesting") {
+		t.Errorf("Expected no nesting config, got %q", got)
+	}
+
+	// VMs never get nesting keys
+	spec.Nested = true
+	vm, _ := NewVM(config.BackendConfig{Name: "test"}, log)
+	got = strings.Join(vm.launchArgs(spec), " ")
+	if !strings.Contains(got, "--vm") || strings.Contains(got, "security.nesting") {
+		t.Errorf("Expected VM args without nesting config, got %q", got)
 	}
 }

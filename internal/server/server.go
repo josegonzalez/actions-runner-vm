@@ -59,6 +59,7 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 
 	// Initialize job dispatcher
 	disp := dispatcher.New(
+		cfg.Global.DispatchConcurrency,
 		cfg.Global.MaxConcurrentRunners,
 		runnerMgr,
 		poolMgr,

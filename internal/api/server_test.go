@@ -53,7 +53,7 @@ func setupTestServer(t *testing.T) (*Server, *store.Store) {
 	log := logging.New("debug")
 	poolMgr := pool.NewManager(pools, s, log)
 	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, log)
-	disp := dispatcher.New(5, &mockRunnerCreator{}, poolMgr, log)
+	disp := dispatcher.New(5, 100, &mockRunnerCreator{}, poolMgr, log)
 
 	srv := NewServer(cfg, s, runnerMgr, poolMgr, disp, log)
 
@@ -306,7 +306,7 @@ func TestAuthMiddleware_Required(t *testing.T) {
 	log := logging.New("debug")
 	poolMgr := pool.NewManager(nil, s, log)
 	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, log)
-	disp := dispatcher.New(5, &mockRunnerCreator{}, poolMgr, log)
+	disp := dispatcher.New(5, 100, &mockRunnerCreator{}, poolMgr, log)
 
 	srv := NewServer(cfg, s, runnerMgr, poolMgr, disp, log)
 
@@ -346,7 +346,7 @@ func TestAuthMiddleware_Optional(t *testing.T) {
 	log := logging.New("debug")
 	poolMgr := pool.NewManager(nil, s, log)
 	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, log)
-	disp := dispatcher.New(5, &mockRunnerCreator{}, poolMgr, log)
+	disp := dispatcher.New(5, 100, &mockRunnerCreator{}, poolMgr, log)
 
 	srv := NewServer(cfg, s, runnerMgr, poolMgr, disp, log)
 

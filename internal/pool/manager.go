@@ -155,6 +155,12 @@ func labelsMatch(poolLabels, requestedLabels []string) bool {
 	return true
 }
 
+// ActiveRunners counts runners that are not completed or failed.
+// An empty name counts runners across all pools.
+func (m *Manager) ActiveRunners(name string) (int, error) {
+	return m.store.CountActiveRunners(name)
+}
+
 // GetStatus returns the status of a pool.
 func (m *Manager) GetStatus(name string) (*Status, error) {
 	m.mu.RLock()

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/incus"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/lxd"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/orbstack"
@@ -48,6 +49,8 @@ func (c *Coordinator) createBackend(cfg config.BackendConfig) (types.Backend, er
 		return incus.NewContainer(cfg, c.log.WithComponent("incus-container"))
 	case types.BackendLXD:
 		return lxd.New(cfg, c.log.WithComponent("lxd"))
+	case types.BackendDocker:
+		return docker.New(cfg, c.log.WithComponent("docker"))
 	default:
 		return nil, fmt.Errorf("unknown backend type: %s", cfg.Type)
 	}

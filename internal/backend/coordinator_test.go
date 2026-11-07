@@ -7,6 +7,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
 func TestNewCoordinatorEmpty(t *testing.T) {
@@ -129,6 +130,30 @@ func TestNewCoordinatorLXD(t *testing.T) {
 	names := c.List()
 	if len(names) != 1 {
 		t.Errorf("Expected 1 backend, got %d", len(names))
+	}
+}
+
+func TestNewCoordinatorDocker(t *testing.T) {
+	log := logging.New("debug")
+	configs := []config.BackendConfig{
+		{
+			Name:   "test-docker",
+			Type:   "docker",
+			Remote: "ssh://pi@pi1",
+		},
+	}
+
+	c, err := NewCoordinator(configs, log)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	b, err := c.Get("test-docker")
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if b.Type() != types.BackendDocker {
+		t.Errorf("Expected type=docker, got %s", b.Type())
 	}
 }
 

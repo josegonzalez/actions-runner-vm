@@ -1,7 +1,8 @@
 global:
   log_level: info
   data_dir: /var/lib/arvm
-  max_concurrent_runners: 50
+  max_concurrent_runners: 50  # maximum active runners across all pools
+  dispatch_concurrency: 50    # jobs dispatched concurrently
 
 github:
   app_id: 123456
@@ -46,6 +47,13 @@ backends:
   #   type: incus-container
   #   remote: pi2
 
+  # Docker containers using the Sysbox runtime for nested containers
+  # - name: pi3-docker
+  #   type: docker
+  #   remote: ssh://pi@pi3
+  #   settings:
+  #     runtime: sysbox-runc
+
 pools:
   - name: linux-large
     backend: orbstack-local
@@ -86,6 +94,7 @@ pools:
   #   labels: [self-hosted, linux, arm64]
   #   instance:
   #     image: images:ubuntu/22.04
+  #     nested: true  # allow Docker inside the container
   #   max_runners: 2
   #   ephemeral: true
   # - name: pi2-runners
@@ -93,6 +102,7 @@ pools:
   #   labels: [self-hosted, linux, arm64]
   #   instance:
   #     image: images:ubuntu/22.04
+  #     nested: true  # allow Docker inside the container
   #   max_runners: 2
   #   ephemeral: true
 

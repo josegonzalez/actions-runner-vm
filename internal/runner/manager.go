@@ -4,6 +4,7 @@ package runner
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -55,16 +56,16 @@ type GitHubClient interface {
 
 // Manager manages runner lifecycle.
 type Manager struct {
-	store     *store.Store
-	backends  *backend.Coordinator
-	ghClient  GitHubClient
-	poolMgr   *pool.Manager
-	log       *logging.Logger
-	runners   map[string]*Runner
-	mu        sync.RWMutex
-	stopCh    chan struct{}
-	running   bool
-	wg        sync.WaitGroup
+	store    *store.Store
+	backends *backend.Coordinator
+	ghClient GitHubClient
+	poolMgr  *pool.Manager
+	log      *logging.Logger
+	runners  map[string]*Runner
+	mu       sync.RWMutex
+	stopCh   chan struct{}
+	running  bool
+	wg       sync.WaitGroup
 }
 
 // NewManager creates a new runner manager.
@@ -136,17 +137,20 @@ func (m *Manager) cleanupLoop(ctx context.Context) {
 }
 
 func (m *Manager) cleanupStaleRunners(ctx context.Context) {
-	// Clean up runners that have been in terminating state too long
-	runners, err := m.store.ListRunners("", string(StateTerminating))
-	if err != nil {
-		m.log.Error().Err(err).Msg("Failed to list terminating runners")
-		return
-	}
+	// Clean up runners that have been terminating or failed for too long.
+	// Failed runners are kept briefly so they can be inspected.
+	for _, state := range []State{StateTerminating, StateFailed} {
+		runners, err := m.store.ListRunners("", string(state))
+		if err != nil {
+			m.log.Error().Err(err).Str("state", string(state)).Msg("Failed to list runners")
+			continue
+		}
 
-	for _, r := range runners {
-		if time.Since(r.UpdatedAt) > 5*time.Minute {
-			m.log.Warn().Str("runner", r.ID).Msg("Force cleaning stale terminating runner")
-			m.forceCleanup(ctx, r.ID)
+		for _, r := range runners {
+			if time.Since(r.UpdatedAt) > 5*time.Minute {
+				m.log.Warn().Str("runner", r.ID).Str("state", string(state)).Msg("Force cleaning stale runner")
+				m.forceCleanup(ctx, r.ID)
+			}
 		}
 	}
 }
@@ -222,6 +226,7 @@ func (m *Manager) provisionRunner(ctx context.Context, runner *Runner, p *pool.P
 		CPUs:     p.Config.Instance.CPUs,
 		MemoryMB: p.Config.Instance.MemoryMB,
 		DiskGB:   p.Config.Instance.DiskGB,
+		Nested:   p.Config.Instance.Nested,
 	}
 
 	instance, err := b.Create(ctx, spec)
@@ -237,6 +242,14 @@ func (m *Manager) provisionRunner(ctx context.Context, runner *Runner, p *pool.P
 	}
 	m.mu.Unlock()
 
+	// Persist the instance ID so the instance can be cleaned up after a restart
+	if storeRunner, err := m.store.GetRunner(runner.ID); err == nil && storeRunner != nil {
+		storeRunner.InstanceID = sql.NullString{String: instance.ID, Valid: true}
+		if err := m.store.UpdateRunner(storeRunner); err != nil {
+			m.log.Error().Err(err).Str("runner", runner.ID).Msg("Failed to save instance ID")
+		}
+	}
+
 	// Wait for instance to be ready
 	if err := b.WaitForReady(ctx, instance.ID, 5*time.Minute); err != nil {
 		m.failRunner(runner.ID, fmt.Sprintf("instance not ready: %s", err))
@@ -247,7 +260,7 @@ func (m *Manager) provisionRunner(ctx context.Context, runner *Runner, p *pool.P
 	m.updateState(runner.ID, StateRegistering)
 
 	// Install and configure runner
-	if err := m.installRunner(ctx, b, instance.ID, runner); err != nil {
+	if err := m.installRunner(ctx, b, instance.ID, runner, p.Config.Instance.Nested); err != nil {
 		m.failRunner(runner.ID, fmt.Sprintf("failed to install runner: %s", err))
 		return
 	}
@@ -262,6 +275,12 @@ func (m *Manager) provisionRunner(ctx context.Context, runner *Runner, p *pool.P
 	m.updateState(runner.ID, StateIdle)
 	m.log.Info().Str("runner", runner.ID).Msg("Runner ready")
 }
+
+// dockerInstallScript installs Docker for nested containers when it is missing.
+const dockerInstallScript = `#!/bin/bash
+set -e
+command -v docker >/dev/null 2>&1 || curl -fsSL https://get.docker.com | sh
+`
 
 // installScript downloads the runner build matching the instance architecture.
 const installScript = `#!/bin/bash
@@ -280,7 +299,18 @@ tar xzf "./${RUNNER_TARBALL}"
 ./bin/installdependencies.sh || true
 `
 
-func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, runner *Runner) error {
+func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, runner *Runner, nested bool) error {
+	// Install Docker for nested containers
+	if nested {
+		result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", dockerInstallScript}, nil)
+		if err != nil {
+			return fmt.Errorf("docker install script failed: %w", err)
+		}
+		if result.ExitCode != 0 {
+			return fmt.Errorf("docker install script failed with exit code %d: %s", result.ExitCode, result.Stderr)
+		}
+	}
+
 	// Download and install runner
 	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", installScript}, nil)
 	if err != nil {
@@ -347,6 +377,12 @@ func (m *Manager) updateState(runnerID string, state State) {
 func (m *Manager) failRunner(runnerID string, message string) {
 	m.log.Error().Str("runner", runnerID).Msg(message)
 
+	// Record the reason so it stays visible after the runner is cleaned up
+	data, _ := json.Marshal(map[string]string{"error": message})
+	if err := m.store.AddEvent("runner_failed", "runner", runnerID, string(data), "system"); err != nil {
+		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to record runner failure")
+	}
+
 	m.mu.Lock()
 	runner, ok := m.runners[runnerID]
 	if ok {
@@ -372,15 +408,23 @@ func (m *Manager) forceCleanup(ctx context.Context, runnerID string) {
 	runner, ok := m.runners[runnerID]
 	m.mu.RUnlock()
 
-	if !ok {
-		return
+	var instanceID, backendName string
+	if ok {
+		instanceID, backendName = runner.InstanceID, runner.BackendType
+	} else {
+		// Fall back to the store for runners left over from a previous run
+		storeRunner, err := m.store.GetRunner(runnerID)
+		if err != nil || storeRunner == nil {
+			return
+		}
+		instanceID, backendName = storeRunner.InstanceID.String, storeRunner.BackendType
 	}
 
 	// Try to delete instance
-	if runner.InstanceID != "" {
-		b, err := m.backends.Get(runner.BackendType)
+	if instanceID != "" {
+		b, err := m.backends.Get(backendName)
 		if err == nil {
-			b.Delete(ctx, runner.InstanceID, true)
+			b.Delete(ctx, instanceID, true)
 		}
 	}
 
