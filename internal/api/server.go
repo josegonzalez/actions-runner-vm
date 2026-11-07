@@ -340,9 +340,9 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	// Return basic metrics
 	metrics := map[string]interface{}{
-		"active_jobs":  s.dispatcher.GetActiveJobs(),
-		"queue_size":   s.dispatcher.GetQueueSize(),
-		"pools":        len(s.poolMgr.List()),
+		"active_jobs": s.dispatcher.GetActiveJobs(),
+		"queue_size":  s.dispatcher.GetQueueSize(),
+		"pools":       len(s.poolMgr.List()),
 	}
 
 	s.writeJSON(w, http.StatusOK, metrics)
