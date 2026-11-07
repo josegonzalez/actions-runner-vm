@@ -133,7 +133,7 @@ jobs:
 |-------|-------------|---------|
 | `log_level` | Logging level (trace, debug, info, warn, error) | `info` |
 | `data_dir` | Directory for data storage | `/var/lib/arvm` |
-| `max_concurrent_runners` | Maximum runners across all pools | `50` |
+| `max_concurrent_runners` | Number of jobs dispatched concurrently | `50` |
 
 ### GitHub Settings
 
@@ -179,6 +179,47 @@ jobs:
 | `none` | No authentication (binds to localhost only) |
 | `optional` | Accept authenticated and unauthenticated requests |
 | `required` | Require Bearer token for all requests |
+
+### Multiple hosts
+
+A single arvm instance can manage Incus containers on several hosts, such as a group of Raspberry Pis.
+
+**Separate Incus servers.** Add each host as a remote on the machine running arvm, then define one backend and one pool per host with the same labels:
+
+```bash
+incus remote add pi1 https://pi1:8443
+incus remote add pi2 https://pi2:8443
+```
+
+```yaml
+backends:
+  - name: pi1
+    type: incus-container
+    remote: pi1
+  - name: pi2
+    type: incus-container
+    remote: pi2
+
+pools:
+  - name: pi1-runners
+    backend: pi1
+    labels: [self-hosted, linux, arm64]
+    instance:
+      image: images:ubuntu/22.04
+    max_runners: 2
+    ephemeral: true
+  - name: pi2-runners
+    backend: pi2
+    labels: [self-hosted, linux, arm64]
+    instance:
+      image: images:ubuntu/22.04
+    max_runners: 2
+    ephemeral: true
+```
+
+When several enabled pools match a job's labels, the job goes to the pool with the most free capacity, so jobs are spread across hosts and spill over when one is full. Each pool's `max_runners` is the limit for that host.
+
+**Incus cluster.** Alternatively, join the hosts into an [Incus cluster](https://linuxcontainers.org/incus/docs/main/explanation/clustering/) and use a single backend whose `remote` points at the cluster (or no `remote` when arvm runs on a cluster member). Incus decides which member each container is placed on, and the pool's `max_runners` covers the whole cluster. A highly available cluster database needs at least three members.
 
 ## CLI Reference
 

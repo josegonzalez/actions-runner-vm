@@ -88,3 +88,19 @@ func TestIncusInstanceStruct(t *testing.T) {
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
+
+func TestInstanceName(t *testing.T) {
+	log := logging.New("debug")
+
+	// Without remote
+	b1, _ := NewContainer(config.BackendConfig{Name: "test"}, log)
+	if b1.instanceName("runner") != "runner" {
+		t.Errorf("Expected runner, got %s", b1.instanceName("runner"))
+	}
+
+	// With remote
+	b2, _ := NewContainer(config.BackendConfig{Name: "test", Remote: "pi1"}, log)
+	if b2.instanceName("runner") != "pi1:runner" {
+		t.Errorf("Expected pi1:runner, got %s", b2.instanceName("runner"))
+	}
+}

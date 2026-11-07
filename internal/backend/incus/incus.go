@@ -65,8 +65,20 @@ func (b *Backend) incusCmd(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "incus", args...)
 }
 
+// instanceName qualifies an instance name with the configured remote.
+func (b *Backend) instanceName(name string) string {
+	if b.remote != "" {
+		return b.remote + ":" + name
+	}
+	return name
+}
+
 func (b *Backend) Initialize(ctx context.Context) error {
-	cmd := b.incusCmd(ctx, "version")
+	args := []string{"version"}
+	if b.remote != "" {
+		args = append(args, b.remote+":")
+	}
+	cmd := b.incusCmd(ctx, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("incus CLI not available: %w", err)
@@ -78,7 +90,7 @@ func (b *Backend) Initialize(ctx context.Context) error {
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Incus instance")
 
-	args := []string{"launch", spec.Image, spec.Name}
+	args := []string{"launch", spec.Image, b.instanceName(spec.Name)}
 
 	// Add VM flag if this is a VM backend
 	if b.backendType == types.BackendIncusVM {
@@ -113,7 +125,7 @@ type incusInstance struct {
 }
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
-	cmd := b.incusCmd(ctx, "list", id, "--format", "json")
+	cmd := b.incusCmd(ctx, "list", b.instanceName(id), "--format", "json")
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get instance: %w", err)
@@ -159,7 +171,7 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Incus instance")
 
-	args := []string{"delete", id}
+	args := []string{"delete", b.instanceName(id)}
 	if force {
 		args = append(args, "--force")
 	}
@@ -173,7 +185,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 }
 
 func (b *Backend) Start(ctx context.Context, id string) error {
-	cmd := b.incusCmd(ctx, "start", id)
+	cmd := b.incusCmd(ctx, "start", b.instanceName(id))
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("failed to start instance: %w, output: %s", err, string(output))
@@ -182,7 +194,7 @@ func (b *Backend) Start(ctx context.Context, id string) error {
 }
 
 func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
-	args := []string{"stop", id}
+	args := []string{"stop", b.instanceName(id)}
 	if force {
 		args = append(args, "--force")
 	}
@@ -196,7 +208,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 }
 
 func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin io.Reader) (*types.ExecResult, error) {
-	args := append([]string{"exec", id, "--"}, cmdArgs...)
+	args := append([]string{"exec", b.instanceName(id), "--"}, cmdArgs...)
 	cmd := b.incusCmd(ctx, args...)
 
 	var stdout, stderr bytes.Buffer
@@ -259,7 +271,7 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 
 func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
 	// Get console log
-	cmd := b.incusCmd(ctx, "console", id, "--show-log")
+	cmd := b.incusCmd(ctx, "console", b.instanceName(id), "--show-log")
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get console log: %w", err)
@@ -274,7 +286,7 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 	}
 
 	// Write content via exec
-	args := []string{"exec", id, "--", "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
+	args := []string{"exec", b.instanceName(id), "--", "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
 	cmd := b.incusCmd(ctx, args...)
 	cmd.Stdin = bytes.NewReader(content)
 

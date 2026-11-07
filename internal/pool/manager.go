@@ -3,6 +3,7 @@ package pool
 
 import (
 	"context"
+	"sort"
 	"sync"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -120,20 +121,24 @@ func (m *Manager) Disable(name string) error {
 	return nil
 }
 
-// MatchLabels finds a pool that matches the given labels.
-func (m *Manager) MatchLabels(labels []string) *Pool {
+// MatchPools returns all enabled pools that match the given labels, sorted by name.
+func (m *Manager) MatchPools(labels []string) []*Pool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	var matches []*Pool
 	for _, pool := range m.pools {
 		if !pool.Enabled {
 			continue
 		}
 		if labelsMatch(pool.Config.Labels, labels) {
-			return pool
+			matches = append(matches, pool)
 		}
 	}
-	return nil
+	sort.Slice(matches, func(i, j int) bool {
+		return matches[i].Config.Name < matches[j].Config.Name
+	})
+	return matches
 }
 
 // labelsMatch checks if pool labels satisfy the requested labels.

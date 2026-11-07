@@ -130,7 +130,7 @@ func TestEnableDisable(t *testing.T) {
 	}
 }
 
-func TestMatchLabels(t *testing.T) {
+func TestMatchPools(t *testing.T) {
 	m, s := setupTest(t)
 	defer s.Close()
 
@@ -163,16 +163,16 @@ func TestMatchLabels(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := m.MatchLabels(tt.labels)
+			pools := m.MatchPools(tt.labels)
 			if tt.expected == "" {
-				if p != nil {
-					t.Errorf("Expected no match, got %s", p.Config.Name)
+				if len(pools) != 0 {
+					t.Errorf("Expected no match, got %s", pools[0].Config.Name)
 				}
 			} else {
-				if p == nil {
-					t.Error("Expected match, got nil")
-				} else if p.Config.Name != tt.expected {
-					t.Errorf("Expected %s, got %s", tt.expected, p.Config.Name)
+				if len(pools) != 1 {
+					t.Errorf("Expected 1 match, got %d", len(pools))
+				} else if pools[0].Config.Name != tt.expected {
+					t.Errorf("Expected %s, got %s", tt.expected, pools[0].Config.Name)
 				}
 			}
 		})
@@ -180,9 +180,34 @@ func TestMatchLabels(t *testing.T) {
 
 	// Enable pool-2 and try again
 	m.Enable("pool-2")
-	p := m.MatchLabels([]string{"self-hosted", "macos"})
-	if p == nil || p.Config.Name != "pool-2" {
+	pools := m.MatchPools([]string{"self-hosted", "macos"})
+	if len(pools) != 1 || pools[0].Config.Name != "pool-2" {
 		t.Error("Expected to match pool-2 after enabling")
+	}
+}
+
+func TestMatchPoolsMultiple(t *testing.T) {
+	tmpDir := t.TempDir()
+	s, err := store.New(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	labels := []string{"self-hosted", "linux", "arm64"}
+	pools := []config.PoolConfig{
+		{Name: "pi-b", Backend: "pi2", Labels: labels, MaxRunners: 2, Enabled: true},
+		{Name: "pi-a", Backend: "pi1", Labels: labels, MaxRunners: 2, Enabled: true},
+		{Name: "pi-c", Backend: "pi3", Labels: labels, MaxRunners: 2, Enabled: false},
+	}
+	m := NewManager(pools, s, logging.New("debug"))
+
+	matches := m.MatchPools([]string{"self-hosted", "arm64"})
+	if len(matches) != 2 {
+		t.Fatalf("Expected 2 matches, got %d", len(matches))
+	}
+	if matches[0].Config.Name != "pi-a" || matches[1].Config.Name != "pi-b" {
+		t.Errorf("Expected [pi-a pi-b], got [%s %s]", matches[0].Config.Name, matches[1].Config.Name)
 	}
 }
 

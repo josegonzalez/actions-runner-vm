@@ -108,22 +108,32 @@ func (d *Dispatcher) worker(ctx context.Context, id int) {
 func (d *Dispatcher) processJob(ctx context.Context, job *types.Job) {
 	d.log.Info().Int64("job_id", job.GitHubJobID).Strs("labels", job.Labels).Msg("Processing job")
 
-	// Find matching pool
-	p := d.poolMgr.MatchLabels(job.Labels)
-	if p == nil {
+	// Find matching pools
+	pools := d.poolMgr.MatchPools(job.Labels)
+	if len(pools) == 0 {
 		d.log.Error().Int64("job_id", job.GitHubJobID).Strs("labels", job.Labels).Msg("No matching pool found")
 		return
 	}
 
-	// Check pool capacity
-	status, err := d.poolMgr.GetStatus(p.Config.Name)
-	if err != nil {
-		d.log.Error().Err(err).Str("pool", p.Config.Name).Msg("Failed to get pool status")
-		return
+	// Pick the matching pool with the most free capacity
+	var p *pool.Pool
+	bestFree := 0
+	for _, candidate := range pools {
+		status, err := d.poolMgr.GetStatus(candidate.Config.Name)
+		if err != nil {
+			d.log.Error().Err(err).Str("pool", candidate.Config.Name).Msg("Failed to get pool status")
+			continue
+		}
+
+		free := candidate.Config.MaxRunners - status.TotalRunners
+		if free > bestFree {
+			p = candidate
+			bestFree = free
+		}
 	}
 
-	if status.TotalRunners >= p.Config.MaxRunners {
-		d.log.Warn().Str("pool", p.Config.Name).Int("current", status.TotalRunners).Int("max", p.Config.MaxRunners).Msg("Pool at capacity")
+	if p == nil {
+		d.log.Warn().Int64("job_id", job.GitHubJobID).Int("pools", len(pools)).Msg("All matching pools at capacity")
 		// Re-queue job with delay
 		time.AfterFunc(10*time.Second, func() {
 			d.Dispatch(job)

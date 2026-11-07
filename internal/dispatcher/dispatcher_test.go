@@ -145,6 +145,60 @@ func TestDispatch(t *testing.T) {
 	d.Stop()
 }
 
+func TestDispatch_SpillsOverToPoolWithCapacity(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	labels := []string{"self-hosted", "linux", "arm64"}
+	pools := []config.PoolConfig{
+		{Name: "pi-a", Backend: "pi1", Labels: labels, MaxRunners: 1, Enabled: true},
+		{Name: "pi-b", Backend: "pi2", Labels: labels, MaxRunners: 1, Enabled: true},
+	}
+
+	// Fill pi-a so the job must go to pi-b
+	s.CreateRunner(&store.Runner{
+		ID:          "r1",
+		Name:        "r1",
+		PoolID:      "pi-a",
+		BackendType: "incus-container",
+		State:       "busy",
+	})
+
+	log := logging.New("debug")
+	mock := &mockRunnerCreator{}
+	d := New(1, mock, pool.NewManager(pools, s, log), log)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := d.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	d.Dispatch(&types.Job{
+		ID:          1,
+		GitHubJobID: 12345,
+		Labels:      labels,
+		Repository:  "owner/repo",
+	})
+
+	// Wait for job to be processed
+	time.Sleep(100 * time.Millisecond)
+
+	mock.mu.Lock()
+	created := append([]string(nil), mock.runnersCreated...)
+	mock.mu.Unlock()
+
+	if len(created) != 1 || created[0] != "runner-pi-b" {
+		t.Errorf("Expected runner created in pi-b, got %v", created)
+	}
+
+	d.Stop()
+}
+
 func TestDispatch_NoMatchingPool(t *testing.T) {
 	d, mock, _, s := setupTest(t)
 	defer s.Close()

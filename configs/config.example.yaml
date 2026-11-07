@@ -38,6 +38,14 @@ backends:
   #   remote: production
   #   project: runners
 
+  # Multiple hosts: one backend per `incus remote` (e.g. Raspberry Pis)
+  # - name: pi1
+  #   type: incus-container
+  #   remote: pi1
+  # - name: pi2
+  #   type: incus-container
+  #   remote: pi2
+
 pools:
   - name: linux-large
     backend: orbstack-local
@@ -70,6 +78,23 @@ pools:
     max_runners: 20
     min_runners: 0
     ephemeral: true
+
+  # Pools with the same labels share jobs; each job goes to the pool
+  # with the most free capacity.
+  # - name: pi1-runners
+  #   backend: pi1
+  #   labels: [self-hosted, linux, arm64]
+  #   instance:
+  #     image: images:ubuntu/22.04
+  #   max_runners: 2
+  #   ephemeral: true
+  # - name: pi2-runners
+  #   backend: pi2
+  #   labels: [self-hosted, linux, arm64]
+  #   instance:
+  #     image: images:ubuntu/22.04
+  #   max_runners: 2
+  #   ephemeral: true
 
 api:
   listen: 127.0.0.1:8443
