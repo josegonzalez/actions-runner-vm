@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -288,4 +289,15 @@ func TestManagerCleanupLoop(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
+}
+
+func TestInstallScriptArch(t *testing.T) {
+	if strings.Contains(installScript, "linux-x64-") {
+		t.Error("Expected install script not to hardcode the x64 tarball")
+	}
+	for _, want := range []string{"aarch64|arm64) RUNNER_ARCH=arm64", "x86_64) RUNNER_ARCH=x64", "actions-runner-linux-${RUNNER_ARCH}-"} {
+		if !strings.Contains(installScript, want) {
+			t.Errorf("Expected install script to contain %q", want)
+		}
+	}
 }

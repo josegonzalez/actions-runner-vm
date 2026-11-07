@@ -21,6 +21,7 @@ const (
 type InstanceSpec struct {
 	Name     string
 	Image    string
+	Arch     string // Optional, only used by backends that support it
 	CPUs     int
 	MemoryMB int
 	DiskGB   int

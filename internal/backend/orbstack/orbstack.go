@@ -55,8 +55,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Orbstack machine")
 
 	// Create the machine using orb create
-	args := []string{"create", "-a", "amd64", spec.Image, spec.Name}
-	cmd := exec.CommandContext(ctx, "orb", args...)
+	cmd := exec.CommandContext(ctx, "orb", createArgs(spec)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create machine: %w, output: %s", err, string(output))
@@ -69,6 +68,15 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	}
 
 	return instance, nil
+}
+
+// createArgs builds the orb create arguments, defaulting to amd64.
+func createArgs(spec types.InstanceSpec) []string {
+	arch := spec.Arch
+	if arch == "" {
+		arch = "amd64"
+	}
+	return []string{"create", "-a", arch, spec.Image, spec.Name}
 }
 
 type orbMachine struct {

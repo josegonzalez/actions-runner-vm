@@ -38,6 +38,14 @@ make build
   - [Incus](https://linuxcontainers.org/incus/) (Linux)
   - [LXD](https://canonical.com/lxd) (Linux)
 
+### ARM hosts (e.g. Raspberry Pi 4)
+
+The runner build matching each instance's architecture (x64, arm64, or arm) is downloaded automatically. On arm64 hosts:
+
+- Use `arm64` instead of `x64` in pool labels and `runs-on`
+- `incus-container` is the lightest option; `incus-vm` and `lxd` require KVM, which needs a 64-bit kernel
+- `go-sqlite3` requires CGO, so build on the host itself or cross-compile with an aarch64 C toolchain (e.g. `GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc make build`)
+
 ## Quick Start
 
 ### 1. Create a GitHub App
@@ -156,6 +164,7 @@ jobs:
 | `backend` | Backend name to use | Required |
 | `labels` | Runner labels for matching | Required |
 | `instance.image` | OS image to use | Required |
+| `instance.arch` | Instance architecture (Orbstack only) | `amd64` |
 | `instance.cpus` | Number of CPUs | Backend default |
 | `instance.memory_mb` | Memory in MB | Backend default |
 | `instance.disk_gb` | Disk size in GB | Backend default |

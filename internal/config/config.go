@@ -70,6 +70,7 @@ type PoolConfig struct {
 // InstanceConfig defines instance specifications.
 type InstanceConfig struct {
 	Image    string `yaml:"image" toml:"image" json:"image"`
+	Arch     string `yaml:"arch" toml:"arch" json:"arch"`
 	CPUs     int    `yaml:"cpus" toml:"cpus" json:"cpus"`
 	MemoryMB int    `yaml:"memory_mb" toml:"memory_mb" json:"memory_mb"`
 	DiskGB   int    `yaml:"disk_gb" toml:"disk_gb" json:"disk_gb"`

@@ -65,3 +65,15 @@ func TestOrbMachineStruct(t *testing.T) {
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
+
+func TestCreateArgs(t *testing.T) {
+	args := createArgs(types.InstanceSpec{Name: "m", Image: "ubuntu:22.04"})
+	if args[2] != "amd64" {
+		t.Errorf("Expected default arch=amd64, got %s", args[2])
+	}
+
+	args = createArgs(types.InstanceSpec{Name: "m", Image: "ubuntu:22.04", Arch: "arm64"})
+	if args[2] != "arm64" {
+		t.Errorf("Expected arch=arm64, got %s", args[2])
+	}
+}

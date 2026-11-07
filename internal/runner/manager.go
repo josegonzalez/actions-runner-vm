@@ -218,6 +218,7 @@ func (m *Manager) provisionRunner(ctx context.Context, runner *Runner, p *pool.P
 	spec := types.InstanceSpec{
 		Name:     runner.Name,
 		Image:    p.Config.Instance.Image,
+		Arch:     p.Config.Instance.Arch,
 		CPUs:     p.Config.Instance.CPUs,
 		MemoryMB: p.Config.Instance.MemoryMB,
 		DiskGB:   p.Config.Instance.DiskGB,
@@ -262,17 +263,25 @@ func (m *Manager) provisionRunner(ctx context.Context, runner *Runner, p *pool.P
 	m.log.Info().Str("runner", runner.ID).Msg("Runner ready")
 }
 
-func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, runner *Runner) error {
-	// Download and install runner
-	installScript := `#!/bin/bash
+// installScript downloads the runner build matching the instance architecture.
+const installScript = `#!/bin/bash
 set -e
+case "$(uname -m)" in
+  x86_64) RUNNER_ARCH=x64 ;;
+  aarch64|arm64) RUNNER_ARCH=arm64 ;;
+  armv7l|armv6l) RUNNER_ARCH=arm ;;
+  *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+RUNNER_TARBALL="actions-runner-linux-${RUNNER_ARCH}-2.311.0.tar.gz"
 cd /home/runner || cd /root
 mkdir -p actions-runner && cd actions-runner
-curl -o actions-runner-linux-x64-2.311.0.tar.gz -L https://github.com/actions/runner/releases/download/v2.311.0/actions-runner-linux-x64-2.311.0.tar.gz
-tar xzf ./actions-runner-linux-x64-2.311.0.tar.gz
+curl -o "${RUNNER_TARBALL}" -L "https://github.com/actions/runner/releases/download/v2.311.0/${RUNNER_TARBALL}"
+tar xzf "./${RUNNER_TARBALL}"
 ./bin/installdependencies.sh || true
 `
 
+func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, runner *Runner) error {
+	// Download and install runner
 	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", installScript}, nil)
 	if err != nil {
 		return fmt.Errorf("install script failed: %w", err)
