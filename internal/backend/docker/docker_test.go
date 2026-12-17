@@ -114,6 +114,14 @@ func TestParseInspect(t *testing.T) {
 	}
 }
 
+func TestReadyCommand(t *testing.T) {
+	want := []string{"sh", "-c", "command -v docker >/dev/null 2>&1 || exit 0; docker info >/dev/null 2>&1"}
+	got := readyCommand()
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }

@@ -259,6 +259,28 @@ pools:
       memory_mb: 2048
 ```
 
+**Kata Containers with Firecracker.** The `docker` backend can also run runners in Firecracker microVMs through [Kata Containers](https://katacontainers.io/), which suits hosts that already run Docker. Follow Kata's [guide to using Kata Containers with Firecracker](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/how-to-use-kata-containers-with-firecracker.md) to install Kata with its Firecracker configuration and set up containerd's devmapper snapshotter. Firecracker has no virtio-fs, so the container's root filesystem must come from a block device rather than overlay. Then turn on Docker's containerd image store with devmapper and register the Kata shim in `/etc/docker/daemon.json`, using the shim name from your Kata install:
+
+```json
+{
+  "features": { "containerd-snapshotter": true },
+  "storage-driver": "devmapper",
+  "runtimes": {
+    "kata-fc": { "runtimeType": "io.containerd.kata-fc.v2" }
+  }
+}
+```
+
+```yaml
+backends:
+  - name: kata-fc
+    type: docker
+    settings:
+      runtime: kata-fc
+```
+
+The image must keep running on its own, since the container is started without an init (an entrypoint such as `sleep infinity` works), and must include `bash`, `curl` and `tar`. The container is ready as soon as it runs, unless the image includes Docker, in which case arvm waits for the inner daemon. With `nested: true` Docker is installed but its daemon is not started, so nested containers are not supported with Kata.
+
 **Raspberry Pi notes.** A 64-bit OS is required. Recent Raspberry Pi OS kernels on the Pi 5 may use 16K memory pages, which some container images do not support; setting `kernel=kernel8.img` in `config.txt` switches to a 4K page kernel.
 
 ### Firecracker

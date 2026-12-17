@@ -227,6 +227,13 @@ func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin i
 	}, nil
 }
 
+// readyCommand checks that the container is ready. Images that ship Docker,
+// such as Sysbox images, are ready once the inner daemon answers; others,
+// such as Kata containers, as soon as they run.
+func readyCommand() []string {
+	return []string{"sh", "-c", "command -v docker >/dev/null 2>&1 || exit 0; docker info >/dev/null 2>&1"}
+}
+
 func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 
@@ -239,8 +246,8 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 
 		instance, err := b.Get(ctx, id)
 		if err == nil && instance.Status == types.StatusRunning {
-			// Wait for the inner Docker daemon to be ready
-			result, err := b.Exec(ctx, id, []string{"docker", "info"}, nil)
+			// Wait for the inner Docker daemon to be ready, if the image has one
+			result, err := b.Exec(ctx, id, readyCommand(), nil)
 			if err == nil && result.ExitCode == 0 {
 				return nil
 			}
