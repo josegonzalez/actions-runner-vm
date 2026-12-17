@@ -1,0 +1,193 @@
+name: integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firecracker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      ASSETS: ${{ github.workspace }}/tmp/firecracker
+      LOGS: ${{ github.workspace }}/tmp/firecracker-logs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools e2fsprogs iptables
+
+      - name: Download Firecracker, kernel and rootfs
+        run: sudo bash scripts/firecracker-test-assets.sh "$ASSETS"
+
+      - name: Build OCI test image
+        run: docker build -t arvm-fc-test:latest internal/backend/firecracker/testdata
+
+      - name: Build integration tests
+        run: go test -c -tags integration -o it.test ./internal/backend/firecracker/
+
+      - name: Run integration tests
+        run: |
+          sudo \
+            ARVM_FC_KERNEL="$ASSETS/vmlinux" \
+            ARVM_FC_ROOTFS="$ASSETS/rootfs.ext4" \
+            ARVM_FC_BINARY="$ASSETS/firecracker" \
+            ARVM_FC_OCI_IMAGE=arvm-fc-test:latest \
+            ARVM_FC_DATA_DIR="$ASSETS" \
+            ARVM_FC_LOG_DIR="$LOGS" \
+            PATH="$PATH" \
+            ./it.test -test.v -test.run Integration -test.timeout 30m
+
+      - name: Make logs readable
+        if: failure()
+        run: sudo chmod -R a+rX "$LOGS" || true
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: firecracker-console-logs
+          path: tmp/firecracker-logs
+          if-no-files-found: ignore
+
+  incus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [Container, VM]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Enable KVM
+        if: matrix.kind == 'VM'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+
+      - name: Install Incus
+        run: |
+          sudo mkdir -p /etc/apt/keyrings
+          sudo curl -fsSL https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc
+          cat <<EOF | sudo tee /etc/apt/sources.list.d/zabbly-incus-stable.sources
+          Enabled: yes
+          Types: deb
+          URIs: https://pkgs.zabbly.com/incus/stable
+          Suites: $(. /etc/os-release && echo "$VERSION_CODENAME")
+          Components: main
+          Architectures: $(dpkg --print-architecture)
+          Signed-By: /etc/apt/keyrings/zabbly.asc
+          EOF
+          # Prefer Zabbly's packages over the older ones in Ubuntu's archive
+          printf 'Package: incus*\nPin: origin pkgs.zabbly.com\nPin-Priority: 1001\n' | sudo tee /etc/apt/preferences.d/zabbly-incus
+          sudo apt-get update
+          sudo apt-get install -y incus
+          sudo incus admin init --minimal
+          sudo incus version
+
+      - name: Allow instance traffic through Docker's firewall
+        run: |
+          sudo iptables -I FORWARD -i incusbr0 -j ACCEPT
+          sudo iptables -I FORWARD -o incusbr0 -j ACCEPT
+
+      - name: Build integration tests
+        run: go test -c -tags integration -o it.test ./internal/backend/incus/
+
+      - name: Run integration tests
+        run: |
+          sudo \
+            ARVM_IT_INCUS_IMAGE=images:ubuntu/24.04 \
+            ARVM_IT_INCUS_VM_IMAGE=images:ubuntu/24.04 \
+            PATH="$PATH" \
+            ./it.test -test.v -test.run 'Integration${{ matrix.kind }}$' -test.timeout 30m
+
+  lxd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+
+      - name: Install LXD
+        run: |
+          sudo snap install lxd
+          sudo /snap/bin/lxd waitready
+          sudo /snap/bin/lxd init --auto
+          sudo /snap/bin/lxc version
+
+      - name: Allow instance traffic through Docker's firewall
+        run: |
+          sudo iptables -I FORWARD -i lxdbr0 -j ACCEPT
+          sudo iptables -I FORWARD -o lxdbr0 -j ACCEPT
+
+      - name: Build integration tests
+        run: go test -c -tags integration -o it.test ./internal/backend/lxd/
+
+      - name: Run integration tests
+        run: |
+          sudo \
+            ARVM_IT_LXD_IMAGE=ubuntu:24.04 \
+            PATH="$PATH:/snap/bin" \
+            ./it.test -test.v -test.run Integration -test.timeout 30m
+
+  docker-sysbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SYSBOX_VERSION: 0.7.1
+      IMAGE: nestybox/ubuntu-jammy-systemd-docker
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Sysbox
+        run: |
+          deb="sysbox-ce_${SYSBOX_VERSION}.linux_$(dpkg --print-architecture).deb"
+          curl -fsSL -o "$RUNNER_TEMP/$deb" "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/$deb"
+          sudo apt-get update
+          sudo apt-get install -y jq "$RUNNER_TEMP/$deb"
+          docker info --format '{{json .Runtimes}}'
+
+      - name: Pull image
+        run: docker pull "$IMAGE"
+
+      - name: Build integration tests
+        run: go test -c -tags integration -o it.test ./internal/backend/docker/
+
+      - name: Run integration tests
+        run: ARVM_IT_DOCKER_IMAGE="$IMAGE" ./it.test -test.v -test.run Integration -test.timeout 20m

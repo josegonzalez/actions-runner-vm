@@ -18,16 +18,14 @@ package firecracker
 //	sudo -E ./fc.test -test.v -test.run Integration
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -36,10 +34,8 @@ import (
 func integrationBackend(t *testing.T) *Backend {
 	t.Helper()
 
-	kernel := os.Getenv("ARVM_FC_KERNEL")
-	if kernel == "" || os.Getenv("ARVM_FC_ROOTFS") == "" {
-		t.Skip("ARVM_FC_KERNEL and ARVM_FC_ROOTFS are required")
-	}
+	kernel := backendtest.RequireEnv(t, "ARVM_FC_KERNEL")
+	backendtest.RequireEnv(t, "ARVM_FC_ROOTFS")
 	if os.Geteuid() != 0 {
 		t.Skip("integration tests must run as root")
 	}
@@ -92,193 +88,57 @@ func keepConsoleLog(t *testing.T, b *Backend, name string) {
 	t.Logf("console log tail for %s:\n%s", name, tail)
 }
 
-func mustExec(t *testing.T, b *Backend, id string, cmd ...string) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	result, err := b.Exec(ctx, id, cmd, nil)
-	if err != nil {
-		t.Fatalf("Exec %q: %v", cmd, err)
-	}
-	if result.ExitCode != 0 {
-		t.Fatalf("Exec %q: exit code %d, stderr: %s", cmd, result.ExitCode, result.Stderr)
-	}
-	return strings.TrimSpace(result.Stdout)
-}
-
-func waitReady(t *testing.T, b *Backend, id string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
-	if err := b.WaitForReady(ctx, id, 3*time.Minute); err != nil {
-		t.Fatalf("WaitForReady: %v", err)
-	}
-}
-
-func status(t *testing.T, b *Backend, id string) types.InstanceStatus {
-	t.Helper()
-	instance, err := b.Get(context.Background(), id)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	return instance.Status
-}
-
-// runLifecycle creates a VM from image and exercises every backend method.
-func runLifecycle(t *testing.T, b *Backend, name, image string) {
-	ctx := context.Background()
-
-	t.Cleanup(func() {
-		keepConsoleLog(t, b, name)
-		b.Delete(context.Background(), name, true)
-	})
-
-	createCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	instance, err := b.Create(createCtx, types.InstanceSpec{Name: name, Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 4})
-	cancel()
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if instance.IPAddress == "" {
-		t.Error("Expected an IP address")
-	}
-	m, err := readMeta(b.instanceDir(name))
-	if err != nil {
-		t.Fatalf("readMeta: %v", err)
-	}
-
-	waitReady(t, b, name)
-	if got := status(t, b, name); got != types.StatusRunning {
-		t.Fatalf("Expected running, got %s", got)
-	}
-
-	t.Run("identity", func(t *testing.T) {
-		if got := mustExec(t, b, name, "hostname"); got != name {
-			t.Errorf("Expected hostname %s, got %s", name, got)
-		}
-		if got := mustExec(t, b, name, "cat", "/etc/resolv.conf"); got != "nameserver "+DefaultNameserver {
-			t.Errorf("Unexpected resolv.conf: %q", got)
-		}
-	})
-
-	t.Run("disk", func(t *testing.T) {
-		got := mustExec(t, b, name, "sh", "-c", "df -k / | tail -1 | awk '{print $2}'")
-		var kb int64
-		for _, c := range got {
-			if c < '0' || c > '9' {
-				t.Fatalf("Unexpected df output: %q", got)
+// lifecycle runs the shared lifecycle checks plus firecracker specific ones.
+func lifecycle(t *testing.T, b *Backend, name, image string) {
+	var tap string
+	backendtest.Lifecycle(t, b, backendtest.Options{
+		Spec:         types.InstanceSpec{Name: name, Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 4},
+		CheckNetwork: true,
+		LogContains:  "Linux version",
+		AfterReady: func(t *testing.T) {
+			m, err := readMeta(b.instanceDir(name))
+			if err != nil {
+				t.Fatalf("readMeta: %v", err)
 			}
-			kb = kb*10 + int64(c-'0')
-		}
-		if kb < 3*1024*1024 {
-			t.Errorf("Expected a root filesystem of about 4 GiB, got %d KiB", kb)
-		}
-	})
+			tap = m.Tap
 
-	t.Run("quoting", func(t *testing.T) {
-		if got := mustExec(t, b, name, "sh", "-c", `echo "it's" $((1+1))`); got != "it's 2" {
-			t.Errorf("Expected %q, got %q", "it's 2", got)
-		}
-	})
+			if got := backendtest.MustExec(t, b, name, "cat", "/etc/resolv.conf"); got != "nameserver "+DefaultNameserver {
+				t.Errorf("Unexpected resolv.conf: %q", got)
+			}
 
-	t.Run("exit code and stdin", func(t *testing.T) {
-		result, err := b.Exec(ctx, name, []string{"sh", "-c", "cat; exit 3"}, strings.NewReader("hello"))
-		if err != nil {
-			t.Fatalf("Exec: %v", err)
-		}
-		if result.ExitCode != 3 || result.Stdout != "hello" {
-			t.Errorf("Expected exit 3 and stdout hello, got %d and %q", result.ExitCode, result.Stdout)
-		}
-	})
-
-	t.Run("copy file", func(t *testing.T) {
-		if err := b.CopyFile(ctx, name, bytes.NewReader([]byte("copied\n")), "/root/copied.txt", 0o640); err != nil {
-			t.Fatalf("CopyFile: %v", err)
-		}
-		if got := mustExec(t, b, name, "stat", "-c", "%a %s", "/root/copied.txt"); got != "640 7" {
-			t.Errorf("Expected mode 640 and size 7, got %q", got)
-		}
-	})
-
-	t.Run("outbound network", func(t *testing.T) {
-		// Opens a TCP connection through NAT without needing curl in the guest
-		mustExec(t, b, name, "timeout", "10", "bash", "-c", "exec 3<>/dev/tcp/1.1.1.1/53")
-	})
-
-	t.Run("logs", func(t *testing.T) {
-		logs, err := b.GetLogs(ctx, name, time.Time{})
-		if err != nil {
-			t.Fatalf("GetLogs: %v", err)
-		}
-		defer logs.Close()
-		data, _ := io.ReadAll(logs)
-		if !strings.Contains(string(data), "Linux version") {
-			t.Error("Expected the console log to contain the kernel banner")
-		}
-	})
-
-	t.Run("delete refuses running instance", func(t *testing.T) {
-		if err := b.Delete(ctx, name, false); err == nil {
-			t.Error("Expected Delete without force to fail while running")
-		}
-	})
-
-	t.Run("stop and start", func(t *testing.T) {
-		stopCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
-		if err := b.Stop(stopCtx, name, false); err != nil {
-			t.Fatalf("Stop: %v", err)
-		}
-		if got := status(t, b, name); got != types.StatusStopped {
-			t.Fatalf("Expected stopped, got %s", got)
-		}
-
-		if err := b.Start(ctx, name); err != nil {
-			t.Fatalf("Start: %v", err)
-		}
-		waitReady(t, b, name)
-		// Files written before the stop survive it
-		mustExec(t, b, name, "test", "-f", "/root/copied.txt")
-
-		if err := b.Stop(stopCtx, name, true); err != nil {
-			t.Fatalf("Stop force: %v", err)
-		}
-		if got := status(t, b, name); got != types.StatusStopped {
-			t.Fatalf("Expected stopped after force, got %s", got)
-		}
-	})
-
-	// Keep the console log of any failed subtest before the VM is deleted
-	keepConsoleLog(t, b, name)
-
-	t.Run("delete", func(st *testing.T) {
-		if err := b.Delete(ctx, name, true); err != nil {
-			st.Fatalf("Delete: %v", err)
-		}
-		if _, err := b.Get(ctx, name); err == nil {
-			st.Error("Expected Get to fail after Delete")
-		}
-		if _, err := os.Stat(b.instanceDir(name)); !os.IsNotExist(err) {
-			st.Error("Expected the instance dir to be removed")
-		}
-		if exec.Command("ip", "link", "show", m.Tap).Run() == nil {
-			st.Errorf("Expected tap %s to be removed", m.Tap)
-		}
+			got := backendtest.MustExec(t, b, name, "sh", "-c", "df -k / | tail -1 | awk '{print $2}'")
+			var kb int64
+			for _, c := range got {
+				if c < '0' || c > '9' {
+					t.Fatalf("Unexpected df output: %q", got)
+				}
+				kb = kb*10 + int64(c-'0')
+			}
+			if kb < 3*1024*1024 {
+				t.Errorf("Expected a root filesystem of about 4 GiB, got %d KiB", kb)
+			}
+		},
+		BeforeDelete: func(t *testing.T) { keepConsoleLog(t, b, name) },
+		AfterDelete: func(t *testing.T) {
+			if _, err := os.Stat(b.instanceDir(name)); !os.IsNotExist(err) {
+				t.Error("Expected the instance dir to be removed")
+			}
+			if tap != "" && exec.Command("ip", "link", "show", tap).Run() == nil {
+				t.Errorf("Expected tap %s to be removed", tap)
+			}
+		},
 	})
 }
 
 func TestIntegrationExt4Rootfs(t *testing.T) {
 	b := integrationBackend(t)
-	runLifecycle(t, b, "arvm-it-ext4", os.Getenv("ARVM_FC_ROOTFS"))
+	lifecycle(t, b, "arvm-it-ext4", os.Getenv("ARVM_FC_ROOTFS"))
 }
 
 func TestIntegrationOCIImage(t *testing.T) {
-	image := os.Getenv("ARVM_FC_OCI_IMAGE")
-	if image == "" {
-		t.Skip("ARVM_FC_OCI_IMAGE is not set")
-	}
+	image := backendtest.RequireEnv(t, "ARVM_FC_OCI_IMAGE")
 	b := integrationBackend(t)
-	runLifecycle(t, b, "arvm-it-oci", image)
+	lifecycle(t, b, "arvm-it-oci", image)
 
 	// The converted image is cached for later VMs
 	matches, _ := filepath.Glob(filepath.Join(b.imagesDir(), "*.ext4"))
@@ -325,8 +185,8 @@ func TestIntegrationConcurrentCreate(t *testing.T) {
 	}
 
 	for _, name := range names {
-		waitReady(t, b, name)
-		if got := mustExec(t, b, name, "hostname"); got != name {
+		backendtest.WaitReady(t, b, name, 3*time.Minute)
+		if got := backendtest.MustExec(t, b, name, "hostname"); got != name {
 			t.Errorf("Expected hostname %s, got %s", name, got)
 		}
 	}

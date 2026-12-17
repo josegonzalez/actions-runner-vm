@@ -479,14 +479,23 @@ make test
 # Run tests with coverage
 make test-coverage
 
-# Run Firecracker integration tests (Linux with KVM, uses sudo)
+# Run backend integration tests (Linux, uses sudo). Each backend's tests
+# skip unless its variables are set; see .github/workflows/integration.yml
+# for how CI installs each backend.
+ARVM_IT_INCUS_IMAGE=images:ubuntu/24.04 \
+ARVM_IT_INCUS_VM_IMAGE=images:ubuntu/24.04 \
+ARVM_IT_LXD_IMAGE=ubuntu:24.04 \
+ARVM_IT_DOCKER_IMAGE=nestybox/ubuntu-jammy-systemd-docker \
+make test-integration
+
+# Firecracker needs downloaded assets and a test image first
 sudo scripts/firecracker-test-assets.sh tmp/firecracker
 docker build -t arvm-fc-test internal/backend/firecracker/testdata
 ARVM_FC_KERNEL=$PWD/tmp/firecracker/vmlinux \
 ARVM_FC_ROOTFS=$PWD/tmp/firecracker/rootfs.ext4 \
 ARVM_FC_BINARY=$PWD/tmp/firecracker/firecracker \
 ARVM_FC_OCI_IMAGE=arvm-fc-test \
-make test-firecracker
+make test-integration INTEGRATION_BACKENDS=firecracker
 
 # Build
 make build

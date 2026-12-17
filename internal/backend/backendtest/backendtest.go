@@ -1,0 +1,245 @@
+// Package backendtest provides a shared lifecycle check for backend
+// integration tests. It is only imported by test files.
+package backendtest
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+// Options configures a lifecycle run.
+type Options struct {
+	// Spec is the instance to create. Spec.Name is also checked as the hostname.
+	Spec types.InstanceSpec
+	// CreateTimeout bounds Create, which may download images. Default 10m.
+	CreateTimeout time.Duration
+	// ReadyTimeout bounds each WaitForReady. Default 3m.
+	ReadyTimeout time.Duration
+	// CheckLogs asserts that GetLogs succeeds.
+	CheckLogs bool
+	// LogContains, when set, must appear in the logs. Implies CheckLogs.
+	LogContains string
+	// CheckNetwork opens an outbound TCP connection from the instance.
+	CheckNetwork bool
+	// AfterReady runs backend specific checks while the instance runs.
+	AfterReady func(t *testing.T)
+	// BeforeDelete runs before the instance is deleted, also on failure, for
+	// example to keep console logs.
+	BeforeDelete func(t *testing.T)
+	// AfterDelete runs backend specific checks once the instance is deleted.
+	AfterDelete func(t *testing.T)
+}
+
+// RequireEnv returns an environment variable or skips the test.
+func RequireEnv(t *testing.T, key string) string {
+	t.Helper()
+	v := os.Getenv(key)
+	if v == "" {
+		t.Skipf("%s is not set", key)
+	}
+	return v
+}
+
+// MustExec runs a command in an instance and returns its trimmed stdout,
+// failing the test on an error or non-zero exit code.
+func MustExec(t *testing.T, b types.Backend, id string, cmd ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	result, err := b.Exec(ctx, id, cmd, nil)
+	if err != nil {
+		t.Fatalf("Exec %q: %v", cmd, err)
+	}
+	if result.ExitCode != 0 {
+		t.Fatalf("Exec %q: exit code %d, stderr: %s", cmd, result.ExitCode, result.Stderr)
+	}
+	return strings.TrimSpace(result.Stdout)
+}
+
+// WaitReady waits for an instance to be ready.
+func WaitReady(t *testing.T, b types.Backend, id string, timeout time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Minute)
+	defer cancel()
+	if err := b.WaitForReady(ctx, id, timeout); err != nil {
+		t.Fatalf("WaitForReady: %v", err)
+	}
+}
+
+// Status returns an instance's status.
+func Status(t *testing.T, b types.Backend, id string) types.InstanceStatus {
+	t.Helper()
+	instance, err := b.Get(context.Background(), id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	return instance.Status
+}
+
+// Lifecycle creates an instance and exercises every Backend method on it,
+// deleting it at the end.
+func Lifecycle(t *testing.T, b types.Backend, opts Options) {
+	t.Helper()
+	ctx := context.Background()
+	name := opts.Spec.Name
+	if opts.CreateTimeout == 0 {
+		opts.CreateTimeout = 10 * time.Minute
+	}
+	if opts.ReadyTimeout == 0 {
+		opts.ReadyTimeout = 3 * time.Minute
+	}
+
+	deleted := false
+	beforeDelete := func() {
+		if opts.BeforeDelete != nil {
+			opts.BeforeDelete(t)
+		}
+	}
+	t.Cleanup(func() {
+		if !deleted {
+			beforeDelete()
+			b.Delete(context.Background(), name, true)
+		}
+	})
+
+	createCtx, cancel := context.WithTimeout(ctx, opts.CreateTimeout)
+	_, err := b.Create(createCtx, opts.Spec)
+	cancel()
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	WaitReady(t, b, name, opts.ReadyTimeout)
+	if got := Status(t, b, name); got != types.StatusRunning {
+		t.Fatalf("Expected running, got %s", got)
+	}
+
+	t.Run("ip address", func(t *testing.T) {
+		// DHCP may finish shortly after the instance is ready
+		deadline := time.Now().Add(time.Minute)
+		for {
+			instance, err := b.Get(ctx, name)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if instance.IPAddress != "" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("Expected an IP address")
+			}
+			time.Sleep(2 * time.Second)
+		}
+	})
+
+	t.Run("hostname", func(t *testing.T) {
+		if got := MustExec(t, b, name, "hostname"); got != name {
+			t.Errorf("Expected hostname %s, got %s", name, got)
+		}
+	})
+
+	t.Run("quoting", func(t *testing.T) {
+		if got := MustExec(t, b, name, "sh", "-c", `echo "it's" $((1+1))`); got != "it's 2" {
+			t.Errorf("Expected %q, got %q", "it's 2", got)
+		}
+	})
+
+	t.Run("exit code and stdin", func(t *testing.T) {
+		result, err := b.Exec(ctx, name, []string{"sh", "-c", "cat; exit 3"}, strings.NewReader("hello"))
+		if err != nil {
+			t.Fatalf("Exec: %v", err)
+		}
+		if result.ExitCode != 3 || result.Stdout != "hello" {
+			t.Errorf("Expected exit 3 and stdout hello, got %d and %q", result.ExitCode, result.Stdout)
+		}
+	})
+
+	t.Run("copy file", func(t *testing.T) {
+		if err := b.CopyFile(ctx, name, bytes.NewReader([]byte("copied\n")), "/root/copied.txt", 0o640); err != nil {
+			t.Fatalf("CopyFile: %v", err)
+		}
+		if got := MustExec(t, b, name, "stat", "-c", "%a %s", "/root/copied.txt"); got != "640 7" {
+			t.Errorf("Expected mode 640 and size 7, got %q", got)
+		}
+	})
+
+	if opts.CheckNetwork {
+		t.Run("outbound network", func(t *testing.T) {
+			// Opens a TCP connection without needing curl in the instance
+			MustExec(t, b, name, "timeout", "10", "bash", "-c", "exec 3<>/dev/tcp/1.1.1.1/53")
+		})
+	}
+
+	if opts.CheckLogs || opts.LogContains != "" {
+		t.Run("logs", func(t *testing.T) {
+			logs, err := b.GetLogs(ctx, name, time.Time{})
+			if err != nil {
+				t.Fatalf("GetLogs: %v", err)
+			}
+			defer logs.Close()
+			data, err := io.ReadAll(logs)
+			if err != nil {
+				t.Fatalf("reading logs: %v", err)
+			}
+			if opts.LogContains != "" && !strings.Contains(string(data), opts.LogContains) {
+				t.Errorf("Expected logs to contain %q", opts.LogContains)
+			}
+		})
+	}
+
+	if opts.AfterReady != nil {
+		t.Run("backend checks", opts.AfterReady)
+	}
+
+	t.Run("delete refuses running instance", func(t *testing.T) {
+		if err := b.Delete(ctx, name, false); err == nil {
+			t.Error("Expected Delete without force to fail while running")
+		}
+	})
+
+	t.Run("stop and start", func(t *testing.T) {
+		stopCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		if err := b.Stop(stopCtx, name, false); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if got := Status(t, b, name); got != types.StatusStopped {
+			t.Fatalf("Expected stopped, got %s", got)
+		}
+
+		if err := b.Start(ctx, name); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		WaitReady(t, b, name, opts.ReadyTimeout)
+		// Files written before the stop survive it
+		MustExec(t, b, name, "test", "-f", "/root/copied.txt")
+
+		if err := b.Stop(stopCtx, name, true); err != nil {
+			t.Fatalf("Stop force: %v", err)
+		}
+		if got := Status(t, b, name); got != types.StatusStopped {
+			t.Fatalf("Expected stopped after force, got %s", got)
+		}
+	})
+
+	beforeDelete()
+	t.Run("delete", func(t *testing.T) {
+		if err := b.Delete(ctx, name, true); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		deleted = true
+		if _, err := b.Get(ctx, name); err == nil {
+			t.Error("Expected Get to fail after Delete")
+		}
+		if opts.AfterDelete != nil {
+			opts.AfterDelete(t)
+		}
+	})
+}

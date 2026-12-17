@@ -1,4 +1,4 @@
-.PHONY: all build clean test test-firecracker lint fmt vet install help
+.PHONY: all build clean test test-integration lint fmt vet install help
 
 # Binary names
 DAEMON_BINARY := arvm
@@ -42,11 +42,14 @@ clean:
 test:
 	go test -race -cover ./...
 
-# Boots real Firecracker VMs; needs Linux, root, /dev/kvm and ARVM_FC_* variables
-test-firecracker:
-	@mkdir -p $(BUILD_DIR)
-	go test -c -tags integration -o $(BUILD_DIR)/fc.test ./internal/backend/firecracker/
-	sudo -E $(BUILD_DIR)/fc.test -test.v -test.run Integration -test.timeout 30m
+# Creates real instances; tests skip unless their ARVM_FC_* or ARVM_IT_* variables are set
+INTEGRATION_BACKENDS := docker firecracker incus lxd
+test-integration:
+	@mkdir -p $(BUILD_DIR)/integration
+	@for pkg in $(INTEGRATION_BACKENDS); do \
+		go test -c -tags integration -o $(BUILD_DIR)/integration/$$pkg.test ./internal/backend/$$pkg/ || exit 1; \
+		sudo -E env "PATH=$$PATH" $(BUILD_DIR)/integration/$$pkg.test -test.v -test.run Integration -test.timeout 30m || exit 1; \
+	done
 
 test-verbose:
 	go test -race -cover -v ./...
@@ -88,7 +91,7 @@ help:
 	@echo "  clean        - Remove build artifacts"
 	@echo "  test         - Run tests with race detection"
 	@echo "  test-verbose - Run tests with verbose output"
-	@echo "  test-firecracker - Run Firecracker integration tests (Linux, root, KVM)"
+	@echo "  test-integration - Run backend integration tests (Linux, sudo)"
 	@echo "  lint         - Run golangci-lint"
 	@echo "  fmt          - Format code"
 	@echo "  vet          - Run go vet"
