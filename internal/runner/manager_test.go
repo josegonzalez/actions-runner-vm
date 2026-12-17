@@ -303,6 +303,13 @@ func TestInstallScriptArch(t *testing.T) {
 	}
 }
 
+func TestStartScriptDetachesOutput(t *testing.T) {
+	want := "nohup ./run.sh >/dev/null 2>&1 </dev/null &"
+	if !strings.Contains(startScript, want) {
+		t.Errorf("Expected start script to contain %q", want)
+	}
+}
+
 func TestCleanupStaleRunnersRemovesOldFailed(t *testing.T) {
 	m, s := setupManagerTest(t)
 	defer s.Close()

@@ -340,11 +340,14 @@ echo '%s' | base64 -d > .runner
 	return nil
 }
 
-func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string) error {
-	startScript := `#!/bin/bash
+// startScript starts the runner in the background. Its output is detached so
+// that exec transports such as SSH return instead of waiting on the runner.
+const startScript = `#!/bin/bash
 cd /home/runner/actions-runner || cd /root/actions-runner
-nohup ./run.sh &
+nohup ./run.sh >/dev/null 2>&1 </dev/null &
 `
+
+func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string) error {
 	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", startScript}, nil)
 	if err != nil {
 		return fmt.Errorf("start script failed: %w", err)
