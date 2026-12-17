@@ -479,6 +479,15 @@ make test
 # Run tests with coverage
 make test-coverage
 
+# Run Firecracker integration tests (Linux with KVM, uses sudo)
+sudo scripts/firecracker-test-assets.sh tmp/firecracker
+docker build -t arvm-fc-test internal/backend/firecracker/testdata
+ARVM_FC_KERNEL=$PWD/tmp/firecracker/vmlinux \
+ARVM_FC_ROOTFS=$PWD/tmp/firecracker/rootfs.ext4 \
+ARVM_FC_BINARY=$PWD/tmp/firecracker/firecracker \
+ARVM_FC_OCI_IMAGE=arvm-fc-test \
+make test-firecracker
+
 # Build
 make build
 
