@@ -453,6 +453,28 @@ func TestSetDefaults(t *testing.T) {
 	}
 }
 
+func TestSetDefaults_FirecrackerDataDir(t *testing.T) {
+	cfg := &Config{
+		Global: GlobalConfig{DataDir: "/d"},
+		Backends: []BackendConfig{
+			{Name: "fc", Type: "firecracker"},
+			{Name: "fc-custom", Type: "firecracker", Settings: map[string]string{"data_dir": "/x"}},
+			{Name: "docker", Type: "docker"},
+		},
+	}
+	cfg.setDefaults()
+
+	if got := cfg.Backends[0].Settings["data_dir"]; got != "/d/firecracker" {
+		t.Errorf("Expected data_dir=/d/firecracker, got %s", got)
+	}
+	if got := cfg.Backends[1].Settings["data_dir"]; got != "/x" {
+		t.Errorf("Expected data_dir=/x, got %s", got)
+	}
+	if cfg.Backends[2].Settings != nil {
+		t.Errorf("Expected docker settings untouched, got %v", cfg.Backends[2].Settings)
+	}
+}
+
 func TestLoad_InvalidTOML(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfgPath := filepath.Join(tmpDir, "config.toml")

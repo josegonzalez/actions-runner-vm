@@ -16,6 +16,7 @@ const (
 	BackendOrbstack       BackendType = "orbstack"
 	BackendLXD            BackendType = "lxd"
 	BackendDocker         BackendType = "docker"
+	BackendFirecracker    BackendType = "firecracker"
 )
 
 // InstanceSpec defines the specification for creating an instance.

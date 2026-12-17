@@ -54,6 +54,14 @@ backends:
   #   settings:
   #     runtime: sysbox-runc
 
+  # Firecracker microVMs on the local host (requires root and /dev/kvm)
+  # - name: firecracker-local
+  #   type: firecracker
+  #   settings:
+  #     kernel: /var/lib/arvm/vmlinux
+  #     # subnet: 172.16.0.0/16
+  #     # nameserver: 1.1.1.1
+
 pools:
   - name: linux-large
     backend: orbstack-local
@@ -104,6 +112,17 @@ pools:
   #     image: images:ubuntu/22.04
   #     nested: true  # allow Docker inside the container
   #   max_runners: 2
+  #   ephemeral: true
+
+  # - name: fc-runners
+  #   backend: firecracker-local
+  #   labels: [self-hosted, linux, x64]
+  #   instance:
+  #     image: /var/lib/arvm/rootfs.ext4  # or an OCI image such as my-runner:latest
+  #     cpus: 2
+  #     memory_mb: 4096
+  #     disk_gb: 20
+  #   max_runners: 4
   #   ephemeral: true
 
 api:

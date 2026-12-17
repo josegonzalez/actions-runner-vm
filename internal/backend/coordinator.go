@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/firecracker"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/incus"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/lxd"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/orbstack"
@@ -28,7 +29,16 @@ func NewCoordinator(configs []config.BackendConfig, log *logging.Logger) (*Coord
 		log:      log,
 	}
 
+	firecrackers := 0
 	for _, cfg := range configs {
+		// Firecracker backends share host state such as TAP names and subnets
+		if types.BackendType(cfg.Type) == types.BackendFirecracker {
+			firecrackers++
+			if firecrackers > 1 {
+				return nil, fmt.Errorf("only one firecracker backend is supported, found another: %s", cfg.Name)
+			}
+		}
+
 		backend, err := c.createBackend(cfg)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create backend %s: %w", cfg.Name, err)
@@ -51,6 +61,8 @@ func (c *Coordinator) createBackend(cfg config.BackendConfig) (types.Backend, er
 		return lxd.New(cfg, c.log.WithComponent("lxd"))
 	case types.BackendDocker:
 		return docker.New(cfg, c.log.WithComponent("docker"))
+	case types.BackendFirecracker:
+		return firecracker.New(cfg, c.log.WithComponent("firecracker"))
 	default:
 		return nil, fmt.Errorf("unknown backend type: %s", cfg.Type)
 	}

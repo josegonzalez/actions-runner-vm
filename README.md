@@ -4,7 +4,7 @@ A GitHub Actions runner orchestrator for non-Kubernetes environments. Similar to
 
 ## Features
 
-- **Multiple Backends**: Support for Orbstack machines, Incus VMs, Incus containers, and LXD clusters
+- **Multiple Backends**: Support for Orbstack machines, Incus VMs, Incus containers, LXD clusters, Docker, and Firecracker microVMs
 - **GitHub App Authentication**: Secure authentication using GitHub Apps
 - **Scale Set API**: Long-polling for job acquisition (like ARC)
 - **Pool-based Configuration**: Define runner pools with specific backends, labels, and resource limits
@@ -37,6 +37,7 @@ make build
   - [Orbstack](https://orbstack.dev/) (macOS)
   - [Incus](https://linuxcontainers.org/incus/) (Linux)
   - [LXD](https://canonical.com/lxd) (Linux)
+  - [Firecracker](https://firecracker-microvm.github.io/) (Linux with KVM)
 
 ### ARM hosts (e.g. Raspberry Pi 4)
 
@@ -157,6 +158,7 @@ jobs:
 | `incus-container` | Incus system containers |
 | `lxd` | LXD virtual machines |
 | `docker` | Docker containers using a nesting runtime such as Sysbox |
+| `firecracker` | Firecracker microVMs on the local host |
 
 ### Pool Settings
 
@@ -166,11 +168,11 @@ jobs:
 | `backend` | Backend name to use | Required |
 | `labels` | Runner labels for matching | Required |
 | `instance.image` | OS image to use | Required |
-| `instance.arch` | Instance architecture (Orbstack only) | `amd64` |
+| `instance.arch` | Instance architecture (Orbstack only, ignored by firecracker) | `amd64` |
 | `instance.cpus` | Number of CPUs | Backend default |
 | `instance.memory_mb` | Memory in MB | Backend default |
-| `instance.disk_gb` | Disk size in GB | Backend default |
-| `instance.nested` | Enable nested containers (incus-container only) | `false` |
+| `instance.disk_gb` | Disk size in GB | Backend default (`10` for firecracker) |
+| `instance.nested` | Enable nested containers (incus-container, firecracker) | `false` |
 | `max_runners` | Maximum runners in pool | `10` |
 | `min_runners` | Minimum idle runners | `0` |
 | `ephemeral` | Delete runner after job | `false` |
@@ -258,6 +260,83 @@ pools:
 ```
 
 **Raspberry Pi notes.** A 64-bit OS is required. Recent Raspberry Pi OS kernels on the Pi 5 may use 16K memory pages, which some container images do not support; setting `kernel=kernel8.img` in `config.txt` switches to a 4K page kernel.
+
+### Firecracker
+
+The `firecracker` backend runs each runner as a [Firecracker](https://firecracker-microvm.github.io/) microVM on the host running arvm. arvm prepares a root filesystem per VM, gives it a TAP device and an address from a private subnet, boots it with `firecracker --config-file`, and runs commands in it over SSH with a key it generates. Remote hosts are not supported, and only one firecracker backend can be configured per host. Several pools can share it.
+
+**Host requirements.** Linux with `/dev/kvm`, arvm running as root, the `firecracker` binary, a guest kernel, e2fsprogs (`mkfs.ext4`, `e2fsck`, `resize2fs`), iproute2, iptables and the OpenSSH client. Docker is needed only for OCI images. The [jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md) is not used.
+
+The guest kernel is an uncompressed `vmlinux` on x86_64 and a PE `Image` on aarch64. It must be built with `CONFIG_IP_PNP`, since the guest's network is configured with the kernel `ip=` argument. Nested Docker also needs overlay, bridge, netfilter and cgroup support. The kernels from Firecracker's [getting started guide](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md) work.
+
+```yaml
+backends:
+  - name: firecracker-local
+    type: firecracker
+    settings:
+      kernel: /var/lib/arvm/vmlinux
+
+pools:
+  - name: fc-runners
+    backend: firecracker-local
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: /var/lib/arvm/rootfs.ext4
+      cpus: 2
+      memory_mb: 4096
+      disk_gb: 20
+    max_runners: 4
+    ephemeral: true
+```
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `kernel` | Path to the guest kernel | Required |
+| `firecracker` | Path to the firecracker binary | `firecracker` |
+| `boot_args` | Kernel arguments, `ip=` is appended | `console=ttyS0 reboot=k panic=1 pci=off` |
+| `subnet` | IPv4 subnet split into one /30 per VM | `172.16.0.0/16` |
+| `nameserver` | DNS server written to the guest's `/etc/resolv.conf` | `1.1.1.1` |
+| `nat` | Enable IP forwarding and NAT for `subnet` | `true` |
+| `data_dir` | Keys, image cache and instance files | `<global.data_dir>/firecracker` |
+
+On aarch64, `keep_bootcon` may be added to `boot_args`.
+
+**Images.** `instance.image` is either a path to an ext4 root filesystem (an absolute path or a name ending in `.ext4`) or an OCI image. Each VM gets a copy of the filesystem that is grown to `instance.disk_gb` (default 10) and deleted with the VM. OCI images are taken from the local Docker image store, pulled if missing, exported to an ext4 file and cached under `data_dir/images`. Firecracker's quickstart root filesystems are squashfs images and need to be converted to ext4 first.
+
+The guest image must have an init such as systemd, `sshd` enabled for root logins with keys, and `bash`, `curl` and `tar`. Nothing in the guest should manage `eth0` (netplan, systemd-networkd or DHCP), since the kernel has already configured it. arvm writes `/root/.ssh/authorized_keys`, `/etc/resolv.conf`, `/etc/hostname` and `/etc/hosts` into each copy. Docker images have no init, so an OCI image needs one installed, for example:
+
+```dockerfile
+FROM ubuntu:22.04
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends systemd-sysv openssh-server ca-certificates curl tar sudo \
+ && systemctl enable ssh \
+ && rm -rf /var/lib/apt/lists/*
+```
+
+`systemd-sysv` provides `/sbin/init`; the `systemd` package alone does not. Set `instance.nested: true` to install Docker in the VM for workflows that need it. `instance.arch` is ignored, since VMs use the host's architecture. Pool names must use only lowercase letters, digits and `-`, and be at most 49 characters, since runner names are used as the VM hostname.
+
+**Networking.** With `nat` enabled, arvm turns on `net.ipv4.ip_forward` and adds an iptables `MASQUERADE` rule for `subnet` in the `nat` table. Docker sets the `FORWARD` policy to `DROP`, so arvm also accepts traffic from the subnet, and replies to it, in the `DOCKER-USER` chain when it exists and in `FORWARD` otherwise.
+
+**Console logs.** Each VM's serial console is written to `data_dir/instances/<runner name>/console.log`.
+
+**systemd.** The shipped `configs/systemd/arvm.service` runs as the `arvm` user with hardening options that block what this backend needs: `PrivateDevices` hides `/dev/kvm`, TAP and loop devices, `ProtectKernelTunables` blocks `sysctl`, `ProtectSystem=strict` makes `/run` read-only so iptables can't take its lock, `ProtectKernelModules` blocks loading `tun`, `loop` and `nf_nat`, and `RestrictSUIDSGID` makes `tar` fail on the setuid binaries in OCI images. Its default `KillMode=control-group` also stops every VM when arvm restarts. Add a drop-in such as `/etc/systemd/system/arvm.service.d/firecracker.conf`:
+
+```ini
+[Service]
+User=root
+Group=root
+PrivateDevices=no
+ProtectKernelTunables=no
+ProtectKernelModules=no
+NoNewPrivileges=no
+RestrictNamespaces=no
+RestrictSUIDSGID=no
+ProtectSystem=full
+ReadWritePaths=/var/lib/arvm
+KillMode=process
+```
+
+Add a custom `data_dir` to `ReadWritePaths` if it is outside `/var/lib/arvm`. With `KillMode=process`, VMs keep running across arvm restarts, and runners that failed are cleaned up by the usual stale runner cleanup.
 
 ## CLI Reference
 
@@ -419,8 +498,8 @@ golangci-lint run
 ┌─────────────────────▼───────────────────────────────────────┐
 │                 Backend Coordinator                          │
 ├─────────────┬─────────────┬─────────────┬──────────────────┤
-│  Orbstack   │  Incus VM   │   Incus     │      LXD         │
-│  Backend    │  Backend    │  Container  │    Backend       │
+│  Orbstack   │  Incus VM   │   Incus     │  LXD, Docker,    │
+│  Backend    │  Backend    │  Container  │  Firecracker     │
 └─────────────┴─────────────┴─────────────┴──────────────────┘
 ```
 

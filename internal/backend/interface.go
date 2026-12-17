@@ -20,6 +20,8 @@ const (
 	BackendIncusContainer = types.BackendIncusContainer
 	BackendOrbstack       = types.BackendOrbstack
 	BackendLXD            = types.BackendLXD
+	BackendDocker         = types.BackendDocker
+	BackendFirecracker    = types.BackendFirecracker
 
 	StatusPending  = types.StatusPending
 	StatusStarting = types.StatusStarting

@@ -50,7 +50,7 @@ type ScopeConfig struct {
 // BackendConfig defines a backend configuration.
 type BackendConfig struct {
 	Name     string            `yaml:"name" toml:"name" json:"name"`
-	Type     string            `yaml:"type" toml:"type" json:"type"` // incus-vm, incus-container, orbstack, lxd, docker
+	Type     string            `yaml:"type" toml:"type" json:"type"` // incus-vm, incus-container, orbstack, lxd, docker, firecracker
 	Remote   string            `yaml:"remote" toml:"remote" json:"remote"`
 	Project  string            `yaml:"project" toml:"project" json:"project"`
 	Settings map[string]string `yaml:"settings" toml:"settings" json:"settings"`
@@ -181,6 +181,16 @@ func (c *Config) setDefaults() {
 			c.Pools[i].MaxRunners = 10
 		}
 		c.Pools[i].Enabled = true
+	}
+	for i := range c.Backends {
+		b := &c.Backends[i]
+		if b.Type != "firecracker" || b.Settings["data_dir"] != "" {
+			continue
+		}
+		if b.Settings == nil {
+			b.Settings = make(map[string]string)
+		}
+		b.Settings["data_dir"] = filepath.Join(c.Global.DataDir, "firecracker")
 	}
 }
 

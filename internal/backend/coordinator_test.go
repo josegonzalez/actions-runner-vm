@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -183,6 +184,43 @@ func TestCoordinatorGetNotFound(t *testing.T) {
 	_, err := c.Get("nonexistent")
 	if err == nil {
 		t.Error("Expected error for nonexistent backend")
+	}
+}
+
+func TestNewCoordinatorFirecracker(t *testing.T) {
+	log := logging.New("debug")
+	configs := []config.BackendConfig{
+		{Name: "test-fc", Type: "firecracker", Settings: map[string]string{"kernel": "/k"}},
+	}
+
+	c, err := NewCoordinator(configs, log)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	b, err := c.Get("test-fc")
+	if err != nil {
+		t.Fatalf("Failed to get backend: %v", err)
+	}
+	if b.Type() != types.BackendFirecracker {
+		t.Errorf("Expected type=firecracker, got %s", b.Type())
+	}
+}
+
+func TestNewCoordinatorFirecrackerWithoutKernel(t *testing.T) {
+	configs := []config.BackendConfig{{Name: "test-fc", Type: "firecracker"}}
+	if _, err := NewCoordinator(configs, logging.New("debug")); err == nil {
+		t.Error("Expected error for firecracker backend without a kernel")
+	}
+}
+
+func TestNewCoordinatorSecondFirecracker(t *testing.T) {
+	configs := []config.BackendConfig{
+		{Name: "fc1", Type: "firecracker", Settings: map[string]string{"kernel": "/k"}},
+		{Name: "fc2", Type: "firecracker", Settings: map[string]string{"kernel": "/k"}},
+	}
+	_, err := NewCoordinator(configs, logging.New("debug"))
+	if err == nil || !strings.Contains(err.Error(), "only one firecracker backend") {
+		t.Errorf("Expected only one firecracker backend error, got %v", err)
 	}
 }
 

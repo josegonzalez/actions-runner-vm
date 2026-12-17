@@ -1,0 +1,542 @@
+package firecracker
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+func newTestBackend(t *testing.T) *Backend {
+	t.Helper()
+	b, err := New(config.BackendConfig{
+		Name:     "fc",
+		Settings: map[string]string{"kernel": "/k", "data_dir": t.TempDir()},
+	}, logging.New("debug"))
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	return b
+}
+
+func mustSubnet(t *testing.T, cidr string) *net.IPNet {
+	t.Helper()
+	_, subnet, err := net.ParseCIDR(cidr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return subnet
+}
+
+func TestNewDefaults(t *testing.T) {
+	b, err := New(config.BackendConfig{Name: "fc", Settings: map[string]string{"kernel": "/k"}}, logging.New("debug"))
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if b.binary != "firecracker" {
+		t.Errorf("Expected binary=firecracker, got %s", b.binary)
+	}
+	if b.subnet.String() != DefaultSubnet {
+		t.Errorf("Expected subnet=%s, got %s", DefaultSubnet, b.subnet)
+	}
+	if b.nameserver != DefaultNameserver {
+		t.Errorf("Expected nameserver=%s, got %s", DefaultNameserver, b.nameserver)
+	}
+	if !b.nat {
+		t.Error("Expected nat=true")
+	}
+	if b.dataDir != DefaultDataDir {
+		t.Errorf("Expected data_dir=%s, got %s", DefaultDataDir, b.dataDir)
+	}
+	if b.bootArgs != DefaultBootArgs {
+		t.Errorf("Expected boot_args=%s, got %s", DefaultBootArgs, b.bootArgs)
+	}
+}
+
+func TestNewNATOff(t *testing.T) {
+	b, err := New(config.BackendConfig{Settings: map[string]string{"kernel": "/k", "nat": "false"}}, logging.New("debug"))
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if b.nat {
+		t.Error("Expected nat=false")
+	}
+}
+
+func TestNewErrors(t *testing.T) {
+	cases := map[string]config.BackendConfig{
+		"remote":     {Remote: "pi1", Settings: map[string]string{"kernel": "/k"}},
+		"no kernel":  {},
+		"bad subnet": {Settings: map[string]string{"kernel": "/k", "subnet": "nope"}},
+		"ipv6":       {Settings: map[string]string{"kernel": "/k", "subnet": "fd00::/64"}},
+		"bad nat":    {Settings: map[string]string{"kernel": "/k", "nat": "maybe"}},
+	}
+	for name, cfg := range cases {
+		if _, err := New(cfg, logging.New("debug")); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestTypeAndName(t *testing.T) {
+	b := newTestBackend(t)
+	if b.Type() != types.BackendFirecracker {
+		t.Errorf("Expected type=firecracker, got %s", b.Type())
+	}
+	if b.Name() != "fc" {
+		t.Errorf("Expected name=fc, got %s", b.Name())
+	}
+}
+
+func TestTargetSize(t *testing.T) {
+	if got := targetSize(0); got != 10*gib {
+		t.Errorf("Expected 10 GiB, got %d", got)
+	}
+	if got := targetSize(20); got != 20*gib {
+		t.Errorf("Expected 20 GiB, got %d", got)
+	}
+}
+
+func TestImageSize(t *testing.T) {
+	cases := map[int64]int64{
+		104857600:  1073741824,
+		4294967296: 5368709120,
+	}
+	for in, want := range cases {
+		if got := imageSize(in); got != want {
+			t.Errorf("imageSize(%d): expected %d, got %d", in, want, got)
+		}
+	}
+}
+
+func TestInodeCount(t *testing.T) {
+	cases := []struct {
+		entries, size, want int64
+	}{
+		{0, 1073741824, 65536},
+		{100000, 1073741824, 126024},
+		{0, 5368709120, 327680},
+	}
+	for _, c := range cases {
+		if got := inodeCount(c.entries, c.size); got != c.want {
+			t.Errorf("inodeCount(%d, %d): expected %d, got %d", c.entries, c.size, c.want, got)
+		}
+	}
+}
+
+func TestEstimateContent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "small"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "big"), make([]byte, 5000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("small", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	total, entries, err := estimateContent(dir)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if total != 20480 {
+		t.Errorf("Expected 20480 bytes, got %d", total)
+	}
+	if entries != 4 {
+		t.Errorf("Expected 4 entries, got %d", entries)
+	}
+}
+
+func TestIsImagePath(t *testing.T) {
+	for _, image := range []string{"/x/r.ext4", "r.ext4", "/x/rootfs"} {
+		if !isImagePath(image) {
+			t.Errorf("Expected %s to be an image path", image)
+		}
+	}
+	for _, image := range []string{"ubuntu:22.04", "ghcr.io/o/i:t"} {
+		if isImagePath(image) {
+			t.Errorf("Expected %s to be an OCI image", image)
+		}
+	}
+}
+
+func TestAllocateIndex(t *testing.T) {
+	cases := []struct {
+		used []int
+		want int
+	}{
+		{nil, 0},
+		{[]int{0, 2}, 1},
+		{[]int{0, 1}, 2},
+	}
+	for _, c := range cases {
+		if got := allocateIndex(c.used); got != c.want {
+			t.Errorf("allocateIndex(%v): expected %d, got %d", c.used, c.want, got)
+		}
+	}
+}
+
+func TestAddressesFor(t *testing.T) {
+	subnet := mustSubnet(t, "172.16.0.0/16")
+	cases := []struct {
+		index       int
+		host, guest string
+	}{
+		{0, "172.16.0.1", "172.16.0.2"},
+		{1, "172.16.0.5", "172.16.0.6"},
+	}
+	for _, c := range cases {
+		host, guest, err := addressesFor(subnet, c.index)
+		if err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+		if host.String() != c.host || guest.String() != c.guest {
+			t.Errorf("index %d: expected %s/%s, got %s/%s", c.index, c.host, c.guest, host, guest)
+		}
+	}
+
+	if _, _, err := addressesFor(subnet, 16384); err == nil {
+		t.Error("Expected error for index outside the subnet")
+	}
+}
+
+func TestMacFor(t *testing.T) {
+	if got := macFor(net.ParseIP("172.16.0.2")); got != "06:00:ac:10:00:02" {
+		t.Errorf("Expected 06:00:ac:10:00:02, got %s", got)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	cases := map[string]string{
+		"it's": `'it'\''s'`,
+		"a b":  "'a b'",
+		"":     "''",
+	}
+	for in, want := range cases {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q): expected %s, got %s", in, want, got)
+		}
+	}
+}
+
+func TestVMConfigDefaults(t *testing.T) {
+	b := newTestBackend(t)
+	m, err := b.newMeta(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := b.vmConfig("r1", m, 0, 0)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	var vm vmFile
+	if err := json.Unmarshal(data, &vm); err != nil {
+		t.Fatal(err)
+	}
+	if vm.MachineConfig.VCPUCount != 1 || vm.MachineConfig.MemSizeMiB != 1024 {
+		t.Errorf("Expected 1 vcpu and 1024 MiB, got %+v", vm.MachineConfig)
+	}
+}
+
+func TestVMConfig(t *testing.T) {
+	b := newTestBackend(t)
+	m, err := b.newMeta(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := b.vmConfig("r1", m, 2, 2048)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	var vm vmFile
+	if err := json.Unmarshal(data, &vm); err != nil {
+		t.Fatal(err)
+	}
+
+	if vm.MachineConfig.VCPUCount != 2 || vm.MachineConfig.MemSizeMiB != 2048 {
+		t.Errorf("Expected 2 vcpus and 2048 MiB, got %+v", vm.MachineConfig)
+	}
+	wantArgs := "console=ttyS0 reboot=k panic=1 pci=off ip=172.16.0.2::172.16.0.1:255.255.255.252:r1:eth0:off"
+	if vm.BootSource.BootArgs != wantArgs {
+		t.Errorf("Expected boot_args=%q, got %q", wantArgs, vm.BootSource.BootArgs)
+	}
+	if vm.BootSource.KernelImagePath != "/k" {
+		t.Errorf("Expected kernel=/k, got %s", vm.BootSource.KernelImagePath)
+	}
+	if len(vm.NetworkInterfaces) != 1 || vm.NetworkInterfaces[0].HostDevName != "arvmfc0" || vm.NetworkInterfaces[0].GuestMAC != "06:00:ac:10:00:02" {
+		t.Errorf("Unexpected network interfaces: %+v", vm.NetworkInterfaces)
+	}
+	if len(vm.Drives) != 1 || !vm.Drives[0].IsRootDevice || vm.Drives[0].IsReadOnly || vm.Drives[0].PathOnHost != filepath.Join(b.instanceDir("r1"), "rootfs.ext4") {
+		t.Errorf("Unexpected drives: %+v", vm.Drives)
+	}
+}
+
+func TestSSHArgs(t *testing.T) {
+	got := strings.Join(sshArgs("/k", "172.16.0.2", []string{"bash", "-c", "echo hi"}), " ")
+	want := "root@172.16.0.2 -- 'bash' '-c' 'echo hi'"
+	if !strings.HasSuffix(got, want) {
+		t.Errorf("Expected args to end with %q, got %q", want, got)
+	}
+	if !strings.HasPrefix(got, "-i /k ") {
+		t.Errorf("Expected args to start with the key, got %q", got)
+	}
+}
+
+func TestWriteGuestFileReplacesSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "host-resolv.conf")
+	if err := os.WriteFile(outside, []byte("host"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "etc", "resolv.conf")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeGuestFile(root, "etc/resolv.conf", []byte("guest"), 0o644, 0o755); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	fi, err := os.Lstat(filepath.Join(root, "etc", "resolv.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.Mode().IsRegular() {
+		t.Error("Expected a regular file in place of the symlink")
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "host" {
+		t.Errorf("Expected outside file unchanged, got %q", data)
+	}
+}
+
+func TestWriteGuestFileRefusesSymlinkedParent(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "root"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "root", ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeGuestFile(root, "root/.ssh/authorized_keys", []byte("key"), 0o600, 0o700); err == nil {
+		t.Error("Expected error for symlinked parent")
+	}
+	entries, _ := os.ReadDir(outside)
+	if len(entries) != 0 {
+		t.Errorf("Expected outside dir to stay empty, got %d entries", len(entries))
+	}
+}
+
+func TestWriteGuestFileCreatesParents(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "root"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeGuestFile(root, "root/.ssh/authorized_keys", []byte("key"), 0o600, 0o700); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	dirInfo, err := os.Stat(filepath.Join(root, "root", ".ssh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Errorf("Expected .ssh mode 0700, got %o", dirInfo.Mode().Perm())
+	}
+	fileInfo, err := os.Stat(filepath.Join(root, "root", ".ssh", "authorized_keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileInfo.Mode().Perm() != 0o600 {
+		t.Errorf("Expected authorized_keys mode 0600, got %o", fileInfo.Mode().Perm())
+	}
+}
+
+func TestValidName(t *testing.T) {
+	if !validName("arvm-linux-1a2b3c4d") {
+		t.Error("Expected arvm-linux-1a2b3c4d to be valid")
+	}
+	for _, name := range []string{"arvm-Bad_Name-1a2b3c4d", "../x", "a:b", strings.Repeat("a", 64), ""} {
+		if validName(name) {
+			t.Errorf("Expected %q to be invalid", name)
+		}
+	}
+}
+
+func TestCreateInvalidName(t *testing.T) {
+	b := newTestBackend(t)
+	_, err := b.Create(context.Background(), types.InstanceSpec{Name: "../x", Image: "/r.ext4"})
+	if err == nil || !strings.Contains(err.Error(), "invalid instance name") {
+		t.Fatalf("Expected invalid instance name error, got %v", err)
+	}
+	entries, _ := os.ReadDir(b.dataDir)
+	if len(entries) != 0 {
+		t.Errorf("Expected nothing created under data_dir, got %d entries", len(entries))
+	}
+}
+
+func TestE2fsckOK(t *testing.T) {
+	for _, code := range []int{0, 1, 2, 3} {
+		if !e2fsckOK(code) {
+			t.Errorf("Expected exit code %d to be ok", code)
+		}
+	}
+	for _, code := range []int{4, 8} {
+		if e2fsckOK(code) {
+			t.Errorf("Expected exit code %d to fail", code)
+		}
+	}
+}
+
+func TestParseMeta(t *testing.T) {
+	m, err := parseMeta([]byte(`{"index":3,"tap":"arvmfc3","guest_ip":"172.16.0.14","host_ip":"172.16.0.13","pid":42}`))
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if m.Index != 3 || m.Tap != "arvmfc3" || m.GuestIP != "172.16.0.14" || m.PID != 42 {
+		t.Errorf("Unexpected meta: %+v", m)
+	}
+	if _, err := parseMeta([]byte(`{`)); err == nil {
+		t.Error("Expected error for invalid JSON")
+	}
+}
+
+func writeTestMeta(t *testing.T, b *Backend, name string, index int) {
+	t.Helper()
+	dir := b.instanceDir(name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := b.newMeta(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMeta(dir, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAllocate(t *testing.T) {
+	b := newTestBackend(t)
+	writeTestMeta(t, b, "a", 0)
+	writeTestMeta(t, b, "b", 1)
+
+	m, err := b.allocate("c")
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if m.Index != 2 || m.Tap != "arvmfc2" || m.GuestIP != "172.16.0.10" {
+		t.Errorf("Unexpected meta: %+v", m)
+	}
+	stored, err := readMeta(b.instanceDir("c"))
+	if err != nil {
+		t.Fatalf("Expected meta.json to be written: %v", err)
+	}
+	if stored.Index != 2 {
+		t.Errorf("Expected stored index 2, got %d", stored.Index)
+	}
+}
+
+func TestAllocateBadMeta(t *testing.T) {
+	b := newTestBackend(t)
+	dir := b.instanceDir("a")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := b.allocate("b"); err == nil {
+		t.Error("Expected error for unparseable meta.json")
+	}
+	if _, err := os.Stat(b.instanceDir("b")); !os.IsNotExist(err) {
+		t.Error("Expected no new instance dir")
+	}
+}
+
+func TestAllocateSkipsDirWithoutMeta(t *testing.T) {
+	b := newTestBackend(t)
+	if err := os.MkdirAll(b.instanceDir("removing"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := b.allocate("b")
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if m.Index != 0 {
+		t.Errorf("Expected index 0, got %d", m.Index)
+	}
+}
+
+func TestWriteMeta(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeMeta(dir, &meta{Index: 5, Tap: "arvmfc5", PID: 7}); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	m, err := readMeta(dir)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if m.Index != 5 || m.Tap != "arvmfc5" || m.PID != 7 {
+		t.Errorf("Unexpected meta: %+v", m)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "meta.json" {
+		t.Errorf("Expected only meta.json in dir, got %v", entries)
+	}
+}
+
+func TestGetMissing(t *testing.T) {
+	b := newTestBackend(t)
+	_, err := b.Get(context.Background(), "nope")
+	if err == nil || !strings.Contains(err.Error(), "instance not found") {
+		t.Errorf("Expected instance not found error, got %v", err)
+	}
+}
+
+func TestAlive(t *testing.T) {
+	if alive(0, "/any/vm.json") {
+		t.Error("Expected pid 0 not to be alive")
+	}
+}
+
+func TestCmdlineMatches(t *testing.T) {
+	cmdline := []byte("firecracker\x00--config-file\x00/d/i/a/vm.json\x00--no-api\x00")
+	if !cmdlineMatches(cmdline, "/d/i/a/vm.json") {
+		t.Error("Expected cmdline to match its own vm.json")
+	}
+	for _, path := range []string{"/d/i/b/vm.json", "/d/i/a/vm"} {
+		if cmdlineMatches(cmdline, path) {
+			t.Errorf("Expected cmdline not to match %s", path)
+		}
+	}
+	if cmdlineMatches(nil, "/d/i/a/vm.json") {
+		t.Error("Expected empty cmdline not to match")
+	}
+	if cmdlineMatches([]byte("firecracker\x00/d/i/a/vm.json\x00"), "/d/i/a/vm.json") {
+		t.Error("Expected cmdline without --config-file not to match")
+	}
+}
+
+func TestMain(m *testing.M) {
+	os.Exit(m.Run())
+}
