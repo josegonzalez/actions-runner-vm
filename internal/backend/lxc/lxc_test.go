@@ -1,6 +1,10 @@
 package lxc
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -80,5 +84,41 @@ func TestParseListErrors(t *testing.T) {
 	}
 	if _, err := ParseList([]byte("not json"), "runner-1"); err == nil {
 		t.Error("Expected an error for invalid JSON")
+	}
+}
+
+func TestReadyCommand(t *testing.T) {
+	cases := []struct {
+		name  string
+		init  string
+		state string
+		ready bool
+	}{
+		{"running", "/usr/lib/systemd/systemd", "running", true},
+		{"degraded", "/usr/lib/systemd/systemd", "degraded", true},
+		{"starting", "/usr/lib/systemd/systemd", "starting", false},
+		{"no bus yet", "/usr/lib/systemd/systemd", "", false},
+		{"stopping", "/usr/lib/systemd/systemd", "stopping", false},
+		{"other init", "/bin/busybox", "", true},
+		{"no init", "", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// Stand in for the guest's commands
+			bin := t.TempDir()
+			for name, output := range map[string]string{"readlink": c.init, "systemctl": c.state} {
+				script := fmt.Sprintf("#!/bin/sh\necho '%s'\n", output)
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			args := ReadyCommand()
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+			if err := cmd.Run(); (err == nil) != c.ready {
+				t.Errorf("Expected ready=%v, got error %v", c.ready, err)
+			}
+		})
 	}
 }

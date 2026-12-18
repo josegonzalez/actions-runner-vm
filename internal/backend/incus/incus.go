@@ -233,13 +233,8 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 		}
 
 		if instance.Status == types.StatusRunning {
-			// For VMs, wait for the agent to be ready
-			if b.backendType == types.BackendIncusVM {
-				result, err := b.Exec(ctx, id, []string{"echo", "ready"}, nil)
-				if err == nil && result.ExitCode == 0 {
-					return nil
-				}
-			} else {
+			result, err := b.Exec(ctx, id, lxc.ReadyCommand(), nil)
+			if err == nil && result.ExitCode == 0 {
 				return nil
 			}
 		}

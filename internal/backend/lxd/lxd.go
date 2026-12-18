@@ -196,7 +196,7 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 		}
 
 		if instance.Status == types.StatusRunning {
-			result, err := b.Exec(ctx, id, []string{"echo", "ready"}, nil)
+			result, err := b.Exec(ctx, id, lxc.ReadyCommand(), nil)
 			if err == nil && result.ExitCode == 0 {
 				return nil
 			}

@@ -85,3 +85,16 @@ func (i instance) ipAddress() string {
 	}
 	return ""
 }
+
+// readyScript succeeds once the guest has booted. Commands already run while
+// the guest is booting, but it may not have network yet and can miss a request
+// to shut down. A degraded guest has booted with some failed units.
+const readyScript = `case "$(readlink -f /sbin/init)" in */systemd) ;; *) exit 0 ;; esac
+case "$(systemctl is-system-running 2>/dev/null)" in running|degraded) exit 0 ;; esac
+exit 1`
+
+// ReadyCommand returns a command that succeeds once the guest has booted.
+// Guests without systemd are ready as soon as they can run it.
+func ReadyCommand() []string {
+	return []string{"sh", "-c", readyScript}
+}

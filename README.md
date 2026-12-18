@@ -226,6 +226,10 @@ When several enabled pools match a job's labels, the job goes to the pool with t
 
 **Incus cluster.** Alternatively, join the hosts into an [Incus cluster](https://linuxcontainers.org/incus/docs/main/explanation/clustering/) and use a single backend whose `remote` points at the cluster (or no `remote` when arvm runs on a cluster member). Incus decides which member each container is placed on, and the pool's `max_runners` covers the whole cluster. A highly available cluster database needs at least three members.
 
+### Startup
+
+arvm waits up to five minutes for an instance to be ready before it installs the runner. Incus and LXD instances that run systemd are ready once `systemctl is-system-running` reports `running` or `degraded`, so services that are slow to start in an image delay its runners. Other instances are ready as soon as they can run commands.
+
 ### Nested containers
 
 Workflows that run `docker` commands, service containers, or `container:` jobs need nested containers inside the runner.
