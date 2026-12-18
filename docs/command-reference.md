@@ -49,16 +49,16 @@ Use these to see what arvm has created and to remove a runner that is stuck.
 |------|---------|-------------|
 | `--pool`, `-p` | `runner list` | Only list runners of this pool. |
 | `--state` | `runner list` | Only list runners in this [state](architecture.md#runner-states). |
-| `--follow`, `-f` | `runner logs` | Intended to stream logs. |
+| `--follow`, `-f` | `runner logs` | Intended to stream logs. For now it prints the stored logs and exits. |
 
 ```bash
-arvmctl runner list
+arvmctl runner list --pool linux-runners --state idle
 ```
 
-**Known issue:** `--pool`, `--state` and `--follow` fail with `404 Not Found`, because the client encodes the query string incorrectly. `runner list` also leaves the pool, backend and instance fields empty. The API itself returns them:
+**Known issue:** `runner list` leaves the pool, backend and instance fields empty. The API itself returns them:
 
 ```bash
-curl "http://localhost:8443/api/v1/runners?pool=linux-runners&state=idle"
+curl http://localhost:8443/api/v1/runners
 ```
 
 ### Pools
@@ -89,10 +89,8 @@ arvmctl pool disable linux-runners
 | `--since` | `24h` | How far back to look, as a Go duration such as `90m` or `168h`. Days such as `7d` are not accepted. |
 | `--pool`, `-p` | None | Only list jobs of this pool. |
 
-**Known issue:** `job list` always fails with `404 Not Found`, for the same reason as the runner filters. Use the API instead:
-
 ```bash
-curl "http://localhost:8443/api/v1/jobs?since=168h"
+arvmctl job list --since 168h
 ```
 
 ### Configuration files
