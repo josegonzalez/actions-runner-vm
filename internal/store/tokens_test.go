@@ -1,0 +1,206 @@
+package store
+
+import (
+	"errors"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func setupTokenStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func createToken(t *testing.T, s *Store, scopes ...string) (*Token, string) {
+	t.Helper()
+	token, secret, err := s.CreateToken("ci", scopes)
+	if err != nil {
+		t.Fatalf("Failed to create token: %v", err)
+	}
+	return token, secret
+}
+
+func TestCreateToken(t *testing.T) {
+	s := setupTokenStore(t)
+	token, secret := createToken(t, s, ScopeRead, ScopeWrite)
+
+	// 32 random bytes as hex
+	if !strings.HasPrefix(secret, "arvm_") || len(secret) != len("arvm_")+64 {
+		t.Errorf("Unexpected token format, length %d", len(secret))
+	}
+	if _, other := createToken(t, s, ScopeRead); other == secret {
+		t.Error("Expected tokens to differ")
+	}
+
+	found, err := s.FindToken(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found == nil {
+		t.Fatal("Expected to find the token")
+	}
+	if found.ID != token.ID || found.Name != "ci" || !reflect.DeepEqual(found.Scopes, []string{ScopeRead, ScopeWrite}) {
+		t.Errorf("Expected the created token, got %+v", found)
+	}
+}
+
+func TestCreateToken_StoresOnlyHash(t *testing.T) {
+	s := setupTokenStore(t)
+	_, secret := createToken(t, s, ScopeRead)
+
+	var row, hash string
+	if err := s.db.QueryRow("SELECT id || name || token_hash || scopes, token_hash FROM api_tokens").Scan(&row, &hash); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(row, strings.TrimPrefix(secret, "arvm_")) {
+		t.Error("Expected the token not to be stored")
+	}
+
+	// The hash from a leaked database is not a token.
+	found, err := s.FindToken(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found != nil {
+		t.Error("Expected the hash not to be accepted as a token")
+	}
+}
+
+func TestCreateToken_InvalidScopes(t *testing.T) {
+	s := setupTokenStore(t)
+	for _, scopes := range [][]string{nil, {}, {""}, {"root"}, {ScopeRead, "root"}, {"READ"}} {
+		if _, _, err := s.CreateToken("ci", scopes); !errors.Is(err, ErrInvalidScopes) {
+			t.Errorf("Expected ErrInvalidScopes for %q, got %v", scopes, err)
+		}
+	}
+
+	var count int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM api_tokens").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Errorf("Expected no tokens, got %d", count)
+	}
+}
+
+func TestToken_Allows(t *testing.T) {
+	tests := []struct {
+		scopes []string
+		read   bool
+		write  bool
+		admin  bool
+	}{
+		{[]string{ScopeRead}, true, false, false},
+		{[]string{ScopeWrite}, true, true, false},
+		{[]string{ScopeAdmin}, true, true, true},
+		{[]string{ScopeRead, ScopeAdmin}, true, true, true},
+		{[]string{""}, false, false, false},
+		{[]string{"root"}, false, false, false},
+	}
+	for _, tt := range tests {
+		token := &Token{Scopes: tt.scopes}
+		for scope, want := range map[string]bool{ScopeRead: tt.read, ScopeWrite: tt.write, ScopeAdmin: tt.admin, "root": false} {
+			if got := token.Allows(scope); got != want {
+				t.Errorf("Expected %v to allow %q = %v, got %v", tt.scopes, scope, want, got)
+			}
+		}
+	}
+}
+
+func TestRevokeToken(t *testing.T) {
+	s := setupTokenStore(t)
+	token, secret := createToken(t, s, ScopeRead)
+	_, otherSecret := createToken(t, s, ScopeRead)
+
+	if found, err := s.RevokeToken("unknown"); err != nil || found {
+		t.Errorf("Expected an unknown token not to be found, got %v, %v", found, err)
+	}
+	// Revoking a token again is not an error.
+	for range 2 {
+		if found, err := s.RevokeToken(token.ID); err != nil || !found {
+			t.Fatalf("Expected the token to be revoked, got %v, %v", found, err)
+		}
+	}
+
+	if found, err := s.FindToken(secret); err != nil || found != nil {
+		t.Errorf("Expected a revoked token to be rejected, got %v, %v", found, err)
+	}
+	if found, err := s.FindToken(otherSecret); err != nil || found == nil {
+		t.Errorf("Expected the other token to work, got %v, %v", found, err)
+	}
+}
+
+func TestFindToken_Expiry(t *testing.T) {
+	s := setupTokenStore(t)
+	token, secret := createToken(t, s, ScopeRead)
+
+	// The time zone must not matter.
+	zone := time.FixedZone("test", -5*60*60)
+	tests := []struct {
+		name    string
+		expires time.Time
+		valid   bool
+	}{
+		{"future", time.Now().Add(time.Minute).In(zone), true},
+		{"past", time.Now().Add(-time.Minute).In(zone), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := s.db.Exec("UPDATE api_tokens SET expires_at = ? WHERE id = ?", tt.expires, token.ID); err != nil {
+				t.Fatal(err)
+			}
+			found, err := s.FindToken(secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (found != nil) != tt.valid {
+				t.Errorf("Expected valid=%v, got %v", tt.valid, found)
+			}
+		})
+	}
+}
+
+func TestRecordTokenUse(t *testing.T) {
+	s := setupTokenStore(t)
+	token, secret := createToken(t, s, ScopeRead)
+
+	use := func() time.Time {
+		t.Helper()
+		found, err := s.FindToken(secret)
+		if err != nil || found == nil {
+			t.Fatalf("Expected to find the token, got %v, %v", found, err)
+		}
+		if err := s.RecordTokenUse(found); err != nil {
+			t.Fatal(err)
+		}
+		found, err = s.FindToken(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found.LastUsedAt.Time
+	}
+
+	first := use()
+	if time.Since(first) > time.Minute {
+		t.Errorf("Expected the first use to be saved, got %s", first)
+	}
+	if second := use(); !second.Equal(first) {
+		t.Errorf("Expected no write within a minute, got %s after %s", second, first)
+	}
+
+	old := time.Now().Add(-2 * time.Minute)
+	if _, err := s.db.Exec("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", old, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	if third := use(); !third.After(old) {
+		t.Errorf("Expected a write after a minute, got %s", third)
+	}
+}

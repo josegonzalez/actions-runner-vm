@@ -1,0 +1,65 @@
+package arvm
+
+import (
+	"fmt"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/spf13/cobra"
+)
+
+var tokenCmd = &cobra.Command{
+	Use:   "token",
+	Short: "Manage API tokens",
+	Long:  `Commands for managing API tokens on the host of the server.`,
+}
+
+var tokenCreateCmd = &cobra.Command{
+	Use:   "create",
+	Short: "Create a new API token",
+	Long: `Create an API token in the database of the server, without using the API.
+Use it to create the first admin token. The server may be running.
+
+Run it as the user that runs the server. Otherwise it can create a database
+that the server cannot write to.`,
+	Args: cobra.NoArgs,
+	RunE: runTokenCreate,
+}
+
+var (
+	tokenName   string
+	tokenScopes []string
+)
+
+func init() {
+	rootCmd.AddCommand(tokenCmd)
+	tokenCmd.AddCommand(tokenCreateCmd)
+
+	tokenCreateCmd.Flags().StringVarP(&tokenName, "name", "n", "", "token name")
+	tokenCreateCmd.Flags().StringSliceVar(&tokenScopes, "scope", []string{store.ScopeRead}, "token scopes (read, write, admin)")
+}
+
+func runTokenCreate(cmd *cobra.Command, args []string) error {
+	// Only the database path is used, so the configuration is not validated.
+	cfg, err := config.Load(cfgFile)
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+
+	s, err := store.New(cfg.Database.Path)
+	if err != nil {
+		return fmt.Errorf("failed to open %s: %w", cfg.Database.Path, err)
+	}
+	defer s.Close()
+
+	token, secret, err := s.CreateToken(tokenName, tokenScopes)
+	if err != nil {
+		return fmt.Errorf("failed to create token: %w", err)
+	}
+
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Token ID: %s\n", token.ID)
+	fmt.Fprintf(out, "Token: %s\n", secret)
+	fmt.Fprintln(out, "Save this token - it will not be shown again.")
+	return nil
+}

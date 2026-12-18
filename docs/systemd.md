@@ -97,5 +97,6 @@ sudo systemctl daemon-reload
 ## See also
 
 - [Configuration](configuration.md) - the file the service reads
+- [HTTP API](http-api.md#create-the-first-token) - create an API token for the service
 - [Firecracker](firecracker.md#running-under-systemd) - the options that backend needs
 - [Architecture](architecture.md#cleaning-up) - how arvm recovers after a restart

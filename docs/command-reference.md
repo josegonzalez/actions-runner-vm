@@ -9,12 +9,15 @@ Run `arvm` on the machine that has access to your backends.
 | Command | Description |
 |---------|-------------|
 | `arvm serve` | Start the server. It runs in the foreground until it receives `SIGINT` or `SIGTERM`. |
+| `arvm token create` | Create an API token directly in the server's database. Use it for the [first token](http-api.md#create-the-first-token), as the user that runs the server. |
 | `arvm version` | Print the version, commit, build date and Go version. |
 | `arvm completion <shell>` | Print a completion script for `bash`, `zsh`, `fish` or `powershell`. `arvmctl completion` does the same for `arvmctl`. |
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config`, `-c` | None | Path to the configuration file. `serve` fails without it, because no location is searched by default. |
+| `--config`, `-c` | None | Path to the configuration file. `serve` and `token create` fail without it, because no location is searched by default. |
+| `--name`, `-n` | None | Name of the token, for `token create`. |
+| `--scope` | `read` | What the token [allows](http-api.md#scopes), for `token create`: `read`, `write` or `admin`. |
 | `--version`, `-v` | | Same as `arvm version`. |
 | `--help`, `-h` | | Show help for any command. |
 
@@ -29,7 +32,7 @@ arvm serve --config config.yaml
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--server`, `-s` | `http://localhost:8443` | Address of the server. Use `https://` if [TLS](configuration.md#api) is enabled. |
-| `--token`, `-t` | None | Token sent as a `Bearer` header. Needed when `api.auth.mode` is `required`. |
+| `--token`, `-t` | None | [Token](http-api.md#authentication) to send to the server. Needed when `api.auth.mode` is `required`, and to manage tokens. |
 | `--version`, `-v` | | Print the version. `arvmctl version` does the same. |
 | `--help`, `-h` | | Show help for any command. |
 
@@ -101,7 +104,23 @@ arvmctl config validate config.yaml
 
 ### Tokens
 
-`arvmctl token create` and `arvmctl token revoke <token-id>` exist, but are not implemented and always fail. `token create` accepts `--name`, `-n` and `--scope` (default `read`). See [authentication](http-api.md#authentication) for what this means for securing the API.
+Use these to give each person or program its own token, so that you can revoke one without affecting the others. Both need `--token` with an admin token, in every authentication mode. Create the first one with [`arvm token create`](#arvm).
+
+| Command | Description |
+|---------|-------------|
+| `arvmctl token create` | Create a token, and print it with its ID. It is not shown again. |
+| `arvmctl token revoke <token-id>` | Make a token unusable right away. |
+
+| Flag | Command | Default | Description |
+|------|---------|---------|-------------|
+| `--name`, `-n` | `token create` | None | Name that says what the token is for. |
+| `--scope` | `token create` | `read` | What the token [allows](http-api.md#scopes): `read`, `write` or `admin`. |
+
+```bash
+arvmctl --token "$ARVM_TOKEN" token create --name monitoring --scope read
+```
+
+Keep the token ID, since `token revoke` needs it and there is no command to list tokens.
 
 ## See also
 

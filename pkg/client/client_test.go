@@ -347,10 +347,47 @@ func TestListJobs(t *testing.T) {
 }
 
 func TestCreateToken(t *testing.T) {
-	c := New("http://localhost", "")
-	_, err := c.CreateToken(context.Background(), "test", nil)
-	if err == nil {
-		t.Error("Expected error for unimplemented method")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tokens" {
+			t.Errorf("Expected POST /api/v1/tokens, got %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":"token-id","name":"ci","scopes":["read"],"token":"arvm_secret"}`))
+	}))
+	defer server.Close()
+
+	token, err := New(server.URL, "").CreateToken(context.Background(), "ci", []string{"read"})
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	want := &Token{ID: "token-id", Name: "ci", Scopes: []string{"read"}, Token: "arvm_secret"}
+	if !reflect.DeepEqual(token, want) {
+		t.Errorf("Expected %+v, got %+v", want, token)
+	}
+}
+
+func TestTokenErrors(t *testing.T) {
+	tests := []struct {
+		body string
+		want string
+	}{
+		{`{"error":"Invalid token"}`, "unexpected status: 401 Unauthorized: Invalid token"},
+		{"proxy error", "unexpected status: 401 Unauthorized"},
+	}
+	for _, tt := range tests {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(tt.body))
+		}))
+		c := New(server.URL, "")
+		_, createErr := c.CreateToken(context.Background(), "ci", []string{"read"})
+		revokeErr := c.RevokeToken(context.Background(), "token-id")
+		server.Close()
+		for _, err := range []error{createErr, revokeErr} {
+			if err == nil || err.Error() != tt.want {
+				t.Errorf("Expected %q, got %v", tt.want, err)
+			}
+		}
 	}
 }
 

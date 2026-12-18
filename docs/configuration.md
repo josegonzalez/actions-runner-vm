@@ -128,8 +128,8 @@ api:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `listen` | `127.0.0.1:8443` | Address and port. Read about [authentication](http-api.md#authentication) before using anything but localhost. |
-| `auth.mode` | `optional` | `none`, `optional` or `required`. |
-| `tls.enabled` | `false` | Serve HTTPS. |
+| `auth.mode` | `optional` | When requests need a token: `none`, `optional` or `required`. Only `required` [protects the API](http-api.md#authentication). Create a token before you use it. |
+| `tls.enabled` | `false` | Serve HTTPS. Without it, tokens can be read on the network. |
 | `tls.cert_file`, `tls.key_file` | None | Certificate and key, needed when TLS is enabled. |
 
 ## Storage
