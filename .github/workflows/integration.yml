@@ -17,7 +17,7 @@ jobs:
       ASSETS: ${{ github.workspace }}/tmp/firecracker
       LOGS: ${{ github.workspace }}/tmp/firecracker-logs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v5
         with:
@@ -73,7 +73,7 @@ jobs:
       matrix:
         kind: [Container, VM]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v5
         with:
@@ -127,7 +127,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v5
         with:
@@ -169,7 +169,7 @@ jobs:
       SYSBOX_VERSION: 0.7.1
       IMAGE: nestybox/ubuntu-jammy-systemd-docker
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v5
         with:
