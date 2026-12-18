@@ -80,12 +80,19 @@ Restart arvm after changing its configuration:
 sudo systemctl restart arvm
 ```
 
-**Do not use `systemctl reload`:** it sends `SIGHUP`, which arvm does not handle, so the server stops.
-
 During a restart, GitHub keeps new jobs queued. Runners that were still being set up are deleted and replaced. What happens to running jobs depends on the backend:
 
 - Incus, LXD and Docker instances run outside the service, so their jobs continue.
 - Firecracker VMs are stopped, unless you use the drop-in above.
+
+arvm reads its configuration only at startup. `systemctl reload` is not supported: it returns an error and leaves the server running.
+
+If you installed an earlier version of the service file, a reload still stops the server. Copy the new file and make systemd read it:
+
+```bash
+sudo cp configs/systemd/arvm.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
 
 ## See also
 
