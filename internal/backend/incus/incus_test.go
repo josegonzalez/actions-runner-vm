@@ -62,30 +62,6 @@ func TestName(t *testing.T) {
 	}
 }
 
-func TestIncusInstanceStruct(t *testing.T) {
-	inst := incusInstance{
-		Name:   "test-instance",
-		Status: "Running",
-		Type:   "virtual-machine",
-		Addresses: []struct {
-			Family  string `json:"family"`
-			Address string `json:"address"`
-		}{
-			{Family: "inet", Address: "192.168.1.10"},
-		},
-	}
-
-	if inst.Name != "test-instance" {
-		t.Errorf("Expected Name=test-instance, got %s", inst.Name)
-	}
-	if inst.Status != "Running" {
-		t.Errorf("Expected Status=Running, got %s", inst.Status)
-	}
-	if len(inst.Addresses) != 1 {
-		t.Errorf("Expected 1 address, got %d", len(inst.Addresses))
-	}
-}
-
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }

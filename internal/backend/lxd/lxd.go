@@ -4,13 +4,13 @@ package lxd
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/lxc"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -97,21 +97,6 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	return b.Get(ctx, spec.Name)
 }
 
-type lxdInstance struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Type   string `json:"type"`
-	State  struct {
-		Network map[string]struct {
-			Addresses []struct {
-				Family  string `json:"family"`
-				Address string `json:"address"`
-				Scope   string `json:"scope"`
-			} `json:"addresses"`
-		} `json:"network"`
-	} `json:"state"`
-}
-
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	cmd := b.lxcCmd(ctx, "list", b.instanceName(id), "--format", "json")
 	output, err := cmd.Output()
@@ -119,46 +104,12 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 		return nil, fmt.Errorf("failed to get instance: %w", err)
 	}
 
-	var instances []lxdInstance
-	if err := json.Unmarshal(output, &instances); err != nil {
-		return nil, fmt.Errorf("failed to parse instance list: %w", err)
+	instance, err := lxc.ParseList(output, id)
+	if err != nil {
+		return nil, err
 	}
-
-	if len(instances) == 0 {
-		return nil, fmt.Errorf("instance not found: %s", id)
-	}
-
-	inst := instances[0]
-	status := types.StatusStopped
-	switch strings.ToLower(inst.Status) {
-	case "running":
-		status = types.StatusRunning
-	case "starting":
-		status = types.StatusStarting
-	case "stopping":
-		status = types.StatusStopping
-	}
-
-	var ip string
-	for _, iface := range inst.State.Network {
-		for _, addr := range iface.Addresses {
-			if addr.Family == "inet" && addr.Scope == "global" {
-				ip = addr.Address
-				break
-			}
-		}
-		if ip != "" {
-			break
-		}
-	}
-
-	return &types.Instance{
-		ID:         inst.Name,
-		Name:       inst.Name,
-		Status:     status,
-		IPAddress:  ip,
-		BackendRef: b.instanceName(id),
-	}, nil
+	instance.BackendRef = b.instanceName(id)
+	return instance, nil
 }
 
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {

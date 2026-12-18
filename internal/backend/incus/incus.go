@@ -4,7 +4,6 @@ package incus
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/lxc"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -139,16 +139,6 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	return args
 }
 
-type incusInstance struct {
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	Type      string `json:"type"`
-	Addresses []struct {
-		Family  string `json:"family"`
-		Address string `json:"address"`
-	} `json:"addresses"`
-}
-
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	cmd := b.incusCmd(ctx, "list", b.instanceName(id), "--format", "json")
 	output, err := cmd.Output()
@@ -156,41 +146,7 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 		return nil, fmt.Errorf("failed to get instance: %w", err)
 	}
 
-	var instances []incusInstance
-	if err := json.Unmarshal(output, &instances); err != nil {
-		return nil, fmt.Errorf("failed to parse instance list: %w", err)
-	}
-
-	if len(instances) == 0 {
-		return nil, fmt.Errorf("instance not found: %s", id)
-	}
-
-	inst := instances[0]
-	status := types.StatusStopped
-	switch strings.ToLower(inst.Status) {
-	case "running":
-		status = types.StatusRunning
-	case "starting":
-		status = types.StatusStarting
-	case "stopping":
-		status = types.StatusStopping
-	}
-
-	var ip string
-	for _, addr := range inst.Addresses {
-		if addr.Family == "inet" && !strings.HasPrefix(addr.Address, "127.") {
-			ip = addr.Address
-			break
-		}
-	}
-
-	return &types.Instance{
-		ID:         inst.Name,
-		Name:       inst.Name,
-		Status:     status,
-		IPAddress:  ip,
-		BackendRef: inst.Name,
-	}, nil
+	return lxc.ParseList(output, id)
 }
 
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
