@@ -1,0 +1,77 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/gorilla/mux"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
+)
+
+// maxTokenRequestBytes limits the body of a request to create a token.
+const maxTokenRequestBytes = 16 << 10
+
+type createTokenRequest struct {
+	Name   string   `json:"name"`
+	Scopes []string `json:"scopes"`
+}
+
+// tokenResponse is the JSON form of a new token. Keep it in sync with Token in
+// pkg/client.
+type tokenResponse struct {
+	ID     string   `json:"id"`
+	Name   string   `json:"name"`
+	Scopes []string `json:"scopes"`
+	Token  string   `json:"token"`
+}
+
+func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
+	// Unknown fields are rejected so that a misspelled or unsupported setting,
+	// such as an expiry, is not ignored.
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTokenRequestBytes))
+	decoder.DisallowUnknownFields()
+
+	var req createTokenRequest
+	if err := decoder.Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			s.writeError(w, http.StatusRequestEntityTooLarge, "Request body is too large")
+			return
+		}
+		s.writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
+		return
+	}
+
+	token, secret, err := s.store.CreateToken(req.Name, req.Scopes)
+	if errors.Is(err, store.ErrInvalidScopes) {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	s.writeJSON(w, http.StatusCreated, tokenResponse{
+		ID:     token.ID,
+		Name:   token.Name,
+		Scopes: token.Scopes,
+		Token:  secret,
+	})
+}
+
+func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
+	found, err := s.store.RevokeToken(mux.Vars(r)["id"])
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		s.writeError(w, http.StatusNotFound, "Token not found")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}

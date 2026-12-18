@@ -10,12 +10,14 @@ import (
 var tokenCmd = &cobra.Command{
 	Use:   "token",
 	Short: "Manage API tokens",
-	Long:  `Commands for managing API authentication tokens.`,
+	Long: `Commands for managing API tokens. They need a token with the admin scope.
+Create the first one with "arvm token create" on the host of the server.`,
 }
 
 var tokenCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create a new API token",
+	Args:  cobra.NoArgs,
 	RunE:  runTokenCreate,
 }
 
@@ -47,7 +49,8 @@ func runTokenCreate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to create token: %w", err)
 	}
 
-	fmt.Printf("Token created: %s\n", token)
+	fmt.Printf("Token ID: %s\n", token.ID)
+	fmt.Printf("Token: %s\n", token.Token)
 	fmt.Println("Save this token - it will not be shown again.")
 	return nil
 }

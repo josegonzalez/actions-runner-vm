@@ -3,10 +3,8 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -28,6 +26,8 @@ type Server struct {
 	log        *logging.Logger
 	server     *http.Server
 	router     *mux.Router
+	// scopes has the scope that each route needs
+	scopes map[*mux.Route]string
 }
 
 // NewServer creates a new API server.
@@ -46,6 +46,7 @@ func NewServer(
 		poolMgr:    poolMgr,
 		dispatcher: d,
 		log:        log,
+		scopes:     make(map[*mux.Route]string),
 	}
 
 	srv.setupRoutes()
@@ -59,30 +60,31 @@ func (s *Server) setupRoutes() {
 	s.router.Use(s.loggingMiddleware)
 	s.router.Use(s.authMiddleware)
 
-	// API routes
-	api := s.router.PathPrefix("/api/v1").Subrouter()
-
-	// Health check (no auth required)
-	s.router.HandleFunc("/health", s.handleHealth).Methods(http.MethodGet)
-	s.router.HandleFunc("/api/v1/health", s.handleHealth).Methods(http.MethodGet)
+	// Health check
+	s.handle(http.MethodGet, "/health", scopePublic, s.handleHealth)
+	s.handle(http.MethodGet, "/api/v1/health", scopePublic, s.handleHealth)
 
 	// Runners
-	api.HandleFunc("/runners", s.handleListRunners).Methods(http.MethodGet)
-	api.HandleFunc("/runners/{id}", s.handleGetRunner).Methods(http.MethodGet)
-	api.HandleFunc("/runners/{id}", s.handleDeleteRunner).Methods(http.MethodDelete)
-	api.HandleFunc("/runners/{id}/logs", s.handleGetRunnerLogs).Methods(http.MethodGet)
+	s.handle(http.MethodGet, "/api/v1/runners", store.ScopeRead, s.handleListRunners)
+	s.handle(http.MethodGet, "/api/v1/runners/{id}", store.ScopeRead, s.handleGetRunner)
+	s.handle(http.MethodDelete, "/api/v1/runners/{id}", store.ScopeWrite, s.handleDeleteRunner)
+	s.handle(http.MethodGet, "/api/v1/runners/{id}/logs", store.ScopeRead, s.handleGetRunnerLogs)
 
 	// Pools
-	api.HandleFunc("/pools", s.handleListPools).Methods(http.MethodGet)
-	api.HandleFunc("/pools/{name}/status", s.handleGetPoolStatus).Methods(http.MethodGet)
-	api.HandleFunc("/pools/{name}/enable", s.handleEnablePool).Methods(http.MethodPost)
-	api.HandleFunc("/pools/{name}/disable", s.handleDisablePool).Methods(http.MethodPost)
+	s.handle(http.MethodGet, "/api/v1/pools", store.ScopeRead, s.handleListPools)
+	s.handle(http.MethodGet, "/api/v1/pools/{name}/status", store.ScopeRead, s.handleGetPoolStatus)
+	s.handle(http.MethodPost, "/api/v1/pools/{name}/enable", store.ScopeWrite, s.handleEnablePool)
+	s.handle(http.MethodPost, "/api/v1/pools/{name}/disable", store.ScopeWrite, s.handleDisablePool)
 
 	// Jobs
-	api.HandleFunc("/jobs", s.handleListJobs).Methods(http.MethodGet)
+	s.handle(http.MethodGet, "/api/v1/jobs", store.ScopeRead, s.handleListJobs)
 
 	// Metrics
-	api.HandleFunc("/metrics", s.handleMetrics).Methods(http.MethodGet)
+	s.handle(http.MethodGet, "/api/v1/metrics", store.ScopeRead, s.handleMetrics)
+
+	// Tokens
+	s.handle(http.MethodPost, "/api/v1/tokens", store.ScopeAdmin, s.handleCreateToken)
+	s.handle(http.MethodDelete, "/api/v1/tokens/{id}", store.ScopeAdmin, s.handleRevokeToken)
 }
 
 func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
@@ -107,61 +109,6 @@ type responseWriter struct {
 func (rw *responseWriter) WriteHeader(code int) {
 	rw.statusCode = code
 	rw.ResponseWriter.WriteHeader(code)
-}
-
-func (s *Server) authMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Skip auth for health check
-		if r.URL.Path == "/health" || r.URL.Path == "/api/v1/health" {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		// Check auth mode
-		switch s.cfg.Auth.Mode {
-		case "none":
-			next.ServeHTTP(w, r)
-			return
-		case "optional":
-			// Allow request but validate token if present
-			if token := extractToken(r); token != "" {
-				if !s.validateToken(token) {
-					http.Error(w, "Invalid token", http.StatusUnauthorized)
-					return
-				}
-			}
-			next.ServeHTTP(w, r)
-			return
-		case "required":
-			token := extractToken(r)
-			if token == "" {
-				http.Error(w, "Authentication required", http.StatusUnauthorized)
-				return
-			}
-			if !s.validateToken(token) {
-				http.Error(w, "Invalid token", http.StatusUnauthorized)
-				return
-			}
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
-}
-
-func extractToken(r *http.Request) string {
-	auth := r.Header.Get("Authorization")
-	if strings.HasPrefix(auth, "Bearer ") {
-		return strings.TrimPrefix(auth, "Bearer ")
-	}
-	return ""
-}
-
-func (s *Server) validateToken(token string) bool {
-	// TODO: Implement proper token validation against store
-	// For now, accept any non-empty token
-	return len(token) > 0
 }
 
 // ListenAndServe starts the HTTP server.
@@ -364,9 +311,4 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, data interface{}) 
 
 func (s *Server) writeError(w http.ResponseWriter, status int, message string) {
 	s.writeJSON(w, status, map[string]string{"error": message})
-}
-
-// ValidateTokenSecure compares tokens in constant time.
-func ValidateTokenSecure(provided, expected string) bool {
-	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
 }

@@ -28,6 +28,13 @@ import (
 // client and the server disagree about a request.
 func setupAPI(t *testing.T) (*client.Client, *store.Store) {
 	t.Helper()
+	url, s := serveAPI(t, "none")
+	return client.New(url, ""), s
+}
+
+// serveAPI returns the address of the API with the given authentication mode.
+func serveAPI(t *testing.T, mode string) (string, *store.Store) {
+	t.Helper()
 
 	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -39,7 +46,7 @@ func setupAPI(t *testing.T) (*client.Client, *store.Store) {
 		{Name: "linux", Backend: "test-backend", MaxRunners: 10, Enabled: true},
 		{Name: "big linux", Backend: "test-backend", MaxRunners: 10, Enabled: true},
 	}
-	cfg := config.APIConfig{Auth: config.AuthConfig{Mode: "none"}}
+	cfg := config.APIConfig{Auth: config.AuthConfig{Mode: mode}}
 
 	log := logging.New("error")
 	poolMgr := pool.NewManager(pools, s, log)
@@ -49,7 +56,7 @@ func setupAPI(t *testing.T) (*client.Client, *store.Store) {
 	server := httptest.NewServer(api.NewServer(cfg, s, runnerMgr, poolMgr, disp, log).Handler())
 	t.Cleanup(server.Close)
 
-	return client.New(server.URL, ""), s
+	return server.URL, s
 }
 
 func TestAPI_ListRunners(t *testing.T) {
@@ -317,4 +324,64 @@ func TestAPI_JobFields(t *testing.T) {
 		full.CompletedAt.Time.Format(time.RFC3339)))
 	checkJSON(t, jobs[1], fmt.Sprintf(`{"id":2,"github_job_id":1002,"pool_id":"linux","status":"in_progress","queued_at":%q}`,
 		empty.QueuedAt.Format(time.RFC3339)))
+}
+
+func TestAPI_Tokens(t *testing.T) {
+	for _, mode := range []string{"none", "optional", "required"} {
+		t.Run(mode, func(t *testing.T) {
+			url, s := serveAPI(t, mode)
+			ctx := context.Background()
+
+			if _, err := client.New(url, "").CreateToken(ctx, "ci", []string{"read"}); err == nil || !strings.Contains(err.Error(), "401") {
+				t.Errorf("Expected 401 without a token, got %v", err)
+			}
+
+			// This is what arvm token create does.
+			_, secret, err := s.CreateToken("first", []string{"admin"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			admin := client.New(url, secret)
+
+			if _, err := admin.CreateToken(ctx, "ci", []string{"root"}); err == nil || !strings.Contains(err.Error(), `"root" is not one of`) {
+				t.Errorf("Expected the server's reason, got %v", err)
+			}
+			token, err := admin.CreateToken(ctx, "ci", []string{"read"})
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if token.ID == "" || token.Name != "ci" || !reflect.DeepEqual(token.Scopes, []string{"read"}) {
+				t.Errorf("Unexpected token with ID %q, name %q and scopes %v", token.ID, token.Name, token.Scopes)
+			}
+
+			reader := client.New(url, token.Token)
+			if _, err := reader.ListPools(ctx); err != nil {
+				t.Errorf("Expected the token to allow reading, got %v", err)
+			}
+			err = reader.DisablePool(ctx, "linux")
+			if mode == "none" && err != nil {
+				t.Errorf("Expected tokens to be ignored, got %v", err)
+			}
+			if mode != "none" && (err == nil || !strings.Contains(err.Error(), "403")) {
+				t.Errorf("Expected 403 for a read token, got %v", err)
+			}
+			if err := reader.RevokeToken(ctx, token.ID); err == nil || !strings.Contains(err.Error(), "needs the admin scope") {
+				t.Errorf("Expected a read token not to manage tokens, got %v", err)
+			}
+
+			if err := admin.RevokeToken(ctx, token.ID); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			_, err = reader.ListPools(ctx)
+			if mode == "none" && err != nil {
+				t.Errorf("Expected tokens to be ignored, got %v", err)
+			}
+			if mode != "none" && (err == nil || !strings.Contains(err.Error(), "401")) {
+				t.Errorf("Expected 401 for a revoked token, got %v", err)
+			}
+			if err := admin.RevokeToken(ctx, "unknown"); err == nil || !strings.Contains(err.Error(), "404") {
+				t.Errorf("Expected 404 for an unknown token, got %v", err)
+			}
+		})
+	}
 }

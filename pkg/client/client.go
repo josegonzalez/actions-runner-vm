@@ -3,6 +3,7 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -71,6 +72,14 @@ type Job struct {
 	AssignedAt  time.Time `json:"assigned_at,omitzero"`
 	StartedAt   time.Time `json:"started_at,omitzero"`
 	CompletedAt time.Time `json:"completed_at,omitzero"`
+}
+
+// Token is a new API token. The server does not show Token again.
+type Token struct {
+	ID     string   `json:"id"`
+	Name   string   `json:"name"`
+	Scopes []string `json:"scopes"`
+	Token  string   `json:"token"`
 }
 
 // New creates a new API client.
@@ -297,14 +306,43 @@ func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string)
 	return jobs, nil
 }
 
-// CreateToken creates a new API token.
-func (c *Client) CreateToken(ctx context.Context, name string, scopes []string) (string, error) {
-	// This would typically POST to /api/v1/tokens
-	// For now, return placeholder
-	return "", fmt.Errorf("token creation not yet implemented")
+// CreateToken creates a new API token. It needs a token with the admin scope.
+func (c *Client) CreateToken(ctx context.Context, name string, scopes []string) (*Token, error) {
+	body, err := json.Marshal(map[string]any{"name": name, "scopes": scopes})
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/tokens", nil, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusCreated {
+		return nil, statusError(resp)
+	}
+
+	var token Token
+	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
+		return nil, err
+	}
+	return &token, nil
 }
 
-// RevokeToken revokes an API token.
+// statusError describes a failed request with the reason that the server gave,
+// if there is one.
+func statusError(resp *http.Response) error {
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Error == "" {
+		return fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+	return fmt.Errorf("unexpected status: %s: %s", resp.Status, body.Error)
+}
+
+// RevokeToken revokes an API token. It needs a token with the admin scope.
 func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/tokens/"+url.PathEscape(id), nil, nil)
 	if err != nil {
@@ -313,7 +351,7 @@ func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("unexpected status: %s", resp.Status)
+		return statusError(resp)
 	}
 	return nil
 }

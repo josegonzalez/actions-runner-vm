@@ -16,27 +16,81 @@ Example output:
 
 ## Authentication
 
-**Tokens are not verified yet.** arvm accepts any non-empty token, so no mode protects the API from someone who can reach it. Anyone with access can delete runners and stop pools.
+Whoever can use the API can delete runners and stop pools. `api.auth.mode` decides when a request needs a token:
 
-Keep `listen` on localhost. For remote access, use an SSH tunnel or a reverse proxy that authenticates its users:
+| Mode | Requests without a token | Requests with a token |
+|------|--------------------------|-----------------------|
+| `none` | Can do everything except manage tokens. | Work the same, since the token is ignored. |
+| `optional` | Can do everything except manage tokens. This is the default. | Are limited to the token's scopes, and rejected if it is not valid. |
+| `required` | Are rejected. | Are limited to the token's scopes, and rejected if it is not valid. |
+
+**`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners and stop pools. Set the mode to `required` if other users or machines can reach the API.
+
+Managing tokens needs a token with the `admin` scope in every mode, including `none`. `/health` and `/api/v1/health` never need a token.
+
+### Scopes
+
+| Scope | Allows |
+|-------|--------|
+| `read` | Every `GET` request. |
+| `write` | Deleting runners, enabling and disabling pools, and everything in `read`. |
+| `admin` | Creating and revoking tokens, and everything in `write`. |
+
+### Create the first token
+
+The API cannot create the first token, because that needs an admin token. Create it on the host of the server instead, as the user that runs arvm. For the [systemd service](systemd.md):
+
+```bash
+sudo -u arvm /usr/local/bin/arvm token create --config /etc/arvm/config.yaml --name admin --scope admin
+```
+
+Example output:
+
+```text
+Token ID: 5b0e3c1a-92d4-4f0b-8a57-6c1f2e9d7b34
+Token: arvm_<64 hexadecimal digits>
+Save this token - it will not be shown again.
+```
+
+- The server can be running or stopped, and does not need a restart.
+- Do not run it as root if the server runs as another user. If the database does not exist yet, it would belong to root, and the server could not write to it.
+- A relative `data_dir` or `database.path` is relative to the current directory, so run the command from the directory where you start the server.
+
+arvm only stores a hash of each token, so a lost token cannot be shown again. Create a new one and revoke the old one by its ID.
+
+### Use a token
+
+Send the token as a header:
+
+```bash
+curl -H "Authorization: Bearer $ARVM_TOKEN" http://localhost:8443/api/v1/runners
+```
+
+Use an admin token to create others with only the scope they need, here or with [`arvmctl token create`](command-reference.md#tokens):
+
+```bash
+curl -X POST -H "Authorization: Bearer $ARVM_TOKEN" \
+  -d '{"name":"monitoring","scopes":["read"]}' \
+  http://localhost:8443/api/v1/tokens
+```
+
+Example output:
+
+```json
+{"id":"c2d7a1f0-3b6e-4d58-9e1c-7f4a8b2d6e90","name":"monitoring","scopes":["read"],"token":"arvm_<64 hexadecimal digits>"}
+```
+
+Tokens do not expire. They work until you revoke them.
+
+### Remote access
+
+Over plain HTTP, anyone on the network path can read a token and use it. Keep `listen` on localhost and use an SSH tunnel:
 
 ```bash
 ssh -L 8443:localhost:8443 my-host
 ```
 
-| Mode | What it does today |
-|------|--------------------|
-| `none` | Ignores tokens. It does not restrict the address, so `listen` still decides who can connect. |
-| `optional` | Accepts requests with or without a token. This is the default. |
-| `required` | Rejects requests without a token, but accepts any value. |
-
-Tokens are sent as a header:
-
-```bash
-curl -H "Authorization: Bearer my-token" http://localhost:8443/api/v1/runners
-```
-
-`/health` never needs a token.
+To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS. A proxy must pass the `Authorization` header on to arvm.
 
 ## Endpoints
 
@@ -53,9 +107,12 @@ curl -H "Authorization: Bearer my-token" http://localhost:8443/api/v1/runners
 | POST | `/api/v1/pools/{name}/disable` | Stop creating runners in a pool. |
 | GET | `/api/v1/jobs` | List jobs. Filter with `pool`, and with `since` as a duration such as `24h`, the default. |
 | GET | `/api/v1/metrics` | Get current totals. |
+| POST | `/api/v1/tokens` | Create a token from a `name` and a list of `scopes`. Returns `201 Created` with the token, which is not shown again. |
+| DELETE | `/api/v1/tokens/{id}` | Revoke a token. |
 
-- Deleting a runner and changing a pool return `204 No Content`.
-- Errors are JSON, such as `{"error":"Runner not found"}`, except for authentication errors, which are text.
+- Deleting a runner, changing a pool and revoking a token return `204 No Content`.
+- Errors are JSON, such as `{"error":"Runner not found"}`.
+- `401 Unauthorized` means that the token is missing, unknown, revoked or expired. `403 Forbidden` means that it is valid, but does not have the [scope](#scopes) that the request needs.
 - Enabling or disabling a pool that does not exist also returns `204`.
 - An invalid `since` is ignored, and the default is used.
 
