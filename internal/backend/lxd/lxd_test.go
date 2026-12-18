@@ -2,6 +2,7 @@ package lxd
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -75,6 +76,23 @@ func TestImageName(t *testing.T) {
 	// With remote prefix
 	if backend.imageName("myimages:ubuntu") != "myimages:ubuntu" {
 		t.Errorf("Expected myimages:ubuntu, got %s", backend.imageName("myimages:ubuntu"))
+	}
+}
+
+func TestLaunchArgs(t *testing.T) {
+	backend, _ := New(config.BackendConfig{Name: "test", Remote: "cluster"}, logging.New("debug"))
+	spec := types.InstanceSpec{Name: "runner", Image: "ubuntu:24.04"}
+
+	// Without limits, the profile decides
+	got := strings.Join(backend.launchArgs(spec), " ")
+	if want := "launch ubuntu:24.04 cluster:runner --vm"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+
+	spec.CPUs, spec.MemoryMB, spec.DiskGB = 2, 4096, 20
+	got = strings.Join(backend.launchArgs(spec), " ")
+	if want := "launch ubuntu:24.04 cluster:runner --vm -c limits.cpu=2 -c limits.memory=4096MiB -d root,size=20GiB"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
 	}
 }
 

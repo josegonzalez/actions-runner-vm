@@ -59,6 +59,11 @@ func (b *Backend) Name() string {
 	return b.name
 }
 
+// InstanceSettings returns the instance settings that the backend applies.
+func (b *Backend) InstanceSettings() []types.InstanceSetting {
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB}
+}
+
 func (b *Backend) incusCmd(ctx context.Context, args ...string) *exec.Cmd {
 	if b.project != "" {
 		args = append([]string{"--project", b.project}, args...)
@@ -94,7 +99,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	cmd := b.incusCmd(ctx, b.launchArgs(spec)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create instance: %w, output: %s", err, string(output))
+		return nil, lxc.LaunchError(err, output, spec)
 	}
 
 	return b.Get(ctx, spec.Name)
@@ -116,6 +121,7 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	if spec.MemoryMB > 0 {
 		args = append(args, "-c", fmt.Sprintf("limits.memory=%dMiB", spec.MemoryMB))
 	}
+	args = append(args, lxc.RootDiskArgs(spec)...)
 
 	// Allow nested containers, VMs nest natively and reject these keys
 	if spec.Nested && b.backendType == types.BackendIncusContainer {

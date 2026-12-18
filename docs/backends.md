@@ -23,6 +23,26 @@ arvm installs the runner into each new instance, so an image does not have to co
 
 Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them.
 
+## Resource limits
+
+A pool's `instance.cpus`, `instance.memory_mb` and `instance.disk_gb` limit what each runner can use. Without them, the backend's own defaults apply.
+
+| Type | `cpus` and `memory_mb` | `disk_gb` |
+|------|------------------------|-----------|
+| `orbstack` | Yes, with Orbstack 2.2.0 or later | Yes, with Orbstack 2.2.0 or later |
+| `incus-container` | Yes | Yes, if the [storage pool](#disk-size-on-incus-and-lxd) supports it |
+| `incus-vm`, `lxd` | Yes | Yes |
+| `docker` | Yes | No |
+| `firecracker` | Yes | Yes, 10 by default |
+
+### Disk size on Incus and LXD
+
+arvm takes the root disk from the instance's profiles and changes its size, so the storage pool and other options set there still apply.
+
+- The root disk must be named `root` in the profile, as it is in the default one. Otherwise runners fail to start while `disk_gb` is set.
+- The disk must be large enough for the image. If it is not, creating the runner fails with an error that mentions `disk_gb`.
+- Containers in a `dir` storage pool are only limited if the host's file system is ext4 or XFS with project quotas enabled. Otherwise Incus ignores the size, and arvm cannot detect that. Use a pool with another driver, such as `zfs` or `btrfs`. VMs are not affected.
+
 ## Orbstack
 
 Use Orbstack to run Linux jobs on a Mac. Each runner is an Orbstack machine.
@@ -44,7 +64,7 @@ pools:
 ```
 
 - `instance.arch` is `amd64` by default, which Apple silicon has to emulate. Use `arm64` there unless your jobs need x64.
-- CPU, memory and disk settings are ignored. Machines share the resources given to Orbstack.
+- `cpus`, `memory_mb` and `disk_gb` need Orbstack 2.2.0 or later. With older versions, creating a runner fails while any of them is set. Without them, machines share the resources given to Orbstack.
 - Orbstack machines can access files on your Mac. Do not use this backend for code you do not trust.
 
 ## Incus
@@ -72,7 +92,7 @@ pools:
 - `image` is anything `incus launch` accepts, including the image server's name.
 - Each entry in `settings` is passed to `incus launch` as `-c key=value`.
 - `remote` selects an Incus remote. See [Multiple hosts](multiple-hosts.md).
-- `disk_gb` is ignored. Set the size in the Incus profile instead.
+- `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
 
 ## LXD
 
@@ -98,7 +118,8 @@ pools:
 ```
 
 - An image without a server name is taken from `images:`.
-- `settings` and `disk_gb` are ignored.
+- `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
+- `settings` is ignored.
 
 ## When an instance is ready
 

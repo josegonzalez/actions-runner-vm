@@ -68,14 +68,23 @@ func TestMain(m *testing.M) {
 }
 
 func TestCreateArgs(t *testing.T) {
-	args := createArgs(types.InstanceSpec{Name: "m", Image: "ubuntu:22.04"})
-	if args[2] != "amd64" {
-		t.Errorf("Expected default arch=amd64, got %s", args[2])
+	cases := []struct {
+		name string
+		spec types.InstanceSpec
+		want string
+	}{
+		{"defaults", types.InstanceSpec{}, "create -a amd64 ubuntu:22.04 m"},
+		{"arch", types.InstanceSpec{Arch: "arm64"}, "create -a arm64 ubuntu:22.04 m"},
+		{"all limits", types.InstanceSpec{CPUs: 2, MemoryMB: 4096, DiskGB: 50}, "create -a amd64 --cpus 2 --memory 4096 --disk 50 ubuntu:22.04 m"},
+		{"one limit", types.InstanceSpec{MemoryMB: 4096}, "create -a amd64 --memory 4096 ubuntu:22.04 m"},
 	}
-
-	args = createArgs(types.InstanceSpec{Name: "m", Image: "ubuntu:22.04", Arch: "arm64"})
-	if args[2] != "arm64" {
-		t.Errorf("Expected arch=arm64, got %s", args[2])
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.spec.Name, c.spec.Image = "m", "ubuntu:22.04"
+			if got := strings.Join(createArgs(c.spec), " "); got != c.want {
+				t.Errorf("Expected %q, got %q", c.want, got)
+			}
+		})
 	}
 }
 

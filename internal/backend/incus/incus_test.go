@@ -84,7 +84,7 @@ func TestInstanceName(t *testing.T) {
 
 func TestLaunchArgs(t *testing.T) {
 	log := logging.New("debug")
-	spec := types.InstanceSpec{Name: "runner", Image: "images:ubuntu/22.04", CPUs: 2, Nested: true}
+	spec := types.InstanceSpec{Name: "runner", Image: "images:ubuntu/22.04", CPUs: 2, MemoryMB: 2048, DiskGB: 20, Nested: true}
 
 	// Container with nesting and settings
 	c, _ := NewContainer(config.BackendConfig{
@@ -93,7 +93,7 @@ func TestLaunchArgs(t *testing.T) {
 		Settings: map[string]string{"security.privileged": "false", "boot.autostart": "false"},
 	}, log)
 	got := strings.Join(c.launchArgs(spec), " ")
-	want := "launch images:ubuntu/22.04 pi1:runner -c limits.cpu=2 " +
+	want := "launch images:ubuntu/22.04 pi1:runner -c limits.cpu=2 -c limits.memory=2048MiB -d root,size=20GiB " +
 		"-c security.nesting=true -c security.syscalls.intercept.mknod=true -c security.syscalls.intercept.setxattr=true " +
 		"-c boot.autostart=false -c security.privileged=false"
 	if got != want {
@@ -111,7 +111,14 @@ func TestLaunchArgs(t *testing.T) {
 	spec.Nested = true
 	vm, _ := NewVM(config.BackendConfig{Name: "test"}, log)
 	got = strings.Join(vm.launchArgs(spec), " ")
-	if !strings.Contains(got, "--vm") || strings.Contains(got, "security.nesting") {
-		t.Errorf("Expected VM args without nesting config, got %q", got)
+	want = "launch images:ubuntu/22.04 runner --vm -c limits.cpu=2 -c limits.memory=2048MiB -d root,size=20GiB"
+	if got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+
+	// Without limits, the profile decides
+	got = strings.Join(vm.launchArgs(types.InstanceSpec{Name: "runner", Image: "images:ubuntu/22.04"}), " ")
+	if want = "launch images:ubuntu/22.04 runner --vm"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
 	}
 }

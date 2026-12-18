@@ -31,9 +31,16 @@ func TestIntegrationVM(t *testing.T) {
 		t.Fatalf("Initialize: %v", err)
 	}
 
+	// Larger than the default of 10 GiB
+	spec := types.InstanceSpec{Name: "arvm-it-lxd-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15}
 	backendtest.Lifecycle(t, b, backendtest.Options{
-		Spec:         types.InstanceSpec{Name: "arvm-it-lxd-vm", Image: image, CPUs: 2, MemoryMB: 2048},
+		Spec:         spec,
 		ReadyTimeout: 5 * time.Minute,
 		CheckNetwork: true,
+		AfterReady: func(t *testing.T) {
+			backendtest.CheckCPUsAndMemory(t, b, spec)
+			backendtest.CheckRootFilesystem(t, b, spec)
+		},
 	})
+	backendtest.CheckDiskTooSmall(t, b, spec)
 }

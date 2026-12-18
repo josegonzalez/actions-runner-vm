@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +41,11 @@ func (b *Backend) Name() string {
 	return b.name
 }
 
+// InstanceSettings returns the instance settings that the backend applies.
+func (b *Backend) InstanceSettings() []types.InstanceSetting {
+	return []types.InstanceSetting{types.SettingArch, types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB}
+}
+
 func (b *Backend) Initialize(ctx context.Context) error {
 	// Check if orb CLI is available
 	cmd := exec.CommandContext(ctx, "orb", "version")
@@ -58,6 +64,9 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	cmd := exec.CommandContext(ctx, "orb", createArgs(spec)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		if strings.Contains(string(output), "unknown flag") {
+			return nil, fmt.Errorf("failed to create machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later: %w, output: %s", err, string(output))
+		}
 		return nil, fmt.Errorf("failed to create machine: %w, output: %s", err, string(output))
 	}
 
@@ -76,7 +85,20 @@ func createArgs(spec types.InstanceSpec) []string {
 	if arch == "" {
 		arch = "amd64"
 	}
-	return []string{"create", "-a", arch, spec.Image, spec.Name}
+	args := []string{"create", "-a", arch}
+
+	// Add resource limits, memory is in MiB and disk in GiB
+	if spec.CPUs > 0 {
+		args = append(args, "--cpus", strconv.Itoa(spec.CPUs))
+	}
+	if spec.MemoryMB > 0 {
+		args = append(args, "--memory", strconv.Itoa(spec.MemoryMB))
+	}
+	if spec.DiskGB > 0 {
+		args = append(args, "--disk", strconv.Itoa(spec.DiskGB))
+	}
+
+	return append(args, spec.Image, spec.Name)
 }
 
 // runArgs builds the arguments that run a command as root in a machine.

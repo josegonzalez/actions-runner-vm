@@ -44,6 +44,11 @@ func (b *Backend) Name() string {
 	return b.name
 }
 
+// InstanceSettings returns the instance settings that the backend applies.
+func (b *Backend) InstanceSettings() []types.InstanceSetting {
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB}
+}
+
 func (b *Backend) lxcCmd(ctx context.Context, args ...string) *exec.Cmd {
 	if b.project != "" {
 		args = append([]string{"--project", b.project}, args...)
@@ -79,22 +84,27 @@ func (b *Backend) Initialize(ctx context.Context) error {
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating LXD instance")
 
+	cmd := b.lxcCmd(ctx, b.launchArgs(spec)...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, lxc.LaunchError(err, output, spec)
+	}
+
+	return b.Get(ctx, spec.Name)
+}
+
+// launchArgs builds the lxc launch arguments for an instance.
+func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	args := []string{"launch", b.imageName(spec.Image), b.instanceName(spec.Name), "--vm"}
 
+	// Add resource limits
 	if spec.CPUs > 0 {
 		args = append(args, "-c", fmt.Sprintf("limits.cpu=%d", spec.CPUs))
 	}
 	if spec.MemoryMB > 0 {
 		args = append(args, "-c", fmt.Sprintf("limits.memory=%dMiB", spec.MemoryMB))
 	}
-
-	cmd := b.lxcCmd(ctx, args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("failed to create instance: %w, output: %s", err, string(output))
-	}
-
-	return b.Get(ctx, spec.Name)
+	return append(args, lxc.RootDiskArgs(spec)...)
 }
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {

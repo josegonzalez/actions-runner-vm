@@ -60,7 +60,7 @@ pools:
 - `remote` is a Docker host. Without it, arvm uses the local daemon.
 - `settings.runtime` is `sysbox-runc` by default.
 - The image must contain an init, Docker, `bash`, `curl` and `tar`. Nestybox's `systemd-docker` images do, as do images built on them.
-- `disk_gb` is ignored.
+- `disk_gb` is ignored, because Docker can only limit a container's disk with some storage drivers.
 
 **Ubuntu 25.04 and later:** containers fail to start with `failed to pre-register with sysbox-fs`, because AppArmor only allows FUSE mounts in a few directories. Install `fuse3` and add these lines to `/etc/apparmor.d/local/fusermount3`:
 

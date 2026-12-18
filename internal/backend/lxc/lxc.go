@@ -98,3 +98,32 @@ exit 1`
 func ReadyCommand() []string {
 	return []string{"sh", "-c", readyScript}
 }
+
+// RootDiskArgs returns the launch arguments that set the size of the root disk.
+// Both CLIs copy the disk from the instance's profiles and change its size, so
+// the pool and other options set there are kept. The disk must be named root,
+// as in the default profile.
+func RootDiskArgs(spec types.InstanceSpec) []string {
+	if spec.DiskGB <= 0 {
+		return nil
+	}
+	return []string{"-d", fmt.Sprintf("root,size=%dGiB", spec.DiskGB)}
+}
+
+// LaunchError describes a failed launch, and points at disk_gb when that is
+// what made it fail.
+func LaunchError(err error, output []byte, spec types.InstanceSpec) error {
+	hint := ""
+	if spec.DiskGB > 0 {
+		text := strings.ToLower(string(output))
+		for _, s := range []string{"exceeds specified volume size", "cannot be shrunk", "quota exceeded"} {
+			if strings.Contains(text, s) {
+				hint = fmt.Sprintf(", disk_gb: %d is too small for image %s", spec.DiskGB, spec.Image)
+			}
+		}
+		if strings.Contains(text, `cannot override config for device "root"`) {
+			hint = ", disk_gb needs a root disk named root in the instance's profiles"
+		}
+	}
+	return fmt.Errorf("failed to create instance%s: %w, output: %s", hint, err, string(output))
+}
