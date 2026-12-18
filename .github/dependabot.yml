@@ -14,3 +14,8 @@ updates:
     directory: /internal/backend/firecracker/testdata
     schedule:
       interval: weekly
+
+  - package-ecosystem: docker
+    directory: /internal/backend/docker/testdata
+    schedule:
+      interval: weekly

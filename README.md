@@ -270,25 +270,25 @@ mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw) -> /var/lib
 umount /var/lib/sysboxfs/**/,
 ```
 
-**Kata Containers with Firecracker.** The `docker` backend can also run runners in Firecracker microVMs through [Kata Containers](https://katacontainers.io/), which suits hosts that already run Docker. Follow Kata's [guide to using Kata Containers with Firecracker](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/how-to-use-kata-containers-with-firecracker.md) to install Kata with its Firecracker configuration and set up containerd's devmapper snapshotter. Firecracker has no virtio-fs, so the container's root filesystem must come from a block device rather than overlay. Then turn on Docker's containerd image store with devmapper and register the Kata shim in `/etc/docker/daemon.json`, using the shim name from your Kata install:
+**Kata Containers.** The `docker` backend can also run each runner in its own VM through [Kata Containers](https://katacontainers.io/), which suits hosts that already run Docker and have KVM. Install a [Kata release](https://github.com/kata-containers/kata-containers/releases), make its `containerd-shim-kata-v2` available in `PATH`, for example as a link in `/usr/local/bin`, and register it in `/etc/docker/daemon.json`:
 
 ```json
 {
-  "features": { "containerd-snapshotter": true },
-  "storage-driver": "devmapper",
   "runtimes": {
-    "kata-fc": { "runtimeType": "io.containerd.kata-fc.v2" }
+    "kata": { "runtimeType": "io.containerd.kata.v2" }
   }
 }
 ```
 
 ```yaml
 backends:
-  - name: kata-fc
+  - name: kata
     type: docker
     settings:
-      runtime: kata-fc
+      runtime: kata
 ```
+
+Use Kata's default QEMU configuration. Docker 26 and later connect a container to its network after its VM has started, and Firecracker can't add network devices to a running VM, so containers have no network with Kata's Firecracker configuration. To run runners in Firecracker microVMs, use the [`firecracker` backend](#firecracker).
 
 The image must keep running on its own, since the container is started without an init (an entrypoint such as `sleep infinity` works), and must include `bash`, `curl` and `tar`. The container is ready as soon as it runs, unless the image includes Docker, in which case arvm waits for the inner daemon. With `nested: true` Docker is installed but its daemon is not started, so nested containers are not supported with Kata.
 
@@ -507,6 +507,12 @@ ARVM_FC_ROOTFS=$PWD/tmp/firecracker/rootfs.ext4 \
 ARVM_FC_BINARY=$PWD/tmp/firecracker/firecracker \
 ARVM_FC_OCI_IMAGE=arvm-fc-test \
 make test-integration INTEGRATION_BACKENDS=firecracker
+
+# Kata needs to be installed and registered with Docker first
+sudo scripts/kata-setup.sh
+docker build -t arvm-kata-test internal/backend/docker/testdata
+ARVM_IT_DOCKER_KATA_IMAGE=arvm-kata-test \
+make test-integration INTEGRATION_BACKENDS=docker
 
 # Build
 make build
