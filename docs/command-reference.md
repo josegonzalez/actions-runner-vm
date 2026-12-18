@@ -55,11 +55,7 @@ Use these to see what arvm has created and to remove a runner that is stuck.
 arvmctl runner list --pool linux-runners --state idle
 ```
 
-**Known issue:** `runner list` leaves the pool, backend and instance fields empty. The API itself returns them:
-
-```bash
-curl http://localhost:8443/api/v1/runners
-```
+The output has the same [fields](http-api.md#runner-fields) as the API, including why a runner failed.
 
 ### Pools
 
@@ -92,6 +88,8 @@ arvmctl pool disable linux-runners
 ```bash
 arvmctl job list --since 168h
 ```
+
+The output has the same [fields](http-api.md#job-fields) as the API.
 
 ### Configuration files
 

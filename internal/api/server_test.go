@@ -1,12 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +246,115 @@ func TestListJobs_WithPoolFilter(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Errorf("Expected 200, got %d", w.Code)
+	}
+}
+
+// getKeys returns the sorted JSON keys of each object in a response.
+func getKeys(t *testing.T, srv *Server, path string) [][]string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d", w.Code)
+	}
+
+	body := bytes.TrimSpace(w.Body.Bytes())
+	if !bytes.HasPrefix(body, []byte("[")) {
+		body = []byte("[" + string(body) + "]")
+	}
+	var objects []map[string]any
+	if err := json.Unmarshal(body, &objects); err != nil {
+		t.Fatal(err)
+	}
+	var keys [][]string
+	for _, o := range objects {
+		keys = append(keys, slices.Sorted(maps.Keys(o)))
+	}
+	return keys
+}
+
+func TestRunnerKeys(t *testing.T) {
+	srv, s := setupTestServer(t)
+	defer s.Close()
+
+	now := time.Now()
+	full := store.Runner{ID: "full", Name: "full", PoolID: "test-pool", BackendType: "test-backend", State: "failed", CreatedAt: now, UpdatedAt: now}
+	empty := store.Runner{ID: "empty", Name: "empty", PoolID: "test-pool", BackendType: "test-backend", State: "pending", CreatedAt: now.Add(-time.Minute), UpdatedAt: now}
+	for _, r := range []*store.Runner{&full, &empty} {
+		if err := s.CreateRunner(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full.InstanceID = sql.NullString{String: "instance-1", Valid: true}
+	full.GitHubRunnerID = sql.NullInt64{Int64: 42, Valid: true}
+	full.CurrentJobID = sql.NullInt64{Int64: 1001, Valid: true}
+	full.ErrorMessage = sql.NullString{String: "no space left", Valid: true}
+	full.JITConfig = sql.NullString{String: "secret", Valid: true}
+	if err := s.UpdateRunner(&full); err != nil {
+		t.Fatal(err)
+	}
+
+	fullKeys := []string{"backend_type", "created_at", "current_job_id", "error_message", "github_runner_id", "id", "instance_id", "name", "pool_id", "state", "updated_at"}
+	emptyKeys := []string{"backend_type", "created_at", "id", "name", "pool_id", "state", "updated_at"}
+	tests := []struct {
+		path string
+		want [][]string
+	}{
+		{"/api/v1/runners", [][]string{fullKeys, emptyKeys}},
+		{"/api/v1/runners/full", [][]string{fullKeys}},
+		{"/api/v1/runners/empty", [][]string{emptyKeys}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			if got := getKeys(t, srv, tt.path); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Expected keys %v, got %v", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestJobKeys(t *testing.T) {
+	srv, s := setupTestServer(t)
+	defer s.Close()
+
+	now := time.Now()
+	str := sql.NullString{String: "value", Valid: true}
+	at := sql.NullTime{Time: now, Valid: true}
+	full := store.Job{
+		GitHubJobID: 1, GitHubRunID: sql.NullInt64{Int64: 2, Valid: true}, PoolID: "test-pool",
+		Repository: str, WorkflowName: str, JobName: str, Labels: str, Status: "in_progress", QueuedAt: now,
+	}
+	empty := store.Job{GitHubJobID: 2, PoolID: "test-pool", Status: "in_progress", QueuedAt: now.Add(-time.Minute)}
+	for _, j := range []*store.Job{&full, &empty} {
+		if err := s.CreateJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full.RunnerID, full.Result = str, str
+	full.AssignedAt, full.StartedAt, full.CompletedAt = at, at, at
+	if err := s.UpdateJob(&full); err != nil {
+		t.Fatal(err)
+	}
+
+	want := [][]string{
+		{"assigned_at", "completed_at", "github_job_id", "github_run_id", "id", "job_name", "labels", "pool_id", "queued_at", "repository", "result", "runner_id", "started_at", "status", "workflow"},
+		{"github_job_id", "id", "pool_id", "queued_at", "status"},
+	}
+	if got := getKeys(t, srv, "/api/v1/jobs"); !reflect.DeepEqual(got, want) {
+		t.Errorf("Expected keys %v, got %v", want, got)
+	}
+}
+
+func TestEmptyLists(t *testing.T) {
+	srv, s := setupTestServer(t)
+	defer s.Close()
+
+	for _, path := range []string{"/api/v1/runners", "/api/v1/jobs"} {
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := strings.TrimSpace(w.Body.String()); got != "[]" {
+			t.Errorf("Expected [] from %s, got %s", path, got)
+		}
 	}
 }
 

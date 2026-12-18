@@ -19,16 +19,18 @@ type Client struct {
 	httpClient *http.Client
 }
 
-// Runner represents a runner instance.
+// Runner represents a runner instance. Fields without a value are left out of
+// its JSON.
 type Runner struct {
 	ID             string    `json:"id"`
 	Name           string    `json:"name"`
 	PoolID         string    `json:"pool_id"`
 	BackendType    string    `json:"backend_type"`
-	InstanceID     string    `json:"instance_id"`
-	GitHubRunnerID int64     `json:"github_runner_id"`
+	InstanceID     string    `json:"instance_id,omitempty"`
+	GitHubRunnerID int64     `json:"github_runner_id,omitempty"`
 	State          string    `json:"state"`
 	CurrentJobID   int64     `json:"current_job_id,omitempty"`
+	ErrorMessage   string    `json:"error_message,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
@@ -52,15 +54,23 @@ type PoolStatus struct {
 	PendingRunners int    `json:"pending_runners"`
 }
 
-// Job represents a job record.
+// Job represents a job record. Fields without a value are left out of its JSON.
 type Job struct {
 	ID          int64     `json:"id"`
 	GitHubJobID int64     `json:"github_job_id"`
-	RunnerID    string    `json:"runner_id"`
+	GitHubRunID int64     `json:"github_run_id,omitempty"`
+	RunnerID    string    `json:"runner_id,omitempty"`
 	PoolID      string    `json:"pool_id"`
+	Repository  string    `json:"repository,omitempty"`
+	Workflow    string    `json:"workflow,omitempty"`
+	JobName     string    `json:"job_name,omitempty"`
+	Labels      []string  `json:"labels,omitempty"`
 	Status      string    `json:"status"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at,omitempty"`
+	Result      string    `json:"result,omitempty"`
+	QueuedAt    time.Time `json:"queued_at"`
+	AssignedAt  time.Time `json:"assigned_at,omitzero"`
+	StartedAt   time.Time `json:"started_at,omitzero"`
+	CompletedAt time.Time `json:"completed_at,omitzero"`
 }
 
 // New creates a new API client.

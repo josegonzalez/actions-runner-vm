@@ -2,6 +2,9 @@ package client_test
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -188,4 +191,130 @@ func TestAPI_PoolNameWithSpace(t *testing.T) {
 	if status.Enabled {
 		t.Error("Expected the pool to be disabled")
 	}
+}
+
+// checkJSON compares the JSON of a decoded response, which is what arvmctl
+// prints.
+func checkJSON(t *testing.T, got any, want string) {
+	t.Helper()
+	data, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != want {
+		t.Errorf("Expected %s, got %s", want, data)
+	}
+}
+
+func TestAPI_RunnerFields(t *testing.T) {
+	c, s := setupAPI(t)
+	ctx := context.Background()
+
+	created := time.Now().UTC().Truncate(time.Second)
+	full := store.Runner{ID: "full", Name: "runner-full", PoolID: "linux", BackendType: "test-backend", State: "pending", CreatedAt: created, UpdatedAt: created}
+	empty := store.Runner{ID: "empty", Name: "runner-empty", PoolID: "linux", BackendType: "test-backend", State: "pending", CreatedAt: created.Add(-time.Minute), UpdatedAt: created.Add(-time.Minute)}
+	for _, r := range []*store.Runner{&full, &empty} {
+		if err := s.CreateRunner(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full.State = "failed"
+	full.InstanceID = sql.NullString{String: "instance-1", Valid: true}
+	full.GitHubRunnerID = sql.NullInt64{Int64: 42, Valid: true}
+	full.CurrentJobID = sql.NullInt64{Int64: 1001, Valid: true}
+	full.ErrorMessage = sql.NullString{String: "no space left", Valid: true}
+	if err := s.UpdateRunner(&full); err != nil {
+		t.Fatal(err)
+	}
+
+	runners, err := c.ListRunners(ctx, "", "")
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if len(runners) != 2 {
+		t.Fatalf("Expected 2 runners, got %d", len(runners))
+	}
+
+	// UpdateRunner sets the time of the update itself.
+	if !runners[0].UpdatedAt.Equal(full.UpdatedAt) {
+		t.Errorf("Expected updated_at=%s, got %s", full.UpdatedAt, runners[0].UpdatedAt)
+	}
+
+	wantFull := fmt.Sprintf(`{"id":"full","name":"runner-full","pool_id":"linux","backend_type":"test-backend","instance_id":"instance-1","github_runner_id":42,"state":"failed","current_job_id":1001,"error_message":"no space left","created_at":%q,"updated_at":%q}`,
+		created.Format(time.RFC3339), created.Format(time.RFC3339))
+	wantEmpty := fmt.Sprintf(`{"id":"empty","name":"runner-empty","pool_id":"linux","backend_type":"test-backend","state":"pending","created_at":%q,"updated_at":%q}`,
+		empty.CreatedAt.Format(time.RFC3339), empty.UpdatedAt.Format(time.RFC3339))
+
+	for i, want := range []string{wantFull, wantEmpty} {
+		single, err := c.GetRunner(ctx, runners[i].ID)
+		if err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(*single, runners[i]) {
+			t.Errorf("Expected the same runner from both endpoints, got %+v and %+v", *single, runners[i])
+		}
+		if i == 0 {
+			runners[i].UpdatedAt = created
+		}
+		checkJSON(t, runners[i], want)
+	}
+}
+
+func TestAPI_JobFields(t *testing.T) {
+	c, s := setupAPI(t)
+
+	jobs, err := c.ListJobs(context.Background(), time.Hour, "")
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	checkJSON(t, jobs, "[]")
+
+	queued := time.Now().UTC().Truncate(time.Second)
+	at := func(d time.Duration) sql.NullTime {
+		return sql.NullTime{Time: queued.Add(d), Valid: true}
+	}
+	str := func(v string) sql.NullString {
+		return sql.NullString{String: v, Valid: true}
+	}
+	full := store.Job{
+		GitHubJobID:  1001,
+		GitHubRunID:  sql.NullInt64{Int64: 2002, Valid: true},
+		PoolID:       "linux",
+		Repository:   str("o/r"),
+		WorkflowName: str("o/r/.github/workflows/ci.yml@refs/heads/main"),
+		JobName:      str("build"),
+		Labels:       str("self-hosted,linux"),
+		Status:       "in_progress",
+		QueuedAt:     queued,
+	}
+	empty := store.Job{GitHubJobID: 1002, PoolID: "linux", Status: "in_progress", QueuedAt: queued.Add(-time.Second)}
+	for _, j := range []*store.Job{&full, &empty} {
+		if err := s.CreateJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full.RunnerID = str("r1")
+	full.Status = "completed"
+	full.Result = str("succeeded")
+	full.AssignedAt = at(time.Second)
+	full.StartedAt = at(2 * time.Second)
+	full.CompletedAt = at(3 * time.Second)
+	if err := s.UpdateJob(&full); err != nil {
+		t.Fatal(err)
+	}
+
+	jobs, err = c.ListJobs(context.Background(), time.Hour, "")
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if len(jobs) != 2 {
+		t.Fatalf("Expected 2 jobs, got %d", len(jobs))
+	}
+	checkJSON(t, jobs[0], fmt.Sprintf(`{"id":1,"github_job_id":1001,"github_run_id":2002,"runner_id":"r1","pool_id":"linux","repository":"o/r","workflow":"o/r/.github/workflows/ci.yml@refs/heads/main","job_name":"build","labels":["self-hosted","linux"],"status":"completed","result":"succeeded","queued_at":%q,"assigned_at":%q,"started_at":%q,"completed_at":%q}`,
+		queued.Format(time.RFC3339),
+		full.AssignedAt.Time.Format(time.RFC3339),
+		full.StartedAt.Time.Format(time.RFC3339),
+		full.CompletedAt.Time.Format(time.RFC3339)))
+	checkJSON(t, jobs[1], fmt.Sprintf(`{"id":2,"github_job_id":1002,"pool_id":"linux","status":"in_progress","queued_at":%q}`,
+		empty.QueuedAt.Format(time.RFC3339)))
 }
