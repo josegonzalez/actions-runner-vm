@@ -74,13 +74,18 @@ func New(baseURL, token string) *Client {
 	}
 }
 
-func (c *Client) doRequest(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
-	u, err := url.JoinPath(c.baseURL, path)
+// doRequest sends a request to path, which is relative to the base URL. Values
+// in path must be escaped with url.PathEscape. The query is separate because
+// joining paths would escape its question mark.
+func (c *Client) doRequest(ctx context.Context, method, path string, query url.Values, body io.Reader) (*http.Response, error) {
+	u, err := url.Parse(c.baseURL)
 	if err != nil {
 		return nil, err
 	}
+	u = u.JoinPath(path)
+	u.RawQuery = query.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +100,6 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body io.Rea
 
 // ListRunners returns a list of runners.
 func (c *Client) ListRunners(ctx context.Context, pool, state string) ([]Runner, error) {
-	path := "/api/v1/runners"
 	params := url.Values{}
 	if pool != "" {
 		params.Set("pool", pool)
@@ -103,11 +107,8 @@ func (c *Client) ListRunners(ctx context.Context, pool, state string) ([]Runner,
 	if state != "" {
 		params.Set("state", state)
 	}
-	if len(params) > 0 {
-		path += "?" + params.Encode()
-	}
 
-	resp, err := c.doRequest(ctx, http.MethodGet, path, nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners", params, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +127,7 @@ func (c *Client) ListRunners(ctx context.Context, pool, state string) ([]Runner,
 
 // GetRunner returns a single runner by ID.
 func (c *Client) GetRunner(ctx context.Context, id string) (*Runner, error) {
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+id, nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+url.PathEscape(id), nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +146,7 @@ func (c *Client) GetRunner(ctx context.Context, id string) (*Runner, error) {
 
 // GetRunnerLogs returns the logs for a runner.
 func (c *Client) GetRunnerLogs(ctx context.Context, id string) (string, error) {
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+id+"/logs", nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+url.PathEscape(id)+"/logs", nil, nil)
 	if err != nil {
 		return "", err
 	}
@@ -164,7 +165,7 @@ func (c *Client) GetRunnerLogs(ctx context.Context, id string) (string, error) {
 
 // FollowRunnerLogs follows runner logs in real-time.
 func (c *Client) FollowRunnerLogs(ctx context.Context, id string) error {
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+id+"/logs?follow=true", nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+url.PathEscape(id)+"/logs", url.Values{"follow": {"true"}}, nil)
 	if err != nil {
 		return err
 	}
@@ -183,7 +184,7 @@ func (c *Client) FollowRunnerLogs(ctx context.Context, id string) error {
 
 // DeleteRunner force terminates a runner.
 func (c *Client) DeleteRunner(ctx context.Context, id string) error {
-	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/runners/"+id, nil)
+	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/runners/"+url.PathEscape(id), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -197,7 +198,7 @@ func (c *Client) DeleteRunner(ctx context.Context, id string) error {
 
 // ListPools returns a list of pools.
 func (c *Client) ListPools(ctx context.Context) ([]Pool, error) {
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/pools", nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/pools", nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +217,7 @@ func (c *Client) ListPools(ctx context.Context) ([]Pool, error) {
 
 // GetPoolStatus returns the status of a pool.
 func (c *Client) GetPoolStatus(ctx context.Context, name string) (*PoolStatus, error) {
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/pools/"+name+"/status", nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/pools/"+url.PathEscape(name)+"/status", nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +236,7 @@ func (c *Client) GetPoolStatus(ctx context.Context, name string) (*PoolStatus, e
 
 // EnablePool enables a pool.
 func (c *Client) EnablePool(ctx context.Context, name string) error {
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/pools/"+name+"/enable", nil)
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/pools/"+url.PathEscape(name)+"/enable", nil, nil)
 	if err != nil {
 		return err
 	}
@@ -249,7 +250,7 @@ func (c *Client) EnablePool(ctx context.Context, name string) error {
 
 // DisablePool disables a pool.
 func (c *Client) DisablePool(ctx context.Context, name string) error {
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/pools/"+name+"/disable", nil)
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/pools/"+url.PathEscape(name)+"/disable", nil, nil)
 	if err != nil {
 		return err
 	}
@@ -263,15 +264,13 @@ func (c *Client) DisablePool(ctx context.Context, name string) error {
 
 // ListJobs returns job history.
 func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string) ([]Job, error) {
-	path := "/api/v1/jobs"
 	params := url.Values{}
 	params.Set("since", since.String())
 	if pool != "" {
 		params.Set("pool", pool)
 	}
-	path += "?" + params.Encode()
 
-	resp, err := c.doRequest(ctx, http.MethodGet, path, nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/jobs", params, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +296,7 @@ func (c *Client) CreateToken(ctx context.Context, name string, scopes []string) 
 
 // RevokeToken revokes an API token.
 func (c *Client) RevokeToken(ctx context.Context, id string) error {
-	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/tokens/"+id, nil)
+	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/tokens/"+url.PathEscape(id), nil, nil)
 	if err != nil {
 		return err
 	}

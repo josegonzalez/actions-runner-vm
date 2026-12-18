@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -54,18 +56,140 @@ func TestListRunners(t *testing.T) {
 	}
 }
 
-func TestListRunnersWithFilters(t *testing.T) {
+// requestRecorder serves a fixed body and keeps the last request, so that tests
+// can check exactly what the client sent.
+func requestRecorder(t *testing.T, body string) (*httptest.Server, func() *http.Request) {
+	t.Helper()
+	var last *http.Request
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The URL path should contain the query params (url.JoinPath escapes them)
-		// Just verify the request was made successfully
-		json.NewEncoder(w).Encode([]Runner{})
+		last = r
+		w.Write([]byte(body))
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return server, func() *http.Request {
+		t.Helper()
+		if last == nil {
+			t.Fatal("Expected a request, got none")
+		}
+		return last
+	}
+}
+
+func checkRequest(t *testing.T, r *http.Request, path string, query url.Values) {
+	t.Helper()
+	if r.URL.Path != path {
+		t.Errorf("Expected path=%s, got %s", path, r.URL.Path)
+	}
+	if got := r.URL.Query(); !reflect.DeepEqual(got, query) {
+		t.Errorf("Expected query=%v, got %v", query, got)
+	}
+}
+
+func TestListRunnersWithFilters(t *testing.T) {
+	tests := []struct {
+		name  string
+		pool  string
+		state string
+		query url.Values
+	}{
+		{"no filters", "", "", url.Values{}},
+		{"pool", "test-pool", "", url.Values{"pool": {"test-pool"}}},
+		{"state", "", "idle", url.Values{"state": {"idle"}}},
+		{"pool and state", "test-pool", "idle", url.Values{"pool": {"test-pool"}, "state": {"idle"}}},
+		{"escaped values", "a b&state=busy/100%?#+", "idle", url.Values{"pool": {"a b&state=busy/100%?#+"}, "state": {"idle"}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, last := requestRecorder(t, "[]")
+
+			c := New(server.URL, "")
+			if _, err := c.ListRunners(context.Background(), tt.pool, tt.state); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			checkRequest(t, last(), "/api/v1/runners", tt.query)
+		})
+	}
+}
+
+func TestListJobsQuery(t *testing.T) {
+	tests := []struct {
+		name  string
+		pool  string
+		query url.Values
+	}{
+		{"since", "", url.Values{"since": {"24h0m0s"}}},
+		{"since and pool", "test-pool", url.Values{"since": {"24h0m0s"}, "pool": {"test-pool"}}},
+		{"escaped pool", "a b&c", url.Values{"since": {"24h0m0s"}, "pool": {"a b&c"}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, last := requestRecorder(t, "[]")
+
+			c := New(server.URL, "")
+			if _, err := c.ListJobs(context.Background(), 24*time.Hour, tt.pool); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			checkRequest(t, last(), "/api/v1/jobs", tt.query)
+		})
+	}
+}
+
+func TestFollowRunnerLogs(t *testing.T) {
+	server, last := requestRecorder(t, "")
 
 	c := New(server.URL, "")
-	_, err := c.ListRunners(context.Background(), "test-pool", "idle")
-	if err != nil {
+	if err := c.FollowRunnerLogs(context.Background(), "r1"); err != nil {
 		t.Fatalf("Unexpected error: %v", err)
+	}
+	checkRequest(t, last(), "/api/v1/runners/r1/logs", url.Values{"follow": {"true"}})
+}
+
+func TestBaseURLWithPathPrefix(t *testing.T) {
+	for _, suffix := range []string{"/arvm", "/arvm/"} {
+		t.Run(suffix, func(t *testing.T) {
+			server, last := requestRecorder(t, "[]")
+
+			c := New(server.URL+suffix, "")
+			if _, err := c.ListRunners(context.Background(), "test-pool", ""); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			checkRequest(t, last(), "/arvm/api/v1/runners", url.Values{"pool": {"test-pool"}})
+		})
+	}
+}
+
+func TestPathEscaping(t *testing.T) {
+	const id = "a b/c?d=e#100%25"
+	const escaped = "a%20b%2Fc%3Fd=e%23100%2525"
+
+	tests := []struct {
+		name string
+		call func(c *Client) error
+		path string
+	}{
+		{"GetRunner", func(c *Client) error { _, err := c.GetRunner(context.Background(), id); return err }, "/api/v1/runners/" + escaped},
+		{"GetRunnerLogs", func(c *Client) error { _, err := c.GetRunnerLogs(context.Background(), id); return err }, "/api/v1/runners/" + escaped + "/logs"},
+		{"FollowRunnerLogs", func(c *Client) error { return c.FollowRunnerLogs(context.Background(), id) }, "/api/v1/runners/" + escaped + "/logs?follow=true"},
+		{"DeleteRunner", func(c *Client) error { return c.DeleteRunner(context.Background(), id) }, "/api/v1/runners/" + escaped},
+		{"GetPoolStatus", func(c *Client) error { _, err := c.GetPoolStatus(context.Background(), id); return err }, "/api/v1/pools/" + escaped + "/status"},
+		{"EnablePool", func(c *Client) error { return c.EnablePool(context.Background(), id) }, "/api/v1/pools/" + escaped + "/enable"},
+		{"DisablePool", func(c *Client) error { return c.DisablePool(context.Background(), id) }, "/api/v1/pools/" + escaped + "/disable"},
+		{"RevokeToken", func(c *Client) error { return c.RevokeToken(context.Background(), id) }, "/api/v1/tokens/" + escaped},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, last := requestRecorder(t, "{}")
+
+			if err := tt.call(New(server.URL, "")); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if got := last().RequestURI; got != tt.path {
+				t.Errorf("Expected request for %s, got %s", tt.path, got)
+			}
+		})
 	}
 }
 
@@ -205,7 +329,6 @@ func TestDisablePool(t *testing.T) {
 
 func TestListJobs(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Just verify the request was made successfully
 		jobs := []Job{
 			{ID: 1, GitHubJobID: 12345, Status: "completed"},
 		}
