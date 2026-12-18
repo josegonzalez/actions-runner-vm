@@ -1,0 +1,88 @@
+# Development
+
+This page is for people who change arvm itself. You need Go 1.27.3 or later, a C compiler and `make`.
+
+## Build and test
+
+Run these before you open a pull request. CI runs the same tests and `go vet`:
+
+```bash
+make build
+make test
+make vet
+```
+
+Unit tests use fakes for GitHub and the backends, so they need no credentials and create no instances.
+
+| Target | Description |
+|--------|-------------|
+| `make build` | Build `arvm` and `arvmctl` into `./bin`. |
+| `make install` | Build, and copy both to `$GOPATH/bin`. |
+| `make test` | Run unit tests with race detection and coverage. |
+| `make test-verbose` | Same, with the output of each test. |
+| `make test-integration` | Run the [integration tests](#integration-tests). |
+| `make fmt` | Format the code. |
+| `make vet` | Run `go vet`. |
+| `make lint` | Run [golangci-lint](https://golangci-lint.run/), which must be installed. |
+| `make clean` | Delete build output. |
+
+## Integration tests
+
+Unit tests cannot show whether a backend's command line tool behaves as arvm expects. The integration tests create real instances to check that. They need Linux and use `sudo`.
+
+Each backend's tests are skipped unless its variables are set, so you only need the backends you want to test. The [integration workflow](../.github/workflows/integration.yml) shows how CI installs each one. There are no integration tests for Orbstack.
+
+```bash
+ARVM_IT_INCUS_IMAGE=images:ubuntu/24.04 \
+ARVM_IT_INCUS_VM_IMAGE=images:ubuntu/24.04 \
+ARVM_IT_LXD_IMAGE=ubuntu:24.04 \
+ARVM_IT_DOCKER_IMAGE=nestybox/ubuntu-jammy-systemd-docker \
+make test-integration
+```
+
+`INTEGRATION_BACKENDS` limits which tests are built and run.
+
+### Firecracker
+
+Download Firecracker, a kernel and a root filesystem, and build a test image first:
+
+```bash
+sudo scripts/firecracker-test-assets.sh tmp/firecracker
+docker build -t arvm-fc-test internal/backend/firecracker/testdata
+```
+
+Then run the tests:
+
+```bash
+ARVM_FC_KERNEL=$PWD/tmp/firecracker/vmlinux \
+ARVM_FC_ROOTFS=$PWD/tmp/firecracker/rootfs.ext4 \
+ARVM_FC_BINARY=$PWD/tmp/firecracker/firecracker \
+ARVM_FC_OCI_IMAGE=arvm-fc-test \
+make test-integration INTEGRATION_BACKENDS=firecracker
+```
+
+### Kata Containers
+
+The setup script installs Kata, changes `/etc/docker/daemon.json` and restarts Docker, so do not run it on a machine whose containers must keep running:
+
+```bash
+sudo scripts/kata-setup.sh
+docker build -t arvm-kata-test internal/backend/docker/testdata
+```
+
+Then run the tests:
+
+```bash
+ARVM_IT_DOCKER_KATA_IMAGE=arvm-kata-test \
+make test-integration INTEGRATION_BACKENDS=docker
+```
+
+## Actions runner version
+
+arvm installs the version named in `internal/runner/version/Dockerfile`. That file is never built. It exists because Dependabot can update image tags, and checks this one every week.
+
+## See also
+
+- [Architecture](architecture.md) - how the parts fit together
+- [Backends](backends.md) - what each backend needs
+- [Getting started](getting-started.md#arm-hosts) - cross-compiling for ARM
