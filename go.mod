@@ -3,7 +3,7 @@ module github.com/josegonzalez/actions-runner-vm
 go 1.22
 
 require (
-	github.com/BurntSushi/toml v1.3.2
+	github.com/BurntSushi/toml v1.6.0
 	github.com/bradleyfalzon/ghinstallation/v2 v2.11.0
 	github.com/google/go-github/v60 v60.0.0
 	github.com/google/uuid v1.6.0
