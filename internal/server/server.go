@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
@@ -17,6 +18,9 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
+
+// cleanupInterval is how often data older than its retention is deleted.
+const cleanupInterval = time.Hour
 
 // Server is the main arvm server.
 type Server struct {
@@ -119,6 +123,10 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to start GitHub listener: %w", err)
 	}
 
+	// Delete old data
+	stopCleanup := s.startCleanup(ctx, cleanupInterval)
+	defer stopCleanup()
+
 	// Start API server in goroutine
 	apiErrCh := make(chan error, 1)
 	go func() {
@@ -137,8 +145,42 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 	}
 
-	// Graceful shutdown
+	// Graceful shutdown. The cleanup must end before the store is closed.
+	stopCleanup()
 	return s.shutdown()
+}
+
+// startCleanup deletes data older than its retention in the background, now and
+// after every interval. The returned function stops this and waits for it to
+// end. It can be called more than once.
+func (s *Server) startCleanup(ctx context.Context, interval time.Duration) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			err := s.store.CleanupOldData(ctx, s.cfg.Logging.RunnerLogs.RetentionDays, s.cfg.Logging.JobHistory.RetentionDays)
+			if err != nil && ctx.Err() == nil {
+				s.log.Error().Err(err).Msg("Failed to delete old data")
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
+	return func() {
+		cancel()
+		wg.Wait()
+	}
 }
 
 func (s *Server) shutdown() error {

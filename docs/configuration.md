@@ -150,8 +150,13 @@ logging:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `database.path` | `<data_dir>/state.db` | Path of the database. |
-| `logging.runner_logs.retention_days` | `7` | Not implemented yet. |
-| `logging.job_history.retention_days` | `30` | Not implemented yet, so the job history grows without limit. |
+| `logging.runner_logs.retention_days` | `7` | Days to keep the stored logs of runners. |
+| `logging.job_history.retention_days` | `30` | Days to keep completed jobs, and events such as runner failures. |
+
+arvm deletes older data when it starts, and then every hour. `0` means the default, and negative values are rejected.
+
+- A job whose completion arvm missed is deleted once its runner is gone and it started longer ago than the job history retention, but at least five days ago. That is how long GitHub lets a job run.
+- The database file does not shrink when data is deleted, but SQLite reuses the space. To shrink it, stop arvm and run `sqlite3 /var/lib/arvm/state.db VACUUM`.
 
 ## See also
 

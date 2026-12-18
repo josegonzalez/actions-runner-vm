@@ -284,6 +284,13 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("api.auth.mode must be 'none', 'optional', or 'required'")
 	}
 
+	if c.Logging.RunnerLogs.RetentionDays < 0 {
+		return fmt.Errorf("logging.runner_logs.retention_days must not be negative")
+	}
+	if c.Logging.JobHistory.RetentionDays < 0 {
+		return fmt.Errorf("logging.job_history.retention_days must not be negative")
+	}
+
 	return nil
 }
 

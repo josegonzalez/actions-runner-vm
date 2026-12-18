@@ -2,12 +2,15 @@
 package server
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
 func TestNewServer(t *testing.T) {
@@ -161,5 +164,104 @@ func TestServerStruct(t *testing.T) {
 	}
 	if s.apiServer != nil {
 		t.Error("Expected nil apiServer")
+	}
+}
+
+func TestCleanup(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	s := &Server{
+		cfg: &config.Config{Logging: config.LoggingConfig{
+			RunnerLogs: config.RetentionConfig{RetentionDays: 7},
+			JobHistory: config.RetentionConfig{RetentionDays: 30},
+		}},
+		log:   logging.New("error"),
+		store: st,
+	}
+
+	exec := func(query string, args ...interface{}) {
+		t.Helper()
+		if _, err := st.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Older than the retention of logs, but not of events
+	addRows := func() {
+		t.Helper()
+		old := time.Now().AddDate(0, 0, -10)
+		exec("INSERT INTO runner_logs (runner_id, timestamp) VALUES ('r', ?)", old)
+		exec("INSERT INTO events (event_type, timestamp) VALUES ('e', ?)", old)
+	}
+	count := func(table string) int {
+		t.Helper()
+		var n int
+		if err := st.DB().QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	waitForCleanup := func() {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); count("runner_logs") > 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("Expected old runner logs to be deleted")
+			}
+		}
+	}
+
+	// At startup
+	addRows()
+	stop := s.startCleanup(context.Background(), time.Hour)
+	waitForCleanup()
+	stop()
+	stop()
+
+	// Repeatedly, also after a failure
+	exec("ALTER TABLE runner_logs RENAME TO hidden")
+	stop = s.startCleanup(context.Background(), 10*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	exec("ALTER TABLE hidden RENAME TO runner_logs")
+	addRows()
+	waitForCleanup()
+	addRows()
+	waitForCleanup()
+	stop()
+
+	// Not after it was stopped
+	addRows()
+	time.Sleep(50 * time.Millisecond)
+	if n := count("runner_logs"); n != 1 {
+		t.Errorf("Expected no cleanup after stopping, got %d logs", n)
+	}
+	if n := count("events"); n != 4 {
+		t.Errorf("Expected 4 events within their retention, got %d", n)
+	}
+}
+
+func TestCleanup_StopsWithContext(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{cfg: &config.Config{}, log: logging.New("error"), store: st}
+	stop := s.startCleanup(ctx, time.Hour)
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Expected the cleanup to stop")
 	}
 }
