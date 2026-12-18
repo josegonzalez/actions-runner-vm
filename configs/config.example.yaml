@@ -2,7 +2,8 @@ global:
   log_level: info
   data_dir: /var/lib/arvm
   max_concurrent_runners: 50  # maximum active runners across all pools
-  dispatch_concurrency: 50    # jobs dispatched concurrently
+  dispatch_concurrency: 50    # runners provisioned concurrently
+  # runner_version: 2.339.1   # overrides the Actions runner version arvm ships with
 
 github:
   app_id: 123456
@@ -18,6 +19,8 @@ github:
     name: my-org        # org name or "owner/repo"
   # For GitHub Enterprise:
   # api_url: https://github.mycompany.com/api/v3
+  # Starts scale set names, must differ between arvm instances sharing a scope
+  # scale_set_prefix: arvm
 
 backends:
   - name: orbstack-local

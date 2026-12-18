@@ -1,223 +1,405 @@
-// Package github provides GitHub Actions integration.
 package github
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/actions/scaleset"
+	"github.com/actions/scaleset/listener"
+	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
-// Listener implements long-polling for GitHub Actions jobs.
-type Listener struct {
-	client     *Client
-	dispatcher types.JobDispatcher
-	log        *logging.Logger
-	stopCh     chan struct{}
-	running    bool
-	mu         sync.Mutex
-	wg         sync.WaitGroup
+// defaultRunnerGroupID is the ID of the default runner group in every scope.
+const defaultRunnerGroupID = 1
+
+// Dispatcher creates runners to meet demand.
+type Dispatcher interface {
+	Capacity(g pool.Group) (int, error)
+	Converge(ctx context.Context, g pool.Group, demand dispatcher.Demand, jit types.JITConfigurer) error
 }
 
-// NewListener creates a new GitHub listener.
-func NewListener(client *Client, d types.JobDispatcher, log *logging.Logger) *Listener {
+// JobTracker is told about jobs that start and complete.
+type JobTracker interface {
+	JobStarted(event types.JobEvent) error
+	JobCompleted(ctx context.Context, event types.JobEvent) error
+}
+
+// session is an open message session of a scale set.
+type session interface {
+	listener.Client
+	Close(ctx context.Context) error
+}
+
+// scaleSetAPI is the part of the scale set API the listener uses.
+type scaleSetAPI interface {
+	GetRunnerScaleSet(ctx context.Context, runnerGroupID int, name string) (*scaleset.RunnerScaleSet, error)
+	ListRunnerScaleSets(ctx context.Context, runnerGroupID int) ([]scaleset.RunnerScaleSet, error)
+	CreateRunnerScaleSet(ctx context.Context, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
+	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+	OpenSession(ctx context.Context, scaleSetID int, owner string) (session, error)
+}
+
+// scaleSetClient adapts scaleset.Client to scaleSetAPI.
+type scaleSetClient struct {
+	*scaleset.Client
+}
+
+func (c scaleSetClient) OpenSession(ctx context.Context, scaleSetID int, owner string) (session, error) {
+	return c.MessageSessionClient(ctx, scaleSetID, owner)
+}
+
+// Listener receives jobs through one runner scale set per group of pools.
+type Listener struct {
+	api        scaleSetAPI
+	prefix     string
+	owner      string
+	groups     []pool.Group
+	dispatcher Dispatcher
+	jobs       JobTracker
+	log        *logging.Logger
+
+	convergeInterval time.Duration
+	minBackoff       time.Duration
+	maxBackoff       time.Duration
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// NewListener creates a new listener. prefix starts the names of its scale sets.
+func NewListener(client *Client, prefix string, groups []pool.Group, d Dispatcher, jobs JobTracker, log *logging.Logger) *Listener {
+	return newListener(scaleSetClient{client.scaleSets}, prefix, groups, d, jobs, log)
+}
+
+func newListener(api scaleSetAPI, prefix string, groups []pool.Group, d Dispatcher, jobs JobTracker, log *logging.Logger) *Listener {
+	owner, err := os.Hostname()
+	if err != nil {
+		owner = "arvm"
+	}
 	return &Listener{
-		client:     client,
-		dispatcher: d,
-		log:        log,
-		stopCh:     make(chan struct{}),
+		api:              api,
+		prefix:           prefix,
+		owner:            owner,
+		groups:           groups,
+		dispatcher:       d,
+		jobs:             jobs,
+		log:              log,
+		convergeInterval: 10 * time.Second,
+		minBackoff:       5 * time.Second,
+		maxBackoff:       5 * time.Minute,
 	}
 }
 
-// Start starts the listener.
+// Start starts listening in the background.
 func (l *Listener) Start(ctx context.Context) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.running {
+	if l.cancel != nil {
 		return nil
 	}
 
-	l.running = true
+	listenCtx, cancel := context.WithCancel(ctx)
+	l.cancel = cancel
+	for _, g := range l.groups {
+		l.wg.Add(1)
+		go func() {
+			defer l.wg.Done()
+			// Runners keep provisioning with ctx when only the listener stops
+			l.run(listenCtx, ctx, g)
+		}()
+	}
 	l.wg.Add(1)
-	go l.pollLoop(ctx)
+	go func() {
+		defer l.wg.Done()
+		l.warnUnused(listenCtx)
+	}()
 
-	l.log.Info().Msg("GitHub listener started")
+	l.log.Info().Int("scale_sets", len(l.groups)).Msg("GitHub listener started")
 	return nil
 }
 
-// Stop stops the listener.
+// Stop stops listening and closes the message sessions. The scale sets are
+// kept, so that GitHub queues jobs for them in the meantime.
 func (l *Listener) Stop() {
 	l.mu.Lock()
-	if !l.running {
-		l.mu.Unlock()
+	cancel := l.cancel
+	l.cancel = nil
+	l.mu.Unlock()
+	if cancel == nil {
 		return
 	}
-	close(l.stopCh)
-	l.running = false
-	l.mu.Unlock()
 
+	cancel()
 	l.wg.Wait()
 	l.log.Info().Msg("GitHub listener stopped")
 }
 
-func (l *Listener) pollLoop(ctx context.Context) {
-	defer l.wg.Done()
+// scaleSetName returns a name that stays the same as long as the labels do.
+func scaleSetName(prefix string, g pool.Group) string {
+	sum := sha256.Sum256([]byte(g.Key()))
+	return prefix + "-" + hex.EncodeToString(sum[:])[:12]
+}
 
-	// Initial delay to let other components start
-	time.Sleep(2 * time.Second)
+// warnUnused logs scale sets that no pool uses anymore. GitHub may still assign
+// jobs to them, which then never run.
+func (l *Listener) warnUnused(ctx context.Context) {
+	sets, err := l.api.ListRunnerScaleSets(ctx, defaultRunnerGroupID)
+	if err != nil {
+		if ctx.Err() == nil {
+			l.log.Warn().Err(err).Msg("Failed to look for unused scale sets")
+		}
+		return
+	}
 
-	ticker := time.NewTicker(10 * time.Second)
+	used := make(map[string]bool)
+	for _, g := range l.groups {
+		used[scaleSetName(l.prefix, g)] = true
+	}
+	for _, set := range sets {
+		if strings.HasPrefix(set.Name, l.prefix+"-") && !used[set.Name] {
+			labels := make([]string, 0, len(set.Labels))
+			for _, label := range set.Labels {
+				labels = append(labels, label.Name)
+			}
+			l.log.Warn().Str("scale_set", set.Name).Strs("labels", labels).
+				Msg("No pool uses this scale set, delete it on GitHub if no other arvm does")
+		}
+	}
+}
+
+// run listens for a group's jobs, reconnecting until ctx is done.
+func (l *Listener) run(ctx, runnerCtx context.Context, g pool.Group) {
+	backoff := l.minBackoff
+	for {
+		started := time.Now()
+		err := l.listen(ctx, runnerCtx, g)
+		if ctx.Err() != nil {
+			return
+		}
+
+		if time.Since(started) > l.maxBackoff {
+			// The connection worked for a while, so this is a new problem
+			backoff = l.minBackoff
+		}
+		l.log.Error().Err(err).Strs("labels", g.Labels).Dur("retry_in", backoff).Msg("Lost connection to the scale set")
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, l.maxBackoff)
+	}
+}
+
+// listen opens a session for the group's scale set and handles its messages
+// until an error occurs.
+func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group) error {
+	set, err := l.ensureScaleSet(ctx, g)
+	if err != nil {
+		return err
+	}
+
+	sess, err := l.api.OpenSession(ctx, set.ID, l.owner)
+	if err != nil {
+		return fmt.Errorf("failed to open message session: %w", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := sess.Close(closeCtx); err != nil {
+			l.log.Warn().Err(err).Str("scale_set", set.Name).Msg("Failed to close message session")
+		}
+	}()
+
+	capacity, err := l.dispatcher.Capacity(g)
+	if err != nil {
+		return err
+	}
+	messages, err := listener.New(sess, listener.Config{ScaleSetID: set.ID, MaxRunners: capacity})
+	if err != nil {
+		return fmt.Errorf("failed to create message listener: %w", err)
+	}
+
+	s := &scaler{
+		group:      g,
+		session:    sess,
+		dispatcher: l.dispatcher,
+		jobs:       l.jobs,
+		runnerCtx:  runnerCtx,
+		setMax:     messages.SetMaxRunners,
+		log:        l.log,
+		jit: func(ctx context.Context, name string) (*types.JITConfig, error) {
+			jit, err := l.api.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, set.ID)
+			if err != nil {
+				return nil, err
+			}
+			if jit == nil || jit.Runner == nil {
+				return nil, errors.New("GitHub returned no runner")
+			}
+			return &types.JITConfig{RunnerID: int64(jit.Runner.ID), Encoded: jit.EncodedJITConfig}, nil
+		},
+	}
+
+	l.log.Info().Str("scale_set", set.Name).Strs("labels", g.Labels).Strs("pools", g.Pools).Msg("Listening for jobs")
+
+	convergeCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.convergeLoop(convergeCtx, l.convergeInterval)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	return messages.Run(ctx, s)
+}
+
+// ensureScaleSet returns the group's scale set, creating it if needed.
+func (l *Listener) ensureScaleSet(ctx context.Context, g pool.Group) (*scaleset.RunnerScaleSet, error) {
+	name := scaleSetName(l.prefix, g)
+	set, err := l.api.GetRunnerScaleSet(ctx, defaultRunnerGroupID, name)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up scale set %s: %w", name, err)
+	}
+	if set != nil {
+		return set, nil
+	}
+
+	labels := make([]scaleset.Label, 0, len(g.Labels))
+	for _, label := range g.Labels {
+		labels = append(labels, scaleset.Label{Name: label})
+	}
+	set, err = l.api.CreateRunnerScaleSet(ctx, &scaleset.RunnerScaleSet{
+		Name:          name,
+		RunnerGroupID: defaultRunnerGroupID,
+		Labels:        labels,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create scale set %s: %w", name, err)
+	}
+	l.log.Info().Str("scale_set", name).Strs("labels", g.Labels).Msg("Created scale set")
+	return set, nil
+}
+
+// scaler handles the messages of one scale set.
+type scaler struct {
+	group      pool.Group
+	session    session
+	dispatcher Dispatcher
+	jobs       JobTracker
+	jit        types.JITConfigurer
+	runnerCtx  context.Context
+	setMax     func(int)
+	log        *logging.Logger
+
+	mu     sync.Mutex
+	demand *dispatcher.Demand // nil until the first statistics arrive
+}
+
+var _ listener.Scaler = (*scaler)(nil)
+
+// Scale handles a message. Messages are delivered again after an error, so each
+// step can be repeated.
+func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
+	if msg == nil {
+		return nil
+	}
+
+	if len(msg.JobAvailableMessages) > 0 {
+		ids := make([]int64, 0, len(msg.JobAvailableMessages))
+		for _, job := range msg.JobAvailableMessages {
+			ids = append(ids, job.RunnerRequestID)
+		}
+		if _, err := s.session.AcquireJobs(ctx, ids); err != nil {
+			return fmt.Errorf("failed to acquire jobs: %w", err)
+		}
+	}
+
+	for _, job := range msg.JobStartedMessages {
+		if err := s.jobs.JobStarted(jobEvent(job.JobMessageBase, job.RunnerName, "")); err != nil {
+			return err
+		}
+	}
+	for _, job := range msg.JobCompletedMessages {
+		if err := s.jobs.JobCompleted(s.runnerCtx, jobEvent(job.JobMessageBase, job.RunnerName, job.Result)); err != nil {
+			return err
+		}
+	}
+
+	if msg.Statistics != nil {
+		s.mu.Lock()
+		s.demand = &dispatcher.Demand{
+			Assigned: msg.Statistics.TotalAssignedJobs,
+			Running:  msg.Statistics.TotalRunningJobs,
+		}
+		s.mu.Unlock()
+	}
+	s.converge()
+	return nil
+}
+
+// convergeLoop replaces failed runners and uses capacity that was freed while
+// no messages arrive.
+func (s *scaler) convergeLoop(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-l.stopCh:
-			return
 		case <-ticker.C:
-			l.pollForJobs(ctx)
+			s.converge()
 		}
 	}
 }
 
-func (l *Listener) pollForJobs(ctx context.Context) {
-	// Poll the Actions API for queued jobs
-	// This is a simplified implementation - the actual Scale Set API
-	// uses a different endpoint for long-polling
+// converge creates missing runners and reports the current capacity. Errors are
+// only logged, since the next call tries again.
+func (s *scaler) converge() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.demand == nil {
+		return
+	}
 
-	l.log.Debug().Msg("Polling for jobs")
-
-	// For now, we'll use the workflow runs API to check for queued jobs
-	// In a production implementation, this would use the Scale Set API
-	jobs, err := l.getQueuedJobs(ctx)
+	if err := s.dispatcher.Converge(s.runnerCtx, s.group, *s.demand, s.jit); err != nil {
+		s.log.Error().Err(err).Strs("labels", s.group.Labels).Msg("Failed to create runners")
+	}
+	capacity, err := s.dispatcher.Capacity(s.group)
 	if err != nil {
-		l.log.Error().Err(err).Msg("Failed to poll for jobs")
+		s.log.Error().Err(err).Strs("labels", s.group.Labels).Msg("Failed to determine capacity")
 		return
 	}
-
-	for _, job := range jobs {
-		l.dispatcher.Dispatch(job)
-	}
+	s.setMax(capacity)
 }
 
-// WorkflowJob represents a workflow job from the GitHub API.
-type WorkflowJob struct {
-	ID          int64    `json:"id"`
-	RunID       int64    `json:"run_id"`
-	Status      string   `json:"status"`
-	Conclusion  string   `json:"conclusion"`
-	Name        string   `json:"name"`
-	Labels      []string `json:"labels"`
-	RunnerID    int64    `json:"runner_id"`
-	RunnerName  string   `json:"runner_name"`
-	WorkflowRef string   `json:"workflow_name"`
-}
-
-// WorkflowJobsResponse represents the response from the workflow jobs API.
-type WorkflowJobsResponse struct {
-	TotalCount   int            `json:"total_count"`
-	WorkflowJobs []*WorkflowJob `json:"jobs"`
-}
-
-func (l *Listener) getQueuedJobs(ctx context.Context) ([]*types.Job, error) {
-	// This is a simplified implementation
-	// In production, we'd use the Scale Set API or webhook-based approach
-
-	var jobs []*types.Job
-
-	// Use the Actions API to list workflow runs
-	// and their associated jobs that are in queued state
-
-	// For now, return empty list - actual implementation would
-	// call the GitHub API endpoint for queued jobs
-
-	return jobs, nil
-}
-
-// HandleWebhook handles incoming webhook events (alternative to long-polling).
-func (l *Listener) HandleWebhook(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	// Verify webhook signature
-	// payload := github.ValidatePayload(r, []byte(l.webhookSecret))
-
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "Failed to read body", http.StatusBadRequest)
-		return
-	}
-
-	eventType := r.Header.Get("X-GitHub-Event")
-
-	switch eventType {
-	case "workflow_job":
-		l.handleWorkflowJobEvent(body)
-	default:
-		l.log.Debug().Str("event", eventType).Msg("Ignoring webhook event")
-	}
-
-	w.WriteHeader(http.StatusOK)
-}
-
-func (l *Listener) handleWorkflowJobEvent(payload []byte) {
-	var event struct {
-		Action      string       `json:"action"`
-		WorkflowJob *WorkflowJob `json:"workflow_job"`
-		Repository  struct {
-			FullName string `json:"full_name"`
-		} `json:"repository"`
-		Workflow struct {
-			Name string `json:"name"`
-		} `json:"workflow"`
-	}
-
-	if err := json.Unmarshal(payload, &event); err != nil {
-		l.log.Error().Err(err).Msg("Failed to parse workflow_job event")
-		return
-	}
-
-	switch event.Action {
-	case "queued":
-		// Check if this job matches our labels
-		job := &types.Job{
-			GitHubJobID:  event.WorkflowJob.ID,
-			GitHubRunID:  event.WorkflowJob.RunID,
-			Labels:       event.WorkflowJob.Labels,
-			Repository:   event.Repository.FullName,
-			WorkflowName: event.Workflow.Name,
-			JobName:      event.WorkflowJob.Name,
-		}
-
-		// Generate JIT config for this job
-		jitConfig, _, err := l.client.GenerateJITConfig(
-			context.Background(),
-			fmt.Sprintf("arvm-%d", event.WorkflowJob.ID),
-			event.WorkflowJob.Labels,
-			1, // Default runner group
-		)
-		if err != nil {
-			l.log.Error().Err(err).Msg("Failed to generate JIT config")
-			return
-		}
-		job.JITConfig = jitConfig
-
-		l.dispatcher.Dispatch(job)
-
-	case "completed":
-		l.dispatcher.CompleteJob(event.WorkflowJob.ID)
-
-	case "in_progress":
-		l.log.Debug().Int64("job_id", event.WorkflowJob.ID).Msg("Job in progress")
+func jobEvent(job scaleset.JobMessageBase, runnerName, result string) types.JobEvent {
+	return types.JobEvent{
+		RequestID:   job.RunnerRequestID,
+		RunID:       job.WorkflowRunID,
+		RunnerName:  runnerName,
+		Labels:      job.RequestLabels,
+		Repository:  job.OwnerName + "/" + job.RepositoryName,
+		WorkflowRef: job.JobWorkflowRef,
+		JobName:     job.JobDisplayName,
+		Result:      result,
+		QueuedAt:    job.QueueTime,
+		AssignedAt:  job.ScaleSetAssignTime,
+		FinishedAt:  job.FinishTime,
 	}
 }

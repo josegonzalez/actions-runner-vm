@@ -79,6 +79,11 @@ func createArgs(spec types.InstanceSpec) []string {
 	return []string{"create", "-a", arch, spec.Image, spec.Name}
 }
 
+// runArgs builds the arguments that run a command as root in a machine.
+func runArgs(id string, cmd ...string) []string {
+	return append([]string{"run", "-m", id, "-u", "root"}, cmd...)
+}
+
 type orbMachine struct {
 	Name    string `json:"name"`
 	State   string `json:"state"`
@@ -156,8 +161,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 }
 
 func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin io.Reader) (*types.ExecResult, error) {
-	args := append([]string{"run", id}, cmdArgs...)
-	cmd := exec.CommandContext(ctx, "orb", args...)
+	cmd := exec.CommandContext(ctx, "orb", runArgs(id, cmdArgs...)...)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -226,8 +230,8 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 	}
 
 	// Use cat to write the file via stdin
-	args := []string{"run", id, "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
-	cmd := exec.CommandContext(ctx, "orb", args...)
+	script := fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)
+	cmd := exec.CommandContext(ctx, "orb", runArgs(id, "sh", "-c", script)...)
 	cmd.Stdin = bytes.NewReader(content)
 
 	output, err := cmd.CombinedOutput()

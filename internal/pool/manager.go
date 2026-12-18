@@ -4,7 +4,9 @@ package pool
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -19,6 +21,30 @@ type Manager struct {
 	mu      sync.RWMutex
 	stopCh  chan struct{}
 	running bool
+	retries map[string]retry
+}
+
+// Delays before a pool is used again after its runners fail to provision.
+const (
+	minBackoff = 10 * time.Second
+	maxBackoff = 5 * time.Minute
+)
+
+// retry tracks provisioning failures of a pool.
+type retry struct {
+	delay time.Duration
+	until time.Time
+}
+
+// Group is a set of pools that share the same labels, and so a scale set.
+type Group struct {
+	Labels []string // Normalized: lowercase, unique and sorted
+	Pools  []string
+}
+
+// Key identifies the group by its labels.
+func (g Group) Key() string {
+	return strings.Join(g.Labels, ",")
 }
 
 // Pool represents a runner pool.
@@ -30,10 +56,11 @@ type Pool struct {
 // NewManager creates a new pool manager.
 func NewManager(pools []config.PoolConfig, s *store.Store, log *logging.Logger) *Manager {
 	m := &Manager{
-		pools:  make(map[string]*Pool),
-		store:  s,
-		log:    log,
-		stopCh: make(chan struct{}),
+		pools:   make(map[string]*Pool),
+		store:   s,
+		log:     log,
+		stopCh:  make(chan struct{}),
+		retries: make(map[string]retry),
 	}
 
 	for _, cfg := range pools {
@@ -121,38 +148,103 @@ func (m *Manager) Disable(name string) error {
 	return nil
 }
 
-// MatchPools returns all enabled pools that match the given labels, sorted by name.
-func (m *Manager) MatchPools(labels []string) []*Pool {
+// Groups returns the pools grouped by their labels, sorted by key.
+func (m *Manager) Groups() []Group {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	var matches []*Pool
-	for _, pool := range m.pools {
-		if !pool.Enabled {
-			continue
+	byKey := make(map[string]*Group)
+	for name, pool := range m.pools {
+		g := Group{Labels: normalizeLabels(pool.Config.Labels)}
+		if _, ok := byKey[g.Key()]; !ok {
+			byKey[g.Key()] = &g
 		}
-		if labelsMatch(pool.Config.Labels, labels) {
-			matches = append(matches, pool)
-		}
+		byKey[g.Key()].Pools = append(byKey[g.Key()].Pools, name)
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].Config.Name < matches[j].Config.Name
-	})
-	return matches
+
+	groups := make([]Group, 0, len(byKey))
+	for _, g := range byKey {
+		sort.Strings(g.Pools)
+		groups = append(groups, *g)
+	}
+	sort.Slice(groups, func(i, j int) bool { return groups[i].Key() < groups[j].Key() })
+	return groups
 }
 
-// labelsMatch checks if pool labels satisfy the requested labels.
-func labelsMatch(poolLabels, requestedLabels []string) bool {
-	poolSet := make(map[string]bool)
-	for _, l := range poolLabels {
-		poolSet[l] = true
-	}
-	for _, l := range requestedLabels {
-		if !poolSet[l] {
-			return false
+// EnabledConfigs returns the configuration of the group's enabled pools.
+func (m *Manager) EnabledConfigs(g Group) []config.PoolConfig {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var configs []config.PoolConfig
+	for _, name := range g.Pools {
+		if p := m.pools[name]; p != nil && p.Enabled {
+			configs = append(configs, p.Config)
 		}
 	}
-	return true
+	return configs
+}
+
+// normalizeLabels makes label lists that match the same jobs equal. GitHub
+// ignores the case and order of labels.
+func normalizeLabels(labels []string) []string {
+	seen := make(map[string]bool)
+	result := make([]string, 0, len(labels))
+	for _, l := range labels {
+		l = strings.ToLower(strings.TrimSpace(l))
+		if l != "" && !seen[l] {
+			seen[l] = true
+			result = append(result, l)
+		}
+	}
+	sort.Strings(result)
+	return result
+}
+
+// ProvisionFailed delays further use of a pool, doubling the delay each time.
+func (m *Manager) ProvisionFailed(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	r := m.retries[name]
+	if time.Now().Before(r.until) {
+		// Runners that were provisioned together count as one failure
+		return
+	}
+	r.delay = min(max(r.delay*2, minBackoff), maxBackoff)
+	r.until = time.Now().Add(r.delay)
+	m.retries[name] = r
+	m.log.Warn().Str("pool", name).Dur("delay", r.delay).Msg("Backing off after a provisioning failure")
+}
+
+// ProvisionSucceeded clears a pool's delay.
+func (m *Manager) ProvisionSucceeded(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.retries, name)
+}
+
+// BackingOff reports whether a pool is delayed after a failure.
+func (m *Manager) BackingOff(name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return time.Now().Before(m.retries[name].until)
+}
+
+// Usage counts the runners of a pool.
+type Usage struct {
+	Serving int // Can run a job now or soon, or are running one
+	Active  int // Serving runners plus those still being removed
+}
+
+// GetUsage returns the runner counts of a pool.
+func (m *Manager) GetUsage(name string) (Usage, error) {
+	counts, err := m.store.CountRunnersByState(name)
+	if err != nil {
+		return Usage{}, err
+	}
+	active := sumCounts(counts) - counts["completed"] - counts["failed"]
+	return Usage{Serving: active - counts["terminating"] - counts["draining"], Active: active}, nil
 }
 
 // ActiveRunners counts runners that are not completed or failed.

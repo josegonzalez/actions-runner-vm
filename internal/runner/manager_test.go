@@ -42,7 +42,7 @@ func setupManagerTest(t *testing.T) (*Manager, *store.Store) {
 
 	log := logging.New("debug")
 	poolMgr := pool.NewManager(pools, s, log)
-	m := NewManager(s, nil, nil, poolMgr, log)
+	m := NewManager(s, nil, nil, poolMgr, Options{}, log)
 
 	return m, s
 }
@@ -57,8 +57,8 @@ func TestNewManager(t *testing.T) {
 	if m.store == nil {
 		t.Error("Expected store to be set")
 	}
-	if m.runners == nil {
-		t.Error("Expected runners map to be initialized")
+	if m.runnerVersion == "" {
+		t.Error("Expected a default runner version")
 	}
 }
 
@@ -161,81 +161,6 @@ func TestManagerGetLogs(t *testing.T) {
 	}
 	if logs == "" {
 		t.Error("Expected non-empty logs")
-	}
-}
-
-func TestManagerMarkBusy(t *testing.T) {
-	m, s := setupManagerTest(t)
-	defer s.Close()
-
-	// Create a runner in memory and store
-	runner := &Runner{
-		ID:     "r1",
-		Name:   "runner-1",
-		PoolID: "test-pool",
-		State:  StateIdle,
-	}
-	m.runners["r1"] = runner
-
-	s.CreateRunner(&store.Runner{
-		ID:     "r1",
-		Name:   "runner-1",
-		PoolID: "test-pool",
-		State:  string(StateIdle),
-	})
-
-	m.MarkBusy("r1", 12345)
-
-	// Check memory
-	if m.runners["r1"].State != StateBusy {
-		t.Errorf("Expected state=busy, got %s", m.runners["r1"].State)
-	}
-	if m.runners["r1"].CurrentJobID != 12345 {
-		t.Errorf("Expected job ID 12345, got %d", m.runners["r1"].CurrentJobID)
-	}
-
-	// Check store
-	storeRunner, _ := s.GetRunner("r1")
-	if storeRunner.State != string(StateBusy) {
-		t.Errorf("Expected store state=busy, got %s", storeRunner.State)
-	}
-}
-
-func TestManagerMarkIdle(t *testing.T) {
-	m, s := setupManagerTest(t)
-	defer s.Close()
-
-	// Create a runner in memory and store
-	runner := &Runner{
-		ID:           "r1",
-		Name:         "runner-1",
-		PoolID:       "test-pool",
-		State:        StateBusy,
-		CurrentJobID: 12345,
-	}
-	m.runners["r1"] = runner
-
-	s.CreateRunner(&store.Runner{
-		ID:     "r1",
-		Name:   "runner-1",
-		PoolID: "test-pool",
-		State:  string(StateBusy),
-	})
-
-	m.MarkIdle("r1")
-
-	// Check memory
-	if m.runners["r1"].State != StateIdle {
-		t.Errorf("Expected state=idle, got %s", m.runners["r1"].State)
-	}
-	if m.runners["r1"].CurrentJobID != 0 {
-		t.Errorf("Expected job ID 0, got %d", m.runners["r1"].CurrentJobID)
-	}
-
-	// Check store
-	storeRunner, _ := s.GetRunner("r1")
-	if storeRunner.State != string(StateIdle) {
-		t.Errorf("Expected store state=idle, got %s", storeRunner.State)
 	}
 }
 

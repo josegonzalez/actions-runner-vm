@@ -18,14 +18,6 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
-type mockRunnerCreator struct{}
-
-func (m *mockRunnerCreator) CreateRunner(ctx context.Context, poolName string, jitConfig string) (string, error) {
-	return "mock-runner", nil
-}
-
-func (m *mockRunnerCreator) MarkIdle(id string) {}
-
 func setupTestServer(t *testing.T) (*Server, *store.Store) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.db")
@@ -52,8 +44,8 @@ func setupTestServer(t *testing.T) (*Server, *store.Store) {
 
 	log := logging.New("debug")
 	poolMgr := pool.NewManager(pools, s, log)
-	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, log)
-	disp := dispatcher.New(5, 100, &mockRunnerCreator{}, poolMgr, log)
+	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
+	disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 
 	srv := NewServer(cfg, s, runnerMgr, poolMgr, disp, log)
 
@@ -305,8 +297,8 @@ func TestAuthMiddleware_Required(t *testing.T) {
 
 	log := logging.New("debug")
 	poolMgr := pool.NewManager(nil, s, log)
-	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, log)
-	disp := dispatcher.New(5, 100, &mockRunnerCreator{}, poolMgr, log)
+	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
+	disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 
 	srv := NewServer(cfg, s, runnerMgr, poolMgr, disp, log)
 
@@ -345,8 +337,8 @@ func TestAuthMiddleware_Optional(t *testing.T) {
 
 	log := logging.New("debug")
 	poolMgr := pool.NewManager(nil, s, log)
-	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, log)
-	disp := dispatcher.New(5, 100, &mockRunnerCreator{}, poolMgr, log)
+	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
+	disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 
 	srv := NewServer(cfg, s, runnerMgr, poolMgr, disp, log)
 
