@@ -3,14 +3,21 @@
 package docker
 
 // Integration tests create real Docker containers. They need a Docker daemon
-// with the runtime installed and:
+// with the runtime installed and one of:
 //
-//	ARVM_IT_DOCKER_IMAGE    image with an init and Docker, e.g. nestybox/ubuntu-jammy-systemd-docker
-//	ARVM_IT_DOCKER_RUNTIME  container runtime (optional, default sysbox-runc)
+//	ARVM_IT_DOCKER_IMAGE       image with an init and Docker, e.g. nestybox/ubuntu-jammy-systemd-docker
+//	ARVM_IT_DOCKER_KATA_IMAGE  image that keeps running without an init, see testdata/Dockerfile (needs KVM)
+//
+// The runtimes can be changed with:
+//
+//	ARVM_IT_DOCKER_RUNTIME       runtime for ARVM_IT_DOCKER_IMAGE (default sysbox-runc)
+//	ARVM_IT_DOCKER_KATA_RUNTIME  Kata runtime using QEMU (default kata)
 
 import (
 	"context"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,10 +27,10 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
-func TestIntegrationContainer(t *testing.T) {
-	image := backendtest.RequireEnv(t, "ARVM_IT_DOCKER_IMAGE")
+func integrationBackend(t *testing.T, runtime string) *Backend {
+	t.Helper()
 	settings := map[string]string{}
-	if runtime := os.Getenv("ARVM_IT_DOCKER_RUNTIME"); runtime != "" {
+	if runtime != "" {
 		settings["runtime"] = runtime
 	}
 	b, err := New(config.BackendConfig{Name: "docker-it", Type: "docker", Settings: settings}, logging.New("debug"))
@@ -36,6 +43,12 @@ func TestIntegrationContainer(t *testing.T) {
 	if err := b.Initialize(ctx); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
+	return b
+}
+
+func TestIntegrationContainer(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_DOCKER_IMAGE")
+	b := integrationBackend(t, os.Getenv("ARVM_IT_DOCKER_RUNTIME"))
 
 	name := "arvm-it-docker"
 	backendtest.Lifecycle(t, b, backendtest.Options{
@@ -45,6 +58,38 @@ func TestIntegrationContainer(t *testing.T) {
 		AfterReady: func(t *testing.T) {
 			// The inner Docker daemon can run containers
 			backendtest.MustExec(t, b, name, "docker", "run", "--rm", "hello-world")
+		},
+	})
+}
+
+func TestIntegrationKata(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_DOCKER_KATA_IMAGE")
+	runtime := os.Getenv("ARVM_IT_DOCKER_KATA_RUNTIME")
+	if runtime == "" {
+		runtime = "kata"
+	}
+	b := integrationBackend(t, runtime)
+
+	name := "arvm-it-kata"
+	backendtest.Lifecycle(t, b, backendtest.Options{
+		Spec:         types.InstanceSpec{Name: name, Image: image, CPUs: 2, MemoryMB: 2048},
+		CheckNetwork: true,
+		CheckLogs:    true,
+		AfterReady: func(t *testing.T) {
+			// The container runs in a VM with its own kernel
+			output, err := exec.Command("uname", "-r").Output()
+			if err != nil {
+				t.Fatalf("uname: %v", err)
+			}
+			host := strings.TrimSpace(string(output))
+			if guest := backendtest.MustExec(t, b, name, "uname", "-r"); guest == host {
+				t.Errorf("Expected a guest kernel, got the host's %s", host)
+			}
+
+			// Kata supports other hypervisors, so check which one is used
+			if err := exec.Command("pgrep", "-f", "^/opt/kata/bin/qemu-system").Run(); err != nil {
+				t.Errorf("Expected a QEMU process on the host: %v", err)
+			}
 		},
 	})
 }

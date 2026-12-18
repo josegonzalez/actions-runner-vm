@@ -226,6 +226,10 @@ When several enabled pools match a job's labels, the job goes to the pool with t
 
 **Incus cluster.** Alternatively, join the hosts into an [Incus cluster](https://linuxcontainers.org/incus/docs/main/explanation/clustering/) and use a single backend whose `remote` points at the cluster (or no `remote` when arvm runs on a cluster member). Incus decides which member each container is placed on, and the pool's `max_runners` covers the whole cluster. A highly available cluster database needs at least three members.
 
+### Startup
+
+arvm waits up to five minutes for an instance to be ready before it installs the runner. Incus and LXD instances that run systemd are ready once `systemctl is-system-running` reports `running` or `degraded`, so services that are slow to start in an image delay its runners. Other instances are ready as soon as they can run commands.
+
 ### Nested containers
 
 Workflows that run `docker` commands, service containers, or `container:` jobs need nested containers inside the runner.
@@ -259,25 +263,32 @@ pools:
       memory_mb: 2048
 ```
 
-**Kata Containers with Firecracker.** The `docker` backend can also run runners in Firecracker microVMs through [Kata Containers](https://katacontainers.io/), which suits hosts that already run Docker. Follow Kata's [guide to using Kata Containers with Firecracker](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/how-to-use-kata-containers-with-firecracker.md) to install Kata with its Firecracker configuration and set up containerd's devmapper snapshotter. Firecracker has no virtio-fs, so the container's root filesystem must come from a block device rather than overlay. Then turn on Docker's containerd image store with devmapper and register the Kata shim in `/etc/docker/daemon.json`, using the shim name from your Kata install:
+Ubuntu 25.04 and later only allow FUSE mounts in a few directories, so containers fail to start with `failed to pre-register with sysbox-fs`. Install `fuse3`, allow the directory Sysbox uses in `/etc/apparmor.d/local/fusermount3`, and load the change with `sudo apparmor_parser -r /etc/apparmor.d/fusermount3`:
+
+```text
+mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw) -> /var/lib/sysboxfs/**/,
+umount /var/lib/sysboxfs/**/,
+```
+
+**Kata Containers.** The `docker` backend can also run each runner in its own VM through [Kata Containers](https://katacontainers.io/), which suits hosts that already run Docker and have KVM. Install a [Kata release](https://github.com/kata-containers/kata-containers/releases), make its `containerd-shim-kata-v2` available in `PATH`, for example as a link in `/usr/local/bin`, and register it in `/etc/docker/daemon.json`:
 
 ```json
 {
-  "features": { "containerd-snapshotter": true },
-  "storage-driver": "devmapper",
   "runtimes": {
-    "kata-fc": { "runtimeType": "io.containerd.kata-fc.v2" }
+    "kata": { "runtimeType": "io.containerd.kata.v2" }
   }
 }
 ```
 
 ```yaml
 backends:
-  - name: kata-fc
+  - name: kata
     type: docker
     settings:
-      runtime: kata-fc
+      runtime: kata
 ```
+
+Use Kata's default QEMU configuration. Docker 26 and later connect a container to its network after its VM has started, and Firecracker can't add network devices to a running VM, so containers have no network with Kata's Firecracker configuration. To run runners in Firecracker microVMs, use the [`firecracker` backend](#firecracker).
 
 The image must keep running on its own, since the container is started without an init (an entrypoint such as `sleep infinity` works), and must include `bash`, `curl` and `tar`. The container is ready as soon as it runs, unless the image includes Docker, in which case arvm waits for the inner daemon. With `nested: true` Docker is installed but its daemon is not started, so nested containers are not supported with Kata.
 
@@ -496,6 +507,12 @@ ARVM_FC_ROOTFS=$PWD/tmp/firecracker/rootfs.ext4 \
 ARVM_FC_BINARY=$PWD/tmp/firecracker/firecracker \
 ARVM_FC_OCI_IMAGE=arvm-fc-test \
 make test-integration INTEGRATION_BACKENDS=firecracker
+
+# Kata needs to be installed and registered with Docker first
+sudo scripts/kata-setup.sh
+docker build -t arvm-kata-test internal/backend/docker/testdata
+ARVM_IT_DOCKER_KATA_IMAGE=arvm-kata-test \
+make test-integration INTEGRATION_BACKENDS=docker
 
 # Build
 make build

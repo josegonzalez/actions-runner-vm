@@ -1,0 +1,100 @@
+// Package lxc holds what the Incus and LXD backends share, since both CLIs
+// print instances in the same format.
+package lxc
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+type instance struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	// State is null when the instance's state could not be read
+	State *struct {
+		Network map[string]struct {
+			Addresses []struct {
+				Family  string `json:"family"`
+				Address string `json:"address"`
+				Scope   string `json:"scope"`
+			} `json:"addresses"`
+		} `json:"network"`
+	} `json:"state"`
+}
+
+// ParseList returns the named instance from the output of `list --format json`.
+// The CLIs treat the name as a filter that also matches longer names, so the
+// output can contain other instances.
+func ParseList(output []byte, name string) (*types.Instance, error) {
+	var instances []instance
+	if err := json.Unmarshal(output, &instances); err != nil {
+		return nil, fmt.Errorf("failed to parse instance list: %w", err)
+	}
+
+	for _, inst := range instances {
+		if inst.Name == name {
+			return &types.Instance{
+				ID:         inst.Name,
+				Name:       inst.Name,
+				Status:     inst.status(),
+				IPAddress:  inst.ipAddress(),
+				BackendRef: inst.Name,
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("instance not found: %s", name)
+}
+
+func (i instance) status() types.InstanceStatus {
+	switch strings.ToLower(i.Status) {
+	case "running":
+		return types.StatusRunning
+	case "starting":
+		return types.StatusStarting
+	case "stopping":
+		return types.StatusStopping
+	}
+	return types.StatusStopped
+}
+
+// ipAddress returns the first global IPv4 address by interface name.
+func (i instance) ipAddress() string {
+	if i.State == nil {
+		return ""
+	}
+
+	names := make([]string, 0, len(i.State.Network))
+	for name := range i.State.Network {
+		// Docker's bridges inside the instance are not reachable from outside
+		if name != "docker0" && !strings.HasPrefix(name, "br-") {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		for _, addr := range i.State.Network[name].Addresses {
+			if addr.Family == "inet" && addr.Scope == "global" {
+				return addr.Address
+			}
+		}
+	}
+	return ""
+}
+
+// readyScript succeeds once the guest has booted. Commands already run while
+// the guest is booting, but it may not have network yet and can miss a request
+// to shut down. A degraded guest has booted with some failed units.
+const readyScript = `case "$(readlink -f /sbin/init)" in */systemd) ;; *) exit 0 ;; esac
+case "$(systemctl is-system-running 2>/dev/null)" in running|degraded) exit 0 ;; esac
+exit 1`
+
+// ReadyCommand returns a command that succeeds once the guest has booted.
+// Guests without systemd are ready as soon as they can run it.
+func ReadyCommand() []string {
+	return []string{"sh", "-c", readyScript}
+}

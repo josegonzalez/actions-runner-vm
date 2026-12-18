@@ -78,21 +78,6 @@ func TestImageName(t *testing.T) {
 	}
 }
 
-func TestLxdInstanceStruct(t *testing.T) {
-	inst := lxdInstance{
-		Name:   "test-instance",
-		Status: "Running",
-		Type:   "virtual-machine",
-	}
-
-	if inst.Name != "test-instance" {
-		t.Errorf("Expected Name=test-instance, got %s", inst.Name)
-	}
-	if inst.Status != "Running" {
-		t.Errorf("Expected Status=Running, got %s", inst.Status)
-	}
-}
-
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
