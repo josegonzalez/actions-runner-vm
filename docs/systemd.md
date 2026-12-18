@@ -1,0 +1,94 @@
+# Running as a service
+
+On a Linux host, run arvm as a systemd service so that it starts at boot and restarts after a crash. A server started in a terminal stops when you log out, and GitHub then queues jobs until it is back.
+
+## Install the service
+
+The repository contains a service file. It runs `/usr/local/bin/arvm` as the `arvm` user and reads `/etc/arvm/config.yaml`, so create those first:
+
+```bash
+sudo install bin/arvm bin/arvmctl /usr/local/bin/
+sudo useradd --system --home-dir /var/lib/arvm --create-home arvm
+sudo mkdir -p /etc/arvm
+sudo cp config.yaml /etc/arvm/config.yaml
+sudo cp private-key.pem /etc/arvm/github-app.pem
+sudo chown root:arvm /etc/arvm/config.yaml /etc/arvm/github-app.pem
+sudo chmod 640 /etc/arvm/config.yaml /etc/arvm/github-app.pem
+```
+
+In the configuration, set `private_key_path` to `/etc/arvm/github-app.pem` and leave `data_dir` at its default, `/var/lib/arvm`. The service can only write to that directory.
+
+Then install and start the service:
+
+```bash
+sudo cp configs/systemd/arvm.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now arvm
+```
+
+Check that it is running:
+
+```bash
+sudo systemctl status arvm
+```
+
+## Give the service access to a backend
+
+The `arvm` user needs permission to use the backend's command line tool, which your own user may already have. Without it, arvm exits at startup with `failed to initialize backends`.
+
+Access to these tools is usually granted through a group. For Incus on most distributions:
+
+```bash
+sudo usermod -aG incus-admin arvm
+sudo systemctl restart arvm
+```
+
+- For Docker, the group is `docker`. For LXD, it is `lxd`.
+- Membership in any of these groups allows full control of the host, so treat the `arvm` user as privileged.
+- Remotes and SSH keys belong to a user. Add them as `arvm`, for example with `sudo -u arvm incus remote add pi1 https://pi1:8443`.
+- Firecracker needs root and fewer restrictions. See [its drop-in](firecracker.md#running-under-systemd).
+
+## Read the logs
+
+arvm logs to standard output, which systemd collects:
+
+```bash
+journalctl -u arvm -f
+```
+
+## Change the service
+
+Use a drop-in instead of editing the installed file, so that your changes survive an update. This opens one in an editor:
+
+```bash
+sudo systemctl edit arvm
+```
+
+For example, to read the configuration from another path. The empty `ExecStart=` is needed to replace the command instead of adding a second one:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/arvm serve --config /srv/arvm/config.yaml
+```
+
+## Restart and update
+
+Restart arvm after changing its configuration:
+
+```bash
+sudo systemctl restart arvm
+```
+
+**Do not use `systemctl reload`:** it sends `SIGHUP`, which arvm does not handle, so the server stops.
+
+During a restart, GitHub keeps new jobs queued. Runners that were still being set up are deleted and replaced. What happens to running jobs depends on the backend:
+
+- Incus, LXD and Docker instances run outside the service, so their jobs continue.
+- Firecracker VMs are stopped, unless you use the drop-in above.
+
+## See also
+
+- [Configuration](configuration.md) - the file the service reads
+- [Firecracker](firecracker.md#running-under-systemd) - the options that backend needs
+- [Architecture](architecture.md#cleaning-up) - how arvm recovers after a restart
