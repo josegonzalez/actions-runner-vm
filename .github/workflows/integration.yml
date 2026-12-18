@@ -166,7 +166,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SYSBOX_VERSION: 0.7.1
+      SYSBOX_VERSION: 0.7.2
       IMAGE: nestybox/ubuntu-jammy-systemd-docker
     steps:
       - uses: actions/checkout@v7
@@ -175,11 +175,24 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Ubuntu 25.04 and later only allow FUSE mounts in a few directories
+      - name: Allow Sysbox's FUSE mounts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          if [ -f /etc/apparmor.d/fusermount3 ]; then
+            sudo mkdir -p /etc/apparmor.d/local
+            cat <<'EOF' | sudo tee -a /etc/apparmor.d/local/fusermount3
+          mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw) -> /var/lib/sysboxfs/**/,
+          umount /var/lib/sysboxfs/**/,
+          EOF
+            sudo apparmor_parser -r /etc/apparmor.d/fusermount3
+          fi
+
       - name: Install Sysbox
         run: |
           deb="sysbox-ce_${SYSBOX_VERSION}.linux_$(dpkg --print-architecture).deb"
           curl -fsSL -o "$RUNNER_TEMP/$deb" "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/$deb"
-          sudo apt-get update
           sudo apt-get install -y jq "$RUNNER_TEMP/$deb"
           docker info --format '{{json .Runtimes}}'
 
@@ -191,3 +204,10 @@ jobs:
 
       - name: Run integration tests
         run: ARVM_IT_DOCKER_IMAGE="$IMAGE" ./it.test -test.v -test.run Integration -test.timeout 20m
+
+      - name: Show logs
+        if: failure()
+        run: |
+          sudo journalctl --no-pager -n 200 -u sysbox -u sysbox-mgr -u sysbox-fs
+          sudo tail -n 200 /var/log/sysbox-fs.log || true
+          sudo journalctl --no-pager -k -g 'apparmor="DENIED"' | tail -n 50

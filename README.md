@@ -263,6 +263,13 @@ pools:
       memory_mb: 2048
 ```
 
+Ubuntu 25.04 and later only allow FUSE mounts in a few directories, so containers fail to start with `failed to pre-register with sysbox-fs`. Install `fuse3`, allow the directory Sysbox uses in `/etc/apparmor.d/local/fusermount3`, and load the change with `sudo apparmor_parser -r /etc/apparmor.d/fusermount3`:
+
+```text
+mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw) -> /var/lib/sysboxfs/**/,
+umount /var/lib/sysboxfs/**/,
+```
+
 **Kata Containers with Firecracker.** The `docker` backend can also run runners in Firecracker microVMs through [Kata Containers](https://katacontainers.io/), which suits hosts that already run Docker. Follow Kata's [guide to using Kata Containers with Firecracker](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/how-to-use-kata-containers-with-firecracker.md) to install Kata with its Firecracker configuration and set up containerd's devmapper snapshotter. Firecracker has no virtio-fs, so the container's root filesystem must come from a block device rather than overlay. Then turn on Docker's containerd image store with devmapper and register the Kata shim in `/etc/docker/daemon.json`, using the shim name from your Kata install:
 
 ```json
