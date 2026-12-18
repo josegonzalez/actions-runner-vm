@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,55 @@ func MustExec(t *testing.T, b types.Backend, id string, cmd ...string) string {
 		t.Fatalf("Exec %q: exit code %d, stderr: %s", cmd, result.ExitCode, result.Stderr)
 	}
 	return strings.TrimSpace(result.Stdout)
+}
+
+// MustExecInt runs a command in an instance and returns the number it prints.
+func MustExecInt(t *testing.T, b types.Backend, id string, cmd ...string) int64 {
+	t.Helper()
+	output := MustExec(t, b, id, cmd...)
+	n, err := strconv.ParseInt(output, 10, 64)
+	if err != nil {
+		t.Fatalf("Expected a number from %q, got %q", cmd, output)
+	}
+	return n
+}
+
+// CheckCPUsAndMemory checks that an instance sees the CPUs and memory of its spec.
+func CheckCPUsAndMemory(t *testing.T, b types.Backend, spec types.InstanceSpec) {
+	t.Helper()
+	if got := MustExecInt(t, b, spec.Name, "nproc"); got != int64(spec.CPUs) {
+		t.Errorf("Expected %d CPUs, got %d", spec.CPUs, got)
+	}
+	// A VM's kernel keeps some memory for itself
+	limit := int64(spec.MemoryMB) * 1024
+	if got := MustExecInt(t, b, spec.Name, "awk", "/^MemTotal:/ {print $2}", "/proc/meminfo"); got > limit || got < limit*3/4 {
+		t.Errorf("Expected about %d KiB of memory, got %d KiB", limit, got)
+	}
+}
+
+// CheckRootFilesystem checks that an instance's root filesystem fills the disk
+// of its spec, apart from the space that boot partitions and metadata take.
+func CheckRootFilesystem(t *testing.T, b types.Backend, spec types.InstanceSpec) {
+	t.Helper()
+	disk := int64(spec.DiskGB) * 1024 * 1024
+	if got := MustExecInt(t, b, spec.Name, "sh", "-c", "df -k / | tail -1 | awk '{print $2}'"); got > disk || got < disk*3/4 {
+		t.Errorf("Expected a root filesystem of about %d KiB, got %d KiB", disk, got)
+	}
+}
+
+// CheckDiskTooSmall checks that creating an instance with a disk smaller than
+// its image fails with an error that names disk_gb.
+func CheckDiskTooSmall(t *testing.T, b types.Backend, spec types.InstanceSpec) {
+	t.Helper()
+	spec.DiskGB = 1
+	t.Cleanup(func() { b.Delete(context.Background(), spec.Name, true) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	_, err := b.Create(ctx, spec)
+	if err == nil || !strings.Contains(err.Error(), "disk_gb: 1 is too small") {
+		t.Errorf("Expected an error about disk_gb, got %v", err)
+	}
 }
 
 // WaitReady waits for an instance to be ready.

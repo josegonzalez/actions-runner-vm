@@ -1,10 +1,12 @@
 package lxc
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -118,6 +120,35 @@ func TestReadyCommand(t *testing.T) {
 			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
 			if err := cmd.Run(); (err == nil) != c.ready {
 				t.Errorf("Expected ready=%v, got error %v", c.ready, err)
+			}
+		})
+	}
+}
+
+func TestLaunchError(t *testing.T) {
+	const tooSmall = "disk_gb: 1 is too small for image ubuntu:24.04"
+	cases := []struct {
+		name   string
+		diskGB int
+		output string
+		hint   string
+	}{
+		{"image larger", 1, "Error: Source image size (4294967296) exceeds specified volume size (1073741824)", tooSmall},
+		{"shrink", 1, "Error: Cannot be shrunk", tooSmall},
+		{"quota", 1, "write failed: Disk quota exceeded", tooSmall},
+		{"device name", 1, `Error: Cannot override config for device "root": Device not found in profile devices`, "root disk named root"},
+		{"unrelated", 1, "Error: not found", ""},
+		{"disk_gb not set", 0, "write failed: Disk quota exceeded", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cause := errors.New("exit status 1")
+			err := LaunchError(cause, []byte(c.output), types.InstanceSpec{Image: "ubuntu:24.04", DiskGB: c.diskGB})
+			if !errors.Is(err, cause) || !strings.Contains(err.Error(), c.output) {
+				t.Errorf("Expected the cause and output, got %v", err)
+			}
+			if !strings.Contains(err.Error(), c.hint) || (c.hint == "" && strings.Contains(err.Error(), "disk_gb")) {
+				t.Errorf("Expected hint %q, got %v", c.hint, err)
 			}
 		})
 	}

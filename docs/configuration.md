@@ -102,11 +102,13 @@ pools:
 | `min_runners` | `0` | Runners kept waiting for a job, so that it starts without delay. They count towards `max_runners`. |
 | `ephemeral` | `false` | Has no effect other than a warning at startup unless it is `true`. Runners are always deleted after one job. |
 | `instance.image` | Required | Image to create instances from. Its format depends on the backend. |
-| `instance.arch` | `amd64` | Architecture, only used by Orbstack. |
-| `instance.cpus` | Backend default | Number of CPUs. Orbstack ignores it. |
-| `instance.memory_mb` | Backend default | Memory in MB. Orbstack ignores it. |
-| `instance.disk_gb` | `10` | Disk size in GB. Only Firecracker uses it. |
+| `instance.arch` | `amd64` | Architecture. Only Orbstack uses it. |
+| `instance.cpus` | Backend default | Number of CPUs. |
+| `instance.memory_mb` | Backend default | Memory in MB. |
+| `instance.disk_gb` | Backend default | Disk size in GB. Docker ignores it. See [Resource limits](backends.md#resource-limits). |
 | `instance.nested` | `false` | Install Docker in the instance. See [Nested containers](nested-containers.md). |
+
+arvm logs a warning at startup for each pool that sets an instance setting its backend ignores.
 
 ## API
 

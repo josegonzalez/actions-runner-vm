@@ -107,6 +107,14 @@ jobs:
           sudo incus admin init --minimal
           sudo incus version
 
+      # The default pool is a plain directory, which cannot limit container disks
+      - name: Use a storage pool with quotas
+        if: matrix.kind == 'Container'
+        run: |
+          sudo apt-get install -y btrfs-progs
+          sudo incus storage create quotas btrfs size=10GiB
+          sudo incus profile device set default root pool=quotas
+
       - name: Allow instance traffic through Docker's firewall
         run: |
           sudo iptables -I FORWARD -i incusbr0 -j ACCEPT

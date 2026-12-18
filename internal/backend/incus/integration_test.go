@@ -3,7 +3,8 @@
 package incus
 
 // Integration tests create real Incus instances. They need an initialized
-// Incus with a working default profile, and one of:
+// Incus with a working default profile, whose storage pool must support quotas
+// for the container test, and one of:
 //
 //	ARVM_IT_INCUS_IMAGE     image for the container test, e.g. images:ubuntu/24.04
 //	ARVM_IT_INCUS_VM_IMAGE  image for the VM test, e.g. images:ubuntu/24.04 (needs KVM)
@@ -38,8 +39,9 @@ func TestIntegrationContainer(t *testing.T) {
 	}
 	initialize(t, b)
 
+	spec := types.InstanceSpec{Name: "arvm-it-incus-ct", Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 3, Nested: true}
 	backendtest.Lifecycle(t, b, backendtest.Options{
-		Spec:         types.InstanceSpec{Name: "arvm-it-incus-ct", Image: image, CPUs: 2, MemoryMB: 1024, Nested: true},
+		Spec:         spec,
 		CheckNetwork: true,
 		CheckLogs:    true,
 		AfterReady: func(t *testing.T) {
@@ -51,6 +53,19 @@ func TestIntegrationContainer(t *testing.T) {
 			if got := strings.TrimSpace(string(output)); got != "true" {
 				t.Errorf("Expected security.nesting=true, got %q", got)
 			}
+
+			backendtest.CheckCPUsAndMemory(t, b, spec)
+
+			// Storage drivers limit containers with quotas, which df may not show
+			backendtest.MustExec(t, b, spec.Name, "fallocate", "-l", "1G", "/root/fits")
+			result, err := b.Exec(context.Background(), spec.Name, []string{"fallocate", "-l", "3G", "/root/too-large"}, nil)
+			if err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			if result.ExitCode == 0 {
+				t.Error("Expected writing more than disk_gb to fail")
+			}
+			backendtest.MustExec(t, b, spec.Name, "rm", "-f", "/root/fits", "/root/too-large")
 		},
 	})
 }
@@ -63,9 +78,16 @@ func TestIntegrationVM(t *testing.T) {
 	}
 	initialize(t, b)
 
+	// Larger than the default of 10 GiB
+	spec := types.InstanceSpec{Name: "arvm-it-incus-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15}
 	backendtest.Lifecycle(t, b, backendtest.Options{
-		Spec:         types.InstanceSpec{Name: "arvm-it-incus-vm", Image: image, CPUs: 2, MemoryMB: 2048},
+		Spec:         spec,
 		ReadyTimeout: 5 * time.Minute,
 		CheckNetwork: true,
+		AfterReady: func(t *testing.T) {
+			backendtest.CheckCPUsAndMemory(t, b, spec)
+			backendtest.CheckRootFilesystem(t, b, spec)
+		},
 	})
+	backendtest.CheckDiskTooSmall(t, b, spec)
 }

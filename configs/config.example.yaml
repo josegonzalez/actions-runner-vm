@@ -75,6 +75,7 @@ pools:
       - large
     instance:
       image: ubuntu:22.04
+      # Limits for each runner, these need Orbstack 2.2.0 or later
       cpus: 8
       memory_mb: 16384
       disk_gb: 100

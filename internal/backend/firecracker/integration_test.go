@@ -91,8 +91,9 @@ func keepConsoleLog(t *testing.T, b *Backend, name string) {
 // lifecycle runs the shared lifecycle checks plus firecracker specific ones.
 func lifecycle(t *testing.T, b *Backend, name, image string) {
 	var tap string
+	spec := types.InstanceSpec{Name: name, Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 4}
 	backendtest.Lifecycle(t, b, backendtest.Options{
-		Spec:         types.InstanceSpec{Name: name, Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 4},
+		Spec:         spec,
 		CheckNetwork: true,
 		LogContains:  "Linux version",
 		AfterReady: func(t *testing.T) {
@@ -106,17 +107,8 @@ func lifecycle(t *testing.T, b *Backend, name, image string) {
 				t.Errorf("Unexpected resolv.conf: %q", got)
 			}
 
-			got := backendtest.MustExec(t, b, name, "sh", "-c", "df -k / | tail -1 | awk '{print $2}'")
-			var kb int64
-			for _, c := range got {
-				if c < '0' || c > '9' {
-					t.Fatalf("Unexpected df output: %q", got)
-				}
-				kb = kb*10 + int64(c-'0')
-			}
-			if kb < 3*1024*1024 {
-				t.Errorf("Expected a root filesystem of about 4 GiB, got %d KiB", kb)
-			}
+			backendtest.CheckCPUsAndMemory(t, b, spec)
+			backendtest.CheckRootFilesystem(t, b, spec)
 		},
 		BeforeDelete: func(t *testing.T) { keepConsoleLog(t, b, name) },
 		AfterDelete: func(t *testing.T) {

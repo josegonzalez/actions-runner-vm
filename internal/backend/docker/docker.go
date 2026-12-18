@@ -54,6 +54,13 @@ func (b *Backend) Name() string {
 	return b.name
 }
 
+// InstanceSettings returns the instance settings that the backend applies.
+// disk_gb is missing because Docker can only limit a container's disk with some
+// storage drivers, and fails to create it with the others.
+func (b *Backend) InstanceSettings() []types.InstanceSetting {
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB}
+}
+
 func (b *Backend) dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 	if b.host != "" {
 		args = append([]string{"-H", b.host}, args...)

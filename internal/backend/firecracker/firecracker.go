@@ -138,6 +138,11 @@ func (b *Backend) Name() string {
 	return b.name
 }
 
+// InstanceSettings returns the instance settings that the backend applies.
+func (b *Backend) InstanceSettings() []types.InstanceSetting {
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB}
+}
+
 func (b *Backend) keyPath() string      { return filepath.Join(b.dataDir, "id_ed25519") }
 func (b *Backend) imagesDir() string    { return filepath.Join(b.dataDir, "images") }
 func (b *Backend) instancesDir() string { return filepath.Join(b.dataDir, "instances") }

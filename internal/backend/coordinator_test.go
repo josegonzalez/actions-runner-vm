@@ -1,8 +1,11 @@
 package backend
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -232,6 +235,53 @@ func TestCoordinatorInitialize(t *testing.T) {
 	err := c.Initialize(ctx)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
+	}
+}
+
+func TestWarnIgnoredSettings(t *testing.T) {
+	all := config.InstanceConfig{Image: "i", Arch: "arm64", CPUs: 2, MemoryMB: 2048, DiskGB: 20, Nested: true}
+	cases := []struct {
+		backend  string
+		instance config.InstanceConfig
+		want     []string
+	}{
+		{"orbstack", all, nil},
+		{"incus-vm", all, []string{"instance.arch"}},
+		{"incus-container", all, []string{"instance.arch"}},
+		{"lxd", all, []string{"instance.arch"}},
+		{"docker", all, []string{"instance.arch", "instance.disk_gb"}},
+		{"firecracker", all, []string{"instance.arch"}},
+		{"docker", config.InstanceConfig{Image: "i", CPUs: 2, MemoryMB: 2048, Nested: true}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.backend, func(t *testing.T) {
+			var out bytes.Buffer
+			c, err := NewCoordinator([]config.BackendConfig{
+				{Name: "b1", Type: tc.backend, Settings: map[string]string{"kernel": "/k"}},
+			}, logging.NewWithOutput("warn", &out))
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			c.WarnIgnoredSettings([]config.PoolConfig{{Name: "p1", Backend: "b1", Instance: tc.instance}})
+
+			var got []string
+			for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+				if line == "" {
+					continue
+				}
+				var entry struct{ Level, Pool, Backend, Type, Setting string }
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("Unexpected log line %q: %v", line, err)
+				}
+				if entry.Level != "warn" || entry.Pool != "p1" || entry.Backend != "b1" || entry.Type != tc.backend {
+					t.Errorf("Unexpected log entry: %s", line)
+				}
+				got = append(got, entry.Setting)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Expected warnings for %v, got %v", tc.want, got)
+			}
+		})
 	}
 }
 

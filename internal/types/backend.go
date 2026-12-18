@@ -32,6 +32,18 @@ type InstanceSpec struct {
 	Env      map[string]string
 }
 
+// InstanceSetting is an optional instance setting of a pool, named as in the
+// configuration file. image and nested are not listed, since they have an
+// effect with every backend.
+type InstanceSetting string
+
+const (
+	SettingArch     InstanceSetting = "instance.arch"
+	SettingCPUs     InstanceSetting = "instance.cpus"
+	SettingMemoryMB InstanceSetting = "instance.memory_mb"
+	SettingDiskGB   InstanceSetting = "instance.disk_gb"
+)
+
 // InstanceStatus represents the status of an instance.
 type InstanceStatus string
 
@@ -69,6 +81,10 @@ type Backend interface {
 
 	// Name returns the backend name.
 	Name() string
+
+	// InstanceSettings returns the optional instance settings that the backend
+	// applies. Pools that set any other get a warning at startup.
+	InstanceSettings() []InstanceSetting
 
 	// Initialize sets up the backend connection.
 	Initialize(ctx context.Context) error

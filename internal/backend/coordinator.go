@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
@@ -104,4 +105,42 @@ func (c *Coordinator) List() []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// WarnIgnoredSettings logs a warning for every instance setting that a pool
+// sets but its backend ignores.
+func (c *Coordinator) WarnIgnoredSettings(pools []config.PoolConfig) {
+	for _, p := range pools {
+		backend, err := c.Get(p.Backend)
+		if err != nil {
+			continue
+		}
+		for _, setting := range ignoredSettings(backend.InstanceSettings(), p.Instance) {
+			c.log.Warn().
+				Str("pool", p.Name).
+				Str("backend", p.Backend).
+				Str("type", string(backend.Type())).
+				Str("setting", string(setting)).
+				Msg("Backend ignores this instance setting")
+		}
+	}
+}
+
+// ignoredSettings returns the settings an instance sets that are not supported.
+func ignoredSettings(supported []types.InstanceSetting, instance config.InstanceConfig) []types.InstanceSetting {
+	var ignored []types.InstanceSetting
+	for _, s := range []struct {
+		name types.InstanceSetting
+		set  bool
+	}{
+		{types.SettingArch, instance.Arch != ""},
+		{types.SettingCPUs, instance.CPUs > 0},
+		{types.SettingMemoryMB, instance.MemoryMB > 0},
+		{types.SettingDiskGB, instance.DiskGB > 0},
+	} {
+		if s.set && !slices.Contains(supported, s.name) {
+			ignored = append(ignored, s.name)
+		}
+	}
+	return ignored
 }

@@ -30,7 +30,7 @@ Unit tests use fakes for GitHub and the backends, so they need no credentials an
 
 Unit tests cannot show whether a backend's command line tool behaves as arvm expects. The integration tests create real instances to check that. They need Linux and use `sudo`.
 
-Each backend's tests are skipped unless its variables are set, so you only need the backends you want to test. The [integration workflow](../.github/workflows/integration.yml) shows how CI installs each one. There are no integration tests for Orbstack.
+Each backend's tests are skipped unless its variables are set, so you only need the backends you want to test. The [integration workflow](../.github/workflows/integration.yml) shows how CI installs each one. There are no integration tests for Orbstack. The test for Incus containers checks `disk_gb`, so the default profile must use a storage pool that [supports it](backends.md#disk-size-on-incus-and-lxd).
 
 ```bash
 ARVM_IT_INCUS_IMAGE=images:ubuntu/24.04 \

@@ -45,6 +45,8 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 		return nil, fmt.Errorf("failed to initialize backends: %w", err)
 	}
 
+	coord.WarnIgnoredSettings(cfg.Pools)
+
 	// Initialize GitHub client
 	ghClient, err := github.NewClient(cfg.GitHub, log.WithComponent("github"))
 	if err != nil {
