@@ -51,15 +51,23 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
+	for _, p := range cfg.Pools {
+		if !p.Ephemeral {
+			log.Warn().Str("pool", p.Name).Msg("Runners are always deleted after one job, set ephemeral: true to silence this warning")
+		}
+	}
+
 	// Initialize pool manager
 	poolMgr := pool.NewManager(cfg.Pools, s, log.WithComponent("pool"))
 
 	// Initialize runner manager
-	runnerMgr := runner.NewManager(s, coord, ghClient, poolMgr, log.WithComponent("runner"))
+	runnerMgr := runner.NewManager(s, coord, ghClient, poolMgr, runner.Options{
+		RunnerVersion:        cfg.Global.RunnerVersion,
+		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
+	}, log.WithComponent("runner"))
 
 	// Initialize job dispatcher
 	disp := dispatcher.New(
-		cfg.Global.DispatchConcurrency,
 		cfg.Global.MaxConcurrentRunners,
 		runnerMgr,
 		poolMgr,
@@ -67,7 +75,7 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	)
 
 	// Initialize GitHub listener
-	listener := github.NewListener(ghClient, disp, log.WithComponent("listener"))
+	listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.Groups(), disp, runnerMgr, log.WithComponent("listener"))
 
 	// Initialize API server
 	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, log.WithComponent("api"))
@@ -104,12 +112,7 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to start runner manager: %w", err)
 	}
 
-	// Start dispatcher
-	if err := s.dispatcher.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start dispatcher: %w", err)
-	}
-
-	// Start GitHub listener (long-poll)
+	// Start listening for jobs (long-poll)
 	if err := s.listener.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start GitHub listener: %w", err)
 	}
@@ -144,9 +147,6 @@ func (s *Server) shutdown() error {
 
 	// Stop accepting new jobs
 	s.listener.Stop()
-
-	// Stop dispatcher (waits for in-flight jobs)
-	s.dispatcher.Stop()
 
 	// Stop runner manager
 	s.runnerMgr.Stop()

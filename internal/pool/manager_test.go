@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -130,84 +132,62 @@ func TestEnableDisable(t *testing.T) {
 	}
 }
 
-func TestMatchPools(t *testing.T) {
-	m, s := setupTest(t)
-	defer s.Close()
-
-	tests := []struct {
-		name     string
-		labels   []string
-		expected string
-	}{
-		{
-			name:     "Match pool-1",
-			labels:   []string{"self-hosted", "linux"},
-			expected: "pool-1",
-		},
-		{
-			name:     "Match pool-1 exact",
-			labels:   []string{"self-hosted", "linux", "x64"},
-			expected: "pool-1",
-		},
-		{
-			name:     "No match - disabled pool",
-			labels:   []string{"self-hosted", "macos"},
-			expected: "",
-		},
-		{
-			name:     "No match - missing label",
-			labels:   []string{"self-hosted", "windows"},
-			expected: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pools := m.MatchPools(tt.labels)
-			if tt.expected == "" {
-				if len(pools) != 0 {
-					t.Errorf("Expected no match, got %s", pools[0].Config.Name)
-				}
-			} else {
-				if len(pools) != 1 {
-					t.Errorf("Expected 1 match, got %d", len(pools))
-				} else if pools[0].Config.Name != tt.expected {
-					t.Errorf("Expected %s, got %s", tt.expected, pools[0].Config.Name)
-				}
-			}
-		})
-	}
-
-	// Enable pool-2 and try again
-	m.Enable("pool-2")
-	pools := m.MatchPools([]string{"self-hosted", "macos"})
-	if len(pools) != 1 || pools[0].Config.Name != "pool-2" {
-		t.Error("Expected to match pool-2 after enabling")
-	}
-}
-
-func TestMatchPoolsMultiple(t *testing.T) {
-	tmpDir := t.TempDir()
-	s, err := store.New(filepath.Join(tmpDir, "test.db"))
+func TestGroups(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 
-	labels := []string{"self-hosted", "linux", "arm64"}
-	pools := []config.PoolConfig{
-		{Name: "pi-b", Backend: "pi2", Labels: labels, MaxRunners: 2, Enabled: true},
-		{Name: "pi-a", Backend: "pi1", Labels: labels, MaxRunners: 2, Enabled: true},
-		{Name: "pi-c", Backend: "pi3", Labels: labels, MaxRunners: 2, Enabled: false},
-	}
-	m := NewManager(pools, s, logging.New("debug"))
+	m := NewManager([]config.PoolConfig{
+		{Name: "pi-b", Labels: []string{"self-hosted", "linux", "arm64"}, Enabled: true},
+		{Name: "pi-a", Labels: []string{"ARM64", "Linux", "self-hosted", "linux"}, Enabled: true},
+		{Name: "x64", Labels: []string{"self-hosted", "linux"}, Enabled: true},
+	}, s, logging.New("error"))
 
-	matches := m.MatchPools([]string{"self-hosted", "arm64"})
-	if len(matches) != 2 {
-		t.Fatalf("Expected 2 matches, got %d", len(matches))
+	groups := m.Groups()
+	if len(groups) != 2 {
+		t.Fatalf("Expected 2 groups, got %+v", groups)
 	}
-	if matches[0].Config.Name != "pi-a" || matches[1].Config.Name != "pi-b" {
-		t.Errorf("Expected [pi-a pi-b], got [%s %s]", matches[0].Config.Name, matches[1].Config.Name)
+	if groups[0].Key() != "arm64,linux,self-hosted" || !slices.Equal(groups[0].Pools, []string{"pi-a", "pi-b"}) {
+		t.Errorf("Unexpected first group: %+v", groups[0])
+	}
+	if groups[1].Key() != "linux,self-hosted" || !slices.Equal(groups[1].Pools, []string{"x64"}) {
+		t.Errorf("Unexpected second group: %+v", groups[1])
+	}
+
+	m.Disable("pi-a")
+	if configs := m.EnabledConfigs(groups[0]); len(configs) != 1 || configs[0].Name != "pi-b" {
+		t.Errorf("Expected only pi-b to be enabled, got %+v", configs)
+	}
+}
+
+func TestProvisionBackoff(t *testing.T) {
+	m, s := setupTest(t)
+	defer s.Close()
+
+	m.ProvisionFailed("pool-1")
+	m.ProvisionFailed("pool-1")
+	if !m.BackingOff("pool-1") || m.BackingOff("pool-2") {
+		t.Error("Expected only pool-1 to back off")
+	}
+	if got := m.retries["pool-1"].delay; got != minBackoff {
+		t.Errorf("Expected simultaneous failures to count once, got %s", got)
+	}
+
+	for range 10 {
+		r := m.retries["pool-1"]
+		r.until = time.Now().Add(-time.Second)
+		m.retries["pool-1"] = r
+		m.ProvisionFailed("pool-1")
+	}
+	if got := m.retries["pool-1"].delay; got != maxBackoff {
+		t.Errorf("Expected the delay to be capped at %s, got %s", maxBackoff, got)
+	}
+
+	m.ProvisionSucceeded("pool-1")
+	if m.BackingOff("pool-1") {
+		t.Error("Expected success to clear the delay")
 	}
 }
 
@@ -261,29 +241,6 @@ func TestGetStatus(t *testing.T) {
 	}
 	if status != nil {
 		t.Error("Expected nil status for nonexistent pool")
-	}
-}
-
-func TestLabelsMatch(t *testing.T) {
-	tests := []struct {
-		pool      []string
-		requested []string
-		expected  bool
-	}{
-		{[]string{"a", "b", "c"}, []string{"a", "b"}, true},
-		{[]string{"a", "b", "c"}, []string{"a", "b", "c"}, true},
-		{[]string{"a", "b"}, []string{"a"}, true},
-		{[]string{"a"}, []string{"a", "b"}, false},
-		{[]string{}, []string{}, true},
-		{[]string{"a"}, []string{}, true},
-	}
-
-	for _, tt := range tests {
-		result := labelsMatch(tt.pool, tt.requested)
-		if result != tt.expected {
-			t.Errorf("labelsMatch(%v, %v) = %v, expected %v",
-				tt.pool, tt.requested, result, tt.expected)
-		}
 	}
 }
 

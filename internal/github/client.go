@@ -5,17 +5,23 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
+	"strings"
 
+	"github.com/actions/scaleset"
 	"github.com/bradleyfalzon/ghinstallation/v2"
 	"github.com/google/go-github/v60/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 )
 
 // Client wraps the GitHub API client.
 type Client struct {
 	client         *github.Client
+	scaleSets      *scaleset.Client
 	cfg            config.GitHubConfig
 	log            *logging.Logger
 	installationID int64
@@ -54,8 +60,30 @@ func NewClient(cfg config.GitHubConfig, log *logging.Logger) (*Client, error) {
 		ghClient = github.NewClient(httpClient)
 	}
 
+	scopeURL, err := configURL(cfg)
+	if err != nil {
+		return nil, err
+	}
+	scaleSets, err := scaleset.NewClientWithGitHubApp(scaleset.ClientWithGitHubAppConfig{
+		GitHubConfigURL: scopeURL,
+		GitHubAppAuth: scaleset.GitHubAppAuth{
+			ClientID:       strconv.FormatInt(cfg.AppID, 10),
+			InstallationID: cfg.InstallationID,
+			PrivateKey:     string(privateKey),
+		},
+		SystemInfo: scaleset.SystemInfo{
+			System:    "arvm",
+			Version:   version.Version,
+			CommitSHA: version.Commit,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create scale set client: %w", err)
+	}
+
 	return &Client{
 		client:         ghClient,
+		scaleSets:      scaleSets,
 		cfg:            cfg,
 		log:            log,
 		installationID: cfg.InstallationID,
@@ -166,26 +194,34 @@ func (c *Client) GetRunner(ctx context.Context, runnerID int64) (*github.Runner,
 	return runner, err
 }
 
-// GenerateJITConfig generates a JIT configuration for a runner.
-func (c *Client) GenerateJITConfig(ctx context.Context, name string, labels []string, runnerGroupID int64) (string, int64, error) {
-	req := &github.GenerateJITConfigRequest{
-		Name:          name,
-		RunnerGroupID: runnerGroupID,
-		Labels:        labels,
-	}
-
-	if org := c.GetOrg(); org != "" {
-		config, _, err := c.client.Actions.GenerateOrgJITConfig(ctx, org, req)
-		if err != nil {
-			return "", 0, err
-		}
-		return config.GetEncodedJITConfig(), config.Runner.GetID(), nil
-	}
-
-	owner, repo := c.GetRepo()
-	config, _, err := c.client.Actions.GenerateRepoJITConfig(ctx, owner, repo, req)
+// RunnerExists reports whether GitHub has a runner with this name.
+func (c *Client) RunnerExists(ctx context.Context, name string) (bool, error) {
+	runner, err := c.scaleSets.GetRunnerByName(ctx, name)
 	if err != nil {
-		return "", 0, err
+		return false, err
 	}
-	return config.GetEncodedJITConfig(), config.Runner.GetID(), nil
+	return runner != nil, nil
+}
+
+// configURL returns the address of the organization or repository that runners
+// are registered to.
+func configURL(cfg config.GitHubConfig) (string, error) {
+	if cfg.APIURL == "" {
+		return "https://github.com/" + cfg.Scope.Name, nil
+	}
+
+	u, err := url.Parse(cfg.APIURL)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse github.api_url: %w", err)
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("github.api_url must be a full URL, got %q", cfg.APIURL)
+	}
+
+	// Only GitHub Enterprise Server uses the same host for its API
+	host := u.Host
+	if host == "api.github.com" || strings.HasSuffix(host, ".ghe.com") {
+		host = strings.TrimPrefix(host, "api.")
+	}
+	return u.Scheme + "://" + host + "/" + cfg.Scope.Name, nil
 }

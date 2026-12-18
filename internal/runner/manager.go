@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
+	"github.com/josegonzalez/actions-runner-vm/internal/runner/version"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -41,7 +42,6 @@ type Runner struct {
 	BackendType    string
 	InstanceID     string
 	GitHubRunnerID int64
-	JITConfig      string
 	State          State
 	CurrentJobID   int64
 	ErrorMessage   string
@@ -52,38 +52,60 @@ type Runner struct {
 // GitHubClient is an interface for GitHub operations.
 type GitHubClient interface {
 	RemoveRunner(ctx context.Context, runnerID int64) error
+	// RunnerExists reports whether GitHub still has a runner with this name.
+	RunnerExists(ctx context.Context, name string) (bool, error)
 }
 
-// Manager manages runner lifecycle.
+// Backends looks up backends by name.
+type Backends interface {
+	Get(name string) (types.Backend, error)
+}
+
+// Options configures a Manager.
+type Options struct {
+	// RunnerVersion is the Actions runner version to install.
+	RunnerVersion string
+	// ProvisionConcurrency limits how many runners are provisioned at once.
+	ProvisionConcurrency int
+}
+
+// Manager manages runner lifecycle. The store holds the state of runners, so
+// that they can be managed after a restart.
 type Manager struct {
-	store    *store.Store
-	backends *backend.Coordinator
-	ghClient GitHubClient
-	poolMgr  *pool.Manager
-	log      *logging.Logger
-	runners  map[string]*Runner
-	mu       sync.RWMutex
-	stopCh   chan struct{}
-	running  bool
-	wg       sync.WaitGroup
+	store         *store.Store
+	backends      Backends
+	ghClient      GitHubClient
+	poolMgr       *pool.Manager
+	log           *logging.Logger
+	runnerVersion string
+	provisionSem  chan struct{}
+	mu            sync.Mutex // serializes updates of runners and jobs in the store
+	stopCh        chan struct{}
+	running       bool
+	wg            sync.WaitGroup
 }
 
 // NewManager creates a new runner manager.
 func NewManager(
 	s *store.Store,
-	backends *backend.Coordinator,
+	backends Backends,
 	ghClient GitHubClient,
 	poolMgr *pool.Manager,
+	opts Options,
 	log *logging.Logger,
 ) *Manager {
+	if opts.RunnerVersion == "" {
+		opts.RunnerVersion = version.Default
+	}
 	return &Manager{
-		store:    s,
-		backends: backends,
-		ghClient: ghClient,
-		poolMgr:  poolMgr,
-		log:      log,
-		runners:  make(map[string]*Runner),
-		stopCh:   make(chan struct{}),
+		store:         s,
+		backends:      backends,
+		ghClient:      ghClient,
+		poolMgr:       poolMgr,
+		log:           log,
+		runnerVersion: opts.RunnerVersion,
+		provisionSem:  make(chan struct{}, max(1, opts.ProvisionConcurrency)),
+		stopCh:        make(chan struct{}),
 	}
 }
 
@@ -96,9 +118,23 @@ func (m *Manager) Start(ctx context.Context) error {
 		return nil
 	}
 
+	// List these before new runners can be created
+	interrupted, err := m.listInterrupted()
+	if err != nil {
+		return err
+	}
+
 	m.running = true
 	m.wg.Add(1)
-	go m.cleanupLoop(ctx)
+	go func() {
+		defer m.wg.Done()
+		for _, r := range interrupted {
+			m.log.Warn().Str("runner", r.ID).Str("state", r.State).Msg("Removing runner interrupted by a restart")
+			m.forceCleanup(ctx, r.ID)
+		}
+		m.reconcile(ctx)
+		m.cleanupLoop(ctx)
+	}()
 
 	m.log.Info().Msg("Runner manager started")
 	return nil
@@ -120,7 +156,6 @@ func (m *Manager) Stop() {
 }
 
 func (m *Manager) cleanupLoop(ctx context.Context) {
-	defer m.wg.Done()
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 
@@ -132,6 +167,57 @@ func (m *Manager) cleanupLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			m.cleanupStaleRunners(ctx)
+			m.reconcile(ctx)
+		}
+	}
+}
+
+// listInterrupted returns runners whose provisioning did not finish before
+// arvm stopped.
+func (m *Manager) listInterrupted() ([]*store.Runner, error) {
+	var interrupted []*store.Runner
+	for _, state := range []State{StatePending, StateProvisioning, StateRegistering} {
+		runners, err := m.store.ListRunners("", string(state))
+		if err != nil {
+			return nil, fmt.Errorf("failed to list %s runners: %w", state, err)
+		}
+		interrupted = append(interrupted, runners...)
+	}
+	return interrupted, nil
+}
+
+// reconcileGrace is how long a runner is left alone after a state change. Its
+// completion message usually arrives within that time.
+const reconcileGrace = 2 * time.Minute
+
+// reconcile deletes runners that GitHub no longer knows. A runner unregisters
+// after its job, so these are done but their completion message was missed.
+func (m *Manager) reconcile(ctx context.Context) {
+	if m.ghClient == nil {
+		return
+	}
+	for _, state := range []State{StateIdle, StateBusy} {
+		runners, err := m.store.ListRunners("", string(state))
+		if err != nil {
+			m.log.Error().Err(err).Str("state", string(state)).Msg("Failed to list runners")
+			continue
+		}
+		for _, r := range runners {
+			if time.Since(r.UpdatedAt) < reconcileGrace {
+				continue
+			}
+			exists, err := m.ghClient.RunnerExists(ctx, r.Name)
+			if err != nil {
+				m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to look up runner on GitHub")
+				continue
+			}
+			if exists {
+				continue
+			}
+			m.log.Info().Str("runner", r.ID).Msg("Deleting runner that GitHub no longer knows")
+			if err := m.Delete(ctx, r.ID); err != nil {
+				m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
+			}
 		}
 	}
 }
@@ -155,8 +241,9 @@ func (m *Manager) cleanupStaleRunners(ctx context.Context) {
 	}
 }
 
-// CreateRunner creates a new runner for the given pool.
-func (m *Manager) CreateRunner(ctx context.Context, poolName string, jitConfig string) (string, error) {
+// CreateRunner records a new runner for the given pool and provisions it in the
+// background. jit registers the runner once its instance is ready.
+func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.JITConfigurer) (string, error) {
 	p := m.poolMgr.Get(poolName)
 	if p == nil {
 		return "", fmt.Errorf("pool not found: %s", poolName)
@@ -164,116 +251,120 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jitConfig s
 
 	runnerID := uuid.New().String()
 	runnerName := fmt.Sprintf("arvm-%s-%s", poolName, runnerID[:8])
+	now := time.Now()
 
-	runner := &Runner{
+	if err := m.store.CreateRunner(&store.Runner{
 		ID:          runnerID,
 		Name:        runnerName,
 		PoolID:      poolName,
 		BackendType: p.Config.Backend,
-		JITConfig:   jitConfig,
-		State:       StatePending,
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
-	}
-
-	// Save to store
-	storeRunner := &store.Runner{
-		ID:          runner.ID,
-		Name:        runner.Name,
-		PoolID:      runner.PoolID,
-		BackendType: runner.BackendType,
-		JITConfig:   sql.NullString{String: jitConfig, Valid: jitConfig != ""},
-		State:       string(runner.State),
-		CreatedAt:   runner.CreatedAt,
-		UpdatedAt:   runner.UpdatedAt,
-	}
-	if err := m.store.CreateRunner(storeRunner); err != nil {
+		State:       string(StatePending),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}); err != nil {
 		return "", fmt.Errorf("failed to save runner: %w", err)
 	}
 
-	m.mu.Lock()
-	m.runners[runner.ID] = runner
-	m.mu.Unlock()
-
-	// Start provisioning in background
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		m.provisionRunner(ctx, runner, p)
+
+		select {
+		case m.provisionSem <- struct{}{}:
+			defer func() { <-m.provisionSem }()
+		case <-ctx.Done():
+			m.failRunner(runnerID, "arvm stopped before the runner was provisioned")
+			return
+		}
+
+		if err := m.provisionRunner(ctx, runnerID, runnerName, p.Config, jit); err != nil {
+			m.failRunner(runnerID, err.Error())
+			// A runner deleted meanwhile or a shutdown says nothing about the pool
+			if r, getErr := m.store.GetRunner(runnerID); ctx.Err() == nil && getErr == nil && r != nil && r.State == string(StateFailed) {
+				m.poolMgr.ProvisionFailed(poolName)
+			}
+			return
+		}
+		m.poolMgr.ProvisionSucceeded(poolName)
 	}()
 
-	return runner.ID, nil
+	return runnerID, nil
 }
 
-func (m *Manager) provisionRunner(ctx context.Context, runner *Runner, p *pool.Pool) {
-	m.log.Info().Str("runner", runner.ID).Str("pool", p.Config.Name).Msg("Provisioning runner")
+func (m *Manager) provisionRunner(ctx context.Context, id, name string, p config.PoolConfig, jit types.JITConfigurer) error {
+	m.log.Info().Str("runner", id).Str("pool", p.Name).Msg("Provisioning runner")
 
-	// Update state to provisioning
-	m.updateState(runner.ID, StateProvisioning)
-
-	// Get backend
-	b, err := m.backends.Get(p.Config.Backend)
+	b, err := m.backends.Get(p.Backend)
 	if err != nil {
-		m.failRunner(runner.ID, fmt.Sprintf("backend not found: %s", err))
-		return
+		return err
 	}
 
-	// Create instance
-	spec := types.InstanceSpec{
-		Name:     runner.Name,
-		Image:    p.Config.Instance.Image,
-		Arch:     p.Config.Instance.Arch,
-		CPUs:     p.Config.Instance.CPUs,
-		MemoryMB: p.Config.Instance.MemoryMB,
-		DiskGB:   p.Config.Instance.DiskGB,
-		Nested:   p.Config.Instance.Nested,
+	// Instances are identified by name. Save it first so that the instance is
+	// cleaned up even if creating it is interrupted.
+	if err := m.update(id, func(r *store.Runner) bool {
+		r.State = string(StateProvisioning)
+		r.InstanceID = sql.NullString{String: name, Valid: true}
+		return true
+	}); err != nil {
+		return err
 	}
 
-	instance, err := b.Create(ctx, spec)
+	instance, err := b.Create(ctx, types.InstanceSpec{
+		Name:     name,
+		Image:    p.Instance.Image,
+		Arch:     p.Instance.Arch,
+		CPUs:     p.Instance.CPUs,
+		MemoryMB: p.Instance.MemoryMB,
+		DiskGB:   p.Instance.DiskGB,
+		Nested:   p.Instance.Nested,
+	})
 	if err != nil {
-		m.failRunner(runner.ID, fmt.Sprintf("failed to create instance: %s", err))
-		return
+		return fmt.Errorf("failed to create instance: %w", err)
 	}
 
-	// Update instance ID
-	m.mu.Lock()
-	if r, ok := m.runners[runner.ID]; ok {
-		r.InstanceID = instance.ID
-	}
-	m.mu.Unlock()
-
-	// Persist the instance ID so the instance can be cleaned up after a restart
-	if storeRunner, err := m.store.GetRunner(runner.ID); err == nil && storeRunner != nil {
-		storeRunner.InstanceID = sql.NullString{String: instance.ID, Valid: true}
-		if err := m.store.UpdateRunner(storeRunner); err != nil {
-			m.log.Error().Err(err).Str("runner", runner.ID).Msg("Failed to save instance ID")
-		}
-	}
-
-	// Wait for instance to be ready
 	if err := b.WaitForReady(ctx, instance.ID, 5*time.Minute); err != nil {
-		m.failRunner(runner.ID, fmt.Sprintf("instance not ready: %s", err))
-		return
+		return fmt.Errorf("instance not ready: %w", err)
+	}
+	if err := m.installRunner(ctx, b, instance.ID, p.Instance.Nested); err != nil {
+		return fmt.Errorf("failed to install runner: %w", err)
 	}
 
-	// Update state to registering
-	m.updateState(runner.ID, StateRegistering)
-
-	// Install and configure runner
-	if err := m.installRunner(ctx, b, instance.ID, runner, p.Config.Instance.Nested); err != nil {
-		m.failRunner(runner.ID, fmt.Sprintf("failed to install runner: %s", err))
-		return
+	// Register last, since GitHub expects the runner to connect soon after
+	jitConfig, err := jit(ctx, name)
+	if err != nil {
+		return fmt.Errorf("failed to register runner: %w", err)
+	}
+	deleted := false
+	if err := m.update(id, func(r *store.Runner) bool {
+		r.GitHubRunnerID = sql.NullInt64{Int64: jitConfig.RunnerID, Valid: true}
+		if r.State == string(StateProvisioning) {
+			r.State = string(StateRegistering)
+		}
+		deleted = r.State != string(StateRegistering)
+		return true
+	}); err != nil {
+		return err
+	}
+	if deleted {
+		return fmt.Errorf("runner was deleted while it was provisioned")
 	}
 
-	// Start runner
-	if err := m.startRunner(ctx, b, instance.ID); err != nil {
-		m.failRunner(runner.ID, fmt.Sprintf("failed to start runner: %s", err))
-		return
+	if err := m.startRunner(ctx, b, instance.ID, jitConfig.Encoded); err != nil {
+		return fmt.Errorf("failed to start runner: %w", err)
 	}
 
-	// Update state to idle
-	m.updateState(runner.ID, StateIdle)
-	m.log.Info().Str("runner", runner.ID).Msg("Runner ready")
+	// The runner may already have picked up a job
+	if err := m.update(id, func(r *store.Runner) bool {
+		if r.State != string(StateRegistering) {
+			return false
+		}
+		r.State = string(StateIdle)
+		return true
+	}); err != nil {
+		return err
+	}
+	m.log.Info().Str("runner", id).Msg("Runner ready")
+	return nil
 }
 
 // dockerInstallScript installs Docker for nested containers when it is missing.
@@ -283,23 +374,25 @@ command -v docker >/dev/null 2>&1 || curl -fsSL https://get.docker.com | sh
 `
 
 // installScript downloads the runner build matching the instance architecture.
+// Its first argument is the runner version.
 const installScript = `#!/bin/bash
 set -e
+RUNNER_VERSION="$1"
 case "$(uname -m)" in
   x86_64) RUNNER_ARCH=x64 ;;
   aarch64|arm64) RUNNER_ARCH=arm64 ;;
   armv7l|armv6l) RUNNER_ARCH=arm ;;
   *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
-RUNNER_TARBALL="actions-runner-linux-${RUNNER_ARCH}-2.311.0.tar.gz"
-cd /home/runner || cd /root
+RUNNER_TARBALL="actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
+cd /home/runner 2>/dev/null || cd /root
 mkdir -p actions-runner && cd actions-runner
-curl -o "${RUNNER_TARBALL}" -L "https://github.com/actions/runner/releases/download/v2.311.0/${RUNNER_TARBALL}"
+curl -fsSL -o "${RUNNER_TARBALL}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
 tar xzf "./${RUNNER_TARBALL}"
 ./bin/installdependencies.sh || true
 `
 
-func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, runner *Runner, nested bool) error {
+func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, nested bool) error {
 	// Install Docker for nested containers
 	if nested {
 		result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", dockerInstallScript}, nil)
@@ -312,7 +405,7 @@ func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID
 	}
 
 	// Download and install runner
-	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", installScript}, nil)
+	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", installScript, "install", m.runnerVersion}, nil)
 	if err != nil {
 		return fmt.Errorf("install script failed: %w", err)
 	}
@@ -320,35 +413,23 @@ func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID
 		return fmt.Errorf("install script failed with exit code %d: %s", result.ExitCode, result.Stderr)
 	}
 
-	// Configure runner with JIT config if available
-	if runner.JITConfig != "" {
-		configScript := fmt.Sprintf(`#!/bin/bash
-set -e
-cd /home/runner/actions-runner || cd /root/actions-runner
-echo '%s' | base64 -d > .runner
-`, runner.JITConfig)
-
-		result, err = b.Exec(ctx, instanceID, []string{"bash", "-c", configScript}, nil)
-		if err != nil {
-			return fmt.Errorf("config script failed: %w", err)
-		}
-		if result.ExitCode != 0 {
-			return fmt.Errorf("config script failed with exit code %d: %s", result.ExitCode, result.Stderr)
-		}
-	}
-
 	return nil
 }
 
-// startScript starts the runner in the background. Its output is detached so
+// startScript starts the runner in the background. It reads the JIT config from
+// stdin to keep it out of process arguments. The runner's output is detached so
 // that exec transports such as SSH return instead of waiting on the runner.
 const startScript = `#!/bin/bash
-cd /home/runner/actions-runner || cd /root/actions-runner
+set -e
+read -r ACTIONS_RUNNER_INPUT_JITCONFIG
+export ACTIONS_RUNNER_INPUT_JITCONFIG
+export RUNNER_ALLOW_RUNASROOT=1
+cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
 nohup ./run.sh >/dev/null 2>&1 </dev/null &
 `
 
-func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string) error {
-	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", startScript}, nil)
+func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID, jitConfig string) error {
+	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", startScript}, strings.NewReader(jitConfig+"\n"))
 	if err != nil {
 		return fmt.Errorf("start script failed: %w", err)
 	}
@@ -358,23 +439,28 @@ func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID s
 	return nil
 }
 
-func (m *Manager) updateState(runnerID string, state State) {
+// update changes a runner in the store unless change returns false.
+func (m *Manager) update(id string, change func(r *store.Runner) bool) error {
 	m.mu.Lock()
-	runner, ok := m.runners[runnerID]
-	if ok {
-		runner.State = state
-		runner.UpdatedAt = time.Now()
-	}
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	return m.updateLocked(id, change)
+}
 
-	// Update store
-	if ok {
-		storeRunner, err := m.store.GetRunner(runnerID)
-		if err == nil && storeRunner != nil {
-			storeRunner.State = string(state)
-			m.store.UpdateRunner(storeRunner)
-		}
+func (m *Manager) updateLocked(id string, change func(r *store.Runner) bool) error {
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		return fmt.Errorf("failed to load runner %s: %w", id, err)
 	}
+	if r == nil {
+		return fmt.Errorf("runner not found: %s", id)
+	}
+	if !change(r) {
+		return nil
+	}
+	if err := m.store.UpdateRunner(r); err != nil {
+		return fmt.Errorf("failed to save runner %s: %w", id, err)
+	}
+	return nil
 }
 
 func (m *Manager) failRunner(runnerID string, message string) {
@@ -386,65 +472,84 @@ func (m *Manager) failRunner(runnerID string, message string) {
 		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to record runner failure")
 	}
 
-	m.mu.Lock()
-	runner, ok := m.runners[runnerID]
-	if ok {
-		runner.State = StateFailed
-		runner.ErrorMessage = message
-		runner.UpdatedAt = time.Now()
-	}
-	m.mu.Unlock()
-
-	// Update store
-	if ok {
-		storeRunner, err := m.store.GetRunner(runnerID)
-		if err == nil && storeRunner != nil {
-			storeRunner.State = string(StateFailed)
-			storeRunner.ErrorMessage = sql.NullString{String: message, Valid: true}
-			m.store.UpdateRunner(storeRunner)
+	if err := m.update(runnerID, func(r *store.Runner) bool {
+		if r.State == string(StateTerminating) {
+			return false
 		}
+		r.State = string(StateFailed)
+		r.ErrorMessage = sql.NullString{String: message, Valid: true}
+		return true
+	}); err != nil {
+		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to mark runner as failed")
 	}
 }
 
+// forceCleanup removes a runner even if its instance cannot be deleted.
 func (m *Manager) forceCleanup(ctx context.Context, runnerID string) {
-	m.mu.RLock()
-	runner, ok := m.runners[runnerID]
-	m.mu.RUnlock()
-
-	var instanceID, backendName string
-	if ok {
-		instanceID, backendName = runner.InstanceID, runner.BackendType
-	} else {
-		// Fall back to the store for runners left over from a previous run
-		storeRunner, err := m.store.GetRunner(runnerID)
-		if err != nil || storeRunner == nil {
-			return
-		}
-		instanceID, backendName = storeRunner.InstanceID.String, storeRunner.BackendType
+	r, err := m.store.GetRunner(runnerID)
+	if err != nil || r == nil {
+		return
 	}
-
-	// Try to delete instance
-	if instanceID != "" {
-		b, err := m.backends.Get(backendName)
-		if err == nil {
-			b.Delete(ctx, instanceID, true)
-		}
+	if err := m.deleteInstance(ctx, r); err != nil {
+		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to delete instance")
 	}
-
-	// Delete from store
-	m.store.DeleteRunner(runnerID)
-
-	// Remove from memory
-	m.mu.Lock()
-	delete(m.runners, runnerID)
-	m.mu.Unlock()
+	m.deregister(ctx, r)
+	if err := m.store.DeleteRunner(runnerID); err != nil {
+		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to delete runner record")
+	}
 }
 
-// Get returns a runner by ID.
+func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner) error {
+	if r.InstanceID.String == "" {
+		return nil
+	}
+	b, err := m.backends.Get(r.BackendType)
+	if err != nil {
+		return err
+	}
+	return b.Delete(ctx, r.InstanceID.String, true)
+}
+
+// deregister removes a runner from GitHub if it is still registered.
+func (m *Manager) deregister(ctx context.Context, r *store.Runner) {
+	if r.GitHubRunnerID.Int64 == 0 || m.ghClient == nil {
+		return
+	}
+	if exists, err := m.ghClient.RunnerExists(ctx, r.Name); err == nil && !exists {
+		return
+	}
+	if err := m.ghClient.RemoveRunner(ctx, r.GitHubRunnerID.Int64); err != nil {
+		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to deregister runner")
+	}
+}
+
+// Get returns a runner by ID, or nil if there is none.
 func (m *Manager) Get(id string) *Runner {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.runners[id]
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		m.log.Error().Err(err).Str("runner", id).Msg("Failed to load runner")
+		return nil
+	}
+	if r == nil {
+		return nil
+	}
+	return fromStore(r)
+}
+
+func fromStore(r *store.Runner) *Runner {
+	return &Runner{
+		ID:             r.ID,
+		Name:           r.Name,
+		PoolID:         r.PoolID,
+		BackendType:    r.BackendType,
+		InstanceID:     r.InstanceID.String,
+		GitHubRunnerID: r.GitHubRunnerID.Int64,
+		State:          State(r.State),
+		CurrentJobID:   r.CurrentJobID.Int64,
+		ErrorMessage:   r.ErrorMessage.String,
+		CreatedAt:      r.CreatedAt,
+		UpdatedAt:      r.UpdatedAt,
+	}
 }
 
 // List returns runners matching the given criteria.
@@ -456,59 +561,35 @@ func (m *Manager) List(poolID, state string) ([]*Runner, error) {
 
 	result := make([]*Runner, 0, len(runners))
 	for _, r := range runners {
-		result = append(result, &Runner{
-			ID:             r.ID,
-			Name:           r.Name,
-			PoolID:         r.PoolID,
-			BackendType:    r.BackendType,
-			InstanceID:     r.InstanceID.String,
-			GitHubRunnerID: r.GitHubRunnerID.Int64,
-			State:          State(r.State),
-			CurrentJobID:   r.CurrentJobID.Int64,
-			CreatedAt:      r.CreatedAt,
-			UpdatedAt:      r.UpdatedAt,
-		})
+		result = append(result, fromStore(r))
 	}
 	return result, nil
 }
 
-// Delete terminates a runner.
+// Delete terminates a runner. If its instance cannot be deleted, the runner
+// stays in the terminating state and the cleanup loop tries once more.
 func (m *Manager) Delete(ctx context.Context, id string) error {
-	m.mu.RLock()
-	runner, ok := m.runners[id]
-	m.mu.RUnlock()
-
-	if !ok {
-		return fmt.Errorf("runner not found: %s", id)
+	if err := m.update(id, func(r *store.Runner) bool {
+		r.State = string(StateTerminating)
+		return true
+	}); err != nil {
+		return err
 	}
 
-	m.updateState(id, StateTerminating)
-
-	// Delete instance
-	if runner.InstanceID != "" {
-		b, err := m.backends.Get(runner.BackendType)
-		if err == nil {
-			if err := b.Delete(ctx, runner.InstanceID, true); err != nil {
-				m.log.Error().Err(err).Str("runner", id).Msg("Failed to delete instance")
-			}
-		}
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		return fmt.Errorf("failed to load runner %s: %w", id, err)
 	}
-
-	// Deregister from GitHub
-	if runner.GitHubRunnerID > 0 && m.ghClient != nil {
-		if err := m.ghClient.RemoveRunner(ctx, runner.GitHubRunnerID); err != nil {
-			m.log.Error().Err(err).Str("runner", id).Msg("Failed to deregister runner")
-		}
+	if r == nil {
+		return nil
 	}
-
-	// Update state
-	m.updateState(id, StateCompleted)
-
-	// Remove from memory and store
-	m.mu.Lock()
-	delete(m.runners, id)
-	m.mu.Unlock()
-	m.store.DeleteRunner(id)
+	if err := m.deleteInstance(ctx, r); err != nil {
+		return fmt.Errorf("failed to delete instance: %w", err)
+	}
+	m.deregister(ctx, r)
+	if err := m.store.DeleteRunner(id); err != nil {
+		return fmt.Errorf("failed to delete runner record: %w", err)
+	}
 
 	m.log.Info().Str("runner", id).Msg("Runner deleted")
 	return nil
@@ -523,39 +604,134 @@ func (m *Manager) GetLogs(ctx context.Context, id string) (string, error) {
 	return strings.Join(logs, "\n"), nil
 }
 
-// MarkBusy marks a runner as busy with a job.
-func (m *Manager) MarkBusy(id string, jobID int64) {
+// JobStarted records a job and marks its runner as busy. It can be called more
+// than once for the same job.
+func (m *Manager) JobStarted(event types.JobEvent) error {
 	m.mu.Lock()
-	if runner, ok := m.runners[id]; ok {
-		runner.State = StateBusy
-		runner.CurrentJobID = jobID
-		runner.UpdatedAt = time.Now()
-	}
-	m.mu.Unlock()
+	defer m.mu.Unlock()
 
-	storeRunner, err := m.store.GetRunner(id)
-	if err == nil && storeRunner != nil {
-		storeRunner.State = string(StateBusy)
-		storeRunner.CurrentJobID = sql.NullInt64{Int64: jobID, Valid: true}
-		storeRunner.BusyAt = sql.NullTime{Time: time.Now(), Valid: true}
-		m.store.UpdateRunner(storeRunner)
+	r, err := m.store.GetRunnerByName(event.RunnerName)
+	if err != nil {
+		return fmt.Errorf("failed to load runner %s: %w", event.RunnerName, err)
 	}
+	if r == nil {
+		m.log.Warn().Str("name", event.RunnerName).Msg("Job started on an unknown runner")
+		return nil
+	}
+
+	job, err := m.saveJob(r, event)
+	if err != nil {
+		return err
+	}
+	if job.CompletedAt.Valid {
+		return nil
+	}
+
+	m.log.Info().Str("runner", r.ID).Int64("job_id", event.RequestID).Str("job", event.JobName).Msg("Job started")
+	return m.updateLocked(r.ID, func(r *store.Runner) bool {
+		if r.State != string(StateRegistering) && r.State != string(StateIdle) {
+			return false
+		}
+		r.State = string(StateBusy)
+		r.CurrentJobID = sql.NullInt64{Int64: event.RequestID, Valid: true}
+		r.BusyAt = sql.NullTime{Time: time.Now(), Valid: true}
+		return true
+	})
 }
 
-// MarkIdle marks a runner as idle after completing a job.
-func (m *Manager) MarkIdle(id string) {
-	m.mu.Lock()
-	if runner, ok := m.runners[id]; ok {
-		runner.State = StateIdle
-		runner.CurrentJobID = 0
-		runner.UpdatedAt = time.Now()
+// saveJob returns the record of a job, creating it if needed.
+func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, error) {
+	job, err := m.store.GetJobByGitHubID(event.RequestID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
 	}
-	m.mu.Unlock()
+	if job != nil {
+		return job, nil
+	}
 
-	storeRunner, err := m.store.GetRunner(id)
-	if err == nil && storeRunner != nil {
-		storeRunner.State = string(StateIdle)
-		storeRunner.CurrentJobID = sql.NullInt64{}
-		m.store.UpdateRunner(storeRunner)
+	queuedAt := event.QueuedAt
+	if queuedAt.IsZero() {
+		queuedAt = time.Now()
 	}
+	job = &store.Job{
+		GitHubJobID:  event.RequestID,
+		GitHubRunID:  sql.NullInt64{Int64: event.RunID, Valid: event.RunID != 0},
+		PoolID:       r.PoolID,
+		Repository:   sql.NullString{String: event.Repository, Valid: event.Repository != ""},
+		WorkflowName: sql.NullString{String: event.WorkflowRef, Valid: event.WorkflowRef != ""},
+		JobName:      sql.NullString{String: event.JobName, Valid: event.JobName != ""},
+		Labels:       sql.NullString{String: strings.Join(event.Labels, ","), Valid: len(event.Labels) > 0},
+		Status:       "in_progress",
+		QueuedAt:     queuedAt,
+	}
+	if err := m.store.CreateJob(job); err != nil {
+		return nil, fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
+	}
+	job.RunnerID = sql.NullString{String: r.ID, Valid: true}
+	job.AssignedAt = sql.NullTime{Time: event.AssignedAt, Valid: !event.AssignedAt.IsZero()}
+	job.StartedAt = sql.NullTime{Time: time.Now(), Valid: true}
+	if err := m.store.UpdateJob(job); err != nil {
+		return nil, fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
+	}
+	return job, nil
+}
+
+// JobCompleted records a job's result and deletes its runner in the background,
+// since a runner only runs one job. It can be called more than once for the
+// same job.
+func (m *Manager) JobCompleted(ctx context.Context, event types.JobEvent) error {
+	if event.RunnerName == "" {
+		// Canceled or reassigned before a runner picked it up
+		return nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	r, err := m.store.GetRunnerByName(event.RunnerName)
+	if err != nil {
+		return fmt.Errorf("failed to load runner %s: %w", event.RunnerName, err)
+	}
+
+	var job *store.Job
+	if r != nil {
+		job, err = m.saveJob(r, event)
+	} else {
+		job, err = m.store.GetJobByGitHubID(event.RequestID)
+	}
+	if err != nil {
+		return err
+	}
+	if job != nil && !job.CompletedAt.Valid {
+		finishedAt := event.FinishedAt
+		if finishedAt.IsZero() {
+			finishedAt = time.Now()
+		}
+		job.Status = "completed"
+		job.Result = sql.NullString{String: event.Result, Valid: event.Result != ""}
+		job.CompletedAt = sql.NullTime{Time: finishedAt, Valid: true}
+		if err := m.store.UpdateJob(job); err != nil {
+			return fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
+		}
+	}
+
+	if r == nil || r.State == string(StateTerminating) {
+		return nil
+	}
+	m.log.Info().Str("runner", r.ID).Int64("job_id", event.RequestID).Str("result", event.Result).Msg("Job completed")
+	if err := m.updateLocked(r.ID, func(r *store.Runner) bool {
+		r.State = string(StateTerminating)
+		return true
+	}); err != nil {
+		return err
+	}
+
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		if err := m.Delete(ctx, r.ID); err != nil {
+			m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
+		}
+	}()
+	return nil
 }

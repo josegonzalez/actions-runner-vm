@@ -1,0 +1,276 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+type execCall struct {
+	cmd   []string
+	stdin string
+}
+
+// fakeBackend records calls. Methods the manager does not use panic.
+type fakeBackend struct {
+	types.Backend
+	mu        sync.Mutex
+	execs     []execCall
+	deleted   []string
+	createErr error
+	onStart   func()
+}
+
+func (b *fakeBackend) Get(name string) (types.Backend, error) { return b.asBackend(), nil }
+
+// backendView exposes a fakeBackend as a types.Backend, whose Get differs.
+type backendView struct {
+	types.Backend
+	f *fakeBackend
+}
+
+func (b *fakeBackend) asBackend() types.Backend { return backendView{f: b} }
+
+func (v backendView) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
+	if v.f.createErr != nil {
+		return nil, v.f.createErr
+	}
+	return &types.Instance{ID: spec.Name}, nil
+}
+
+func (v backendView) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
+	return nil
+}
+
+func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
+	call := execCall{cmd: cmd}
+	if stdin != nil {
+		data, _ := io.ReadAll(stdin)
+		call.stdin = string(data)
+	}
+	v.f.mu.Lock()
+	v.f.execs = append(v.f.execs, call)
+	v.f.mu.Unlock()
+	if cmd[2] == startScript && v.f.onStart != nil {
+		v.f.onStart()
+	}
+	return &types.ExecResult{}, nil
+}
+
+func (v backendView) Delete(ctx context.Context, id string, force bool) error {
+	v.f.mu.Lock()
+	defer v.f.mu.Unlock()
+	v.f.deleted = append(v.f.deleted, id)
+	return nil
+}
+
+type fakeGitHub struct {
+	known   map[string]bool
+	removed []int64
+	err     error
+}
+
+func (g *fakeGitHub) RunnerExists(ctx context.Context, name string) (bool, error) {
+	return g.known[name], g.err
+}
+
+func (g *fakeGitHub) RemoveRunner(ctx context.Context, id int64) error {
+	g.removed = append(g.removed, id)
+	return nil
+}
+
+func setupLifecycle(t *testing.T) (*Manager, *store.Store, *fakeBackend, *fakeGitHub) {
+	t.Helper()
+	m, s := setupManagerTest(t)
+	t.Cleanup(func() { s.Close() })
+	b, gh := &fakeBackend{}, &fakeGitHub{known: map[string]bool{}}
+	m.backends, m.ghClient, m.runnerVersion = b, gh, "9.9.9"
+	return m, s, b, gh
+}
+
+func fakeJIT(ctx context.Context, name string) (*types.JITConfig, error) {
+	return &types.JITConfig{RunnerID: 42, Encoded: "secret"}, nil
+}
+
+func create(t *testing.T, m *Manager) *Runner {
+	t.Helper()
+	id, err := m.CreateRunner(context.Background(), "test-pool", fakeJIT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.wg.Wait()
+	return m.Get(id)
+}
+
+func addStored(t *testing.T, s *store.Store, name string, state State, age time.Duration) {
+	t.Helper()
+	at := time.Now().Add(-age)
+	if err := s.CreateRunner(&store.Runner{ID: name, Name: name, PoolID: "test-pool", BackendType: "b", State: string(state), CreatedAt: at, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCreateRunnerPassesJITConfigOverStdin(t *testing.T) {
+	m, _, b, _ := setupLifecycle(t)
+	r := create(t, m)
+
+	if r.State != StateIdle || r.GitHubRunnerID != 42 || r.InstanceID != r.Name {
+		t.Errorf("Unexpected runner: %+v", r)
+	}
+	if len(b.execs) != 2 {
+		t.Fatalf("Expected an install and a start command, got %d", len(b.execs))
+	}
+	if !slices.Contains(b.execs[0].cmd, "9.9.9") {
+		t.Errorf("Expected the runner version in %q", b.execs[0].cmd)
+	}
+	if b.execs[1].stdin != "secret\n" {
+		t.Errorf("Expected the JIT config on stdin, got %q", b.execs[1].stdin)
+	}
+	for _, call := range b.execs {
+		if strings.Contains(strings.Join(call.cmd, " "), "secret") {
+			t.Error("Expected the JIT config to stay out of the arguments")
+		}
+	}
+}
+
+func TestCreateRunnerFailureBacksOff(t *testing.T) {
+	m, _, b, _ := setupLifecycle(t)
+	b.createErr = errors.New("no such image")
+	r := create(t, m)
+
+	if r.State != StateFailed || !strings.Contains(r.ErrorMessage, "no such image") {
+		t.Errorf("Unexpected runner: %+v", r)
+	}
+	if !m.poolMgr.BackingOff("test-pool") {
+		t.Error("Expected the pool to back off")
+	}
+}
+
+func TestJobLifecycle(t *testing.T) {
+	m, s, b, _ := setupLifecycle(t)
+	r := create(t, m)
+	event := types.JobEvent{RequestID: 5, RunnerName: r.Name, JobName: "build", Repository: "o/r"}
+
+	// Messages can be delivered more than once
+	for range 2 {
+		if err := m.JobStarted(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := m.Get(r.ID); got.State != StateBusy || got.CurrentJobID != 5 {
+		t.Errorf("Expected a busy runner, got %+v", got)
+	}
+
+	event.Result = "succeeded"
+	for range 2 {
+		if err := m.JobCompleted(context.Background(), event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.wg.Wait()
+
+	if m.Get(r.ID) != nil {
+		t.Error("Expected the runner to be deleted")
+	}
+	if !slices.Equal(b.deleted, []string{r.Name}) {
+		t.Errorf("Expected the instance to be deleted once, got %v", b.deleted)
+	}
+	jobs, err := s.ListJobs(time.Now().Add(-time.Hour), "test-pool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || jobs[0].Status != "completed" || jobs[0].Result.String != "succeeded" || jobs[0].RunnerID.String != r.ID {
+		t.Errorf("Unexpected jobs: %+v", jobs)
+	}
+
+	// A late start message must not revive the job
+	if err := m.JobStarted(event); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJobStartedBeforeRunnerIsIdle(t *testing.T) {
+	m, s, b, _ := setupLifecycle(t)
+	b.onStart = func() {
+		runners, _ := s.ListRunners("", "")
+		m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: runners[0].Name})
+	}
+	if r := create(t, m); r.State != StateBusy {
+		t.Errorf("Expected the runner to stay busy, got %s", r.State)
+	}
+}
+
+func TestJobCompletedWithoutRunner(t *testing.T) {
+	m, _, b, _ := setupLifecycle(t)
+	for _, name := range []string{"", "unknown"} {
+		if err := m.JobCompleted(context.Background(), types.JobEvent{RequestID: 1, RunnerName: name}); err != nil {
+			t.Errorf("Unexpected error for %q: %v", name, err)
+		}
+	}
+	if len(b.deleted) != 0 {
+		t.Errorf("Expected nothing to be deleted, got %v", b.deleted)
+	}
+}
+
+func TestDeleteAfterRestart(t *testing.T) {
+	m, s, b, gh := setupLifecycle(t)
+	r := create(t, m)
+	gh.known[r.Name] = true
+
+	restarted := NewManager(s, b, gh, m.poolMgr, Options{}, m.log)
+	if err := restarted.Delete(context.Background(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.deleted, []string{r.Name}) || !slices.Equal(gh.removed, []int64{42}) {
+		t.Errorf("Expected instance and registration to be removed, got %v and %v", b.deleted, gh.removed)
+	}
+}
+
+func TestReconcile(t *testing.T) {
+	m, s, _, gh := setupLifecycle(t)
+	addStored(t, s, "gone", StateBusy, time.Hour)
+	addStored(t, s, "known", StateBusy, time.Hour)
+	addStored(t, s, "recent", StateIdle, 0)
+	gh.known["known"] = true
+
+	gh.err = errors.New("unavailable")
+	m.reconcile(context.Background())
+	if m.Get("gone") == nil {
+		t.Error("Expected runners to be kept when GitHub is unavailable")
+	}
+
+	gh.err = nil
+	m.reconcile(context.Background())
+	if m.Get("gone") != nil {
+		t.Error("Expected the unknown runner to be deleted")
+	}
+	if m.Get("known") == nil || m.Get("recent") == nil {
+		t.Error("Expected the known and recent runners to be kept")
+	}
+}
+
+func TestStartRemovesInterruptedRunners(t *testing.T) {
+	m, s, _, _ := setupLifecycle(t)
+	addStored(t, s, "interrupted", StateProvisioning, time.Minute)
+	addStored(t, s, "idle", StateIdle, time.Minute)
+
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m.Stop()
+
+	if m.Get("interrupted") != nil {
+		t.Error("Expected the interrupted runner to be removed")
+	}
+	if m.Get("idle") == nil {
+		t.Error("Expected the idle runner to be kept")
+	}
+}

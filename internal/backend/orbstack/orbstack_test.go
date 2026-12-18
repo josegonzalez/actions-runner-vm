@@ -2,6 +2,7 @@ package orbstack
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -75,5 +76,12 @@ func TestCreateArgs(t *testing.T) {
 	args = createArgs(types.InstanceSpec{Name: "m", Image: "ubuntu:22.04", Arch: "arm64"})
 	if args[2] != "arm64" {
 		t.Errorf("Expected arch=arm64, got %s", args[2])
+	}
+}
+
+func TestRunArgs(t *testing.T) {
+	got := strings.Join(runArgs("machine", "echo", "ready"), " ")
+	if want := "run -m machine -u root echo ready"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
 	}
 }

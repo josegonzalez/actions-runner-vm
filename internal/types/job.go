@@ -1,22 +1,32 @@
 // Package types contains shared types.
 package types
 
-// Job represents a job to be dispatched.
-type Job struct {
-	ID           int64
-	GitHubJobID  int64
-	GitHubRunID  int64
-	Labels       []string
-	Repository   string
-	WorkflowName string
-	JobName      string
-	JITConfig    string
+import (
+	"context"
+	"time"
+)
+
+// JobEvent describes a workflow job that started or completed on a runner.
+type JobEvent struct {
+	RequestID   int64 // Identifies the job's assignment to a scale set
+	RunID       int64
+	RunnerName  string // Empty when the job never reached a runner
+	Labels      []string
+	Repository  string
+	WorkflowRef string
+	JobName     string
+	Result      string // Only set on completion
+	QueuedAt    time.Time
+	AssignedAt  time.Time
+	FinishedAt  time.Time
 }
 
-// JobDispatcher is an interface for dispatching jobs.
-type JobDispatcher interface {
-	Dispatch(job *Job)
-	CompleteJob(jobID int64)
-	GetActiveJobs() int
-	GetQueueSize() int
+// JITConfig is a just-in-time configuration that registers a single runner.
+// Encoded is a secret until the runner has used it.
+type JITConfig struct {
+	RunnerID int64
+	Encoded  string
 }
+
+// JITConfigurer creates the just-in-time configuration for a named runner.
+type JITConfigurer func(ctx context.Context, runnerName string) (*JITConfig, error)

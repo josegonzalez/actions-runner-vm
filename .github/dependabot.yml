@@ -19,3 +19,9 @@ updates:
     directory: /internal/backend/docker/testdata
     schedule:
       interval: weekly
+
+  # Default Actions runner version
+  - package-ecosystem: docker
+    directory: /internal/runner/version
+    schedule:
+      interval: weekly

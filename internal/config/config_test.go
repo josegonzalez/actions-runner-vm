@@ -723,3 +723,35 @@ pools:
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
+
+func TestValidateRunnerOptions(t *testing.T) {
+	base := func() *Config {
+		c := &Config{
+			GitHub:   GitHubConfig{AppID: 1, InstallationID: 1, PrivateKey: "k", Scope: ScopeConfig{Type: "organization", Name: "o"}},
+			Backends: []BackendConfig{{Name: "b", Type: "docker"}},
+			Pools:    []PoolConfig{{Name: "p", Backend: "b", Labels: []string{"linux"}, MinRunners: 2}},
+		}
+		c.setDefaults()
+		return c
+	}
+
+	c := base()
+	c.Global.RunnerVersion = "2.339.1"
+	if err := c.Validate(); err != nil {
+		t.Errorf("Unexpected error: %v", err)
+	}
+	if c.GitHub.ScaleSetPrefix != "arvm" {
+		t.Errorf("Expected the default prefix arvm, got %q", c.GitHub.ScaleSetPrefix)
+	}
+
+	c.Global.RunnerVersion = "2.339.1; reboot"
+	if err := c.Validate(); err == nil {
+		t.Error("Expected an error for an invalid runner version")
+	}
+
+	c = base()
+	c.Pools[0].MinRunners = 11
+	if err := c.Validate(); err == nil {
+		t.Error("Expected an error for min_runners above max_runners")
+	}
+}

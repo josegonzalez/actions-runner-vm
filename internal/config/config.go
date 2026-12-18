@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -29,6 +30,8 @@ type GlobalConfig struct {
 	DataDir              string `yaml:"data_dir" toml:"data_dir" json:"data_dir"`
 	MaxConcurrentRunners int    `yaml:"max_concurrent_runners" toml:"max_concurrent_runners" json:"max_concurrent_runners"`
 	DispatchConcurrency  int    `yaml:"dispatch_concurrency" toml:"dispatch_concurrency" json:"dispatch_concurrency"`
+	// RunnerVersion overrides the default Actions runner version
+	RunnerVersion string `yaml:"runner_version" toml:"runner_version" json:"runner_version"`
 }
 
 // GitHubConfig contains GitHub App authentication settings.
@@ -39,6 +42,9 @@ type GitHubConfig struct {
 	PrivateKey     string      `yaml:"private_key" toml:"private_key" json:"private_key"`
 	Scope          ScopeConfig `yaml:"scope" toml:"scope" json:"scope"`
 	APIURL         string      `yaml:"api_url" toml:"api_url" json:"api_url"`
+	// ScaleSetPrefix starts the names of the scale sets arvm creates. It must
+	// differ between arvm instances that share a scope.
+	ScaleSetPrefix string `yaml:"scale_set_prefix" toml:"scale_set_prefix" json:"scale_set_prefix"`
 }
 
 // ScopeConfig defines the runner scope.
@@ -161,6 +167,9 @@ func (c *Config) setDefaults() {
 	if c.Global.DispatchConcurrency == 0 {
 		c.Global.DispatchConcurrency = 50
 	}
+	if c.GitHub.ScaleSetPrefix == "" {
+		c.GitHub.ScaleSetPrefix = "arvm"
+	}
 	if c.API.Listen == "" {
 		c.API.Listen = "127.0.0.1:8443"
 	}
@@ -194,6 +203,9 @@ func (c *Config) setDefaults() {
 	}
 }
 
+// runnerVersionPattern keeps the version safe to use in the install script.
+var runnerVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
 // Validate checks the configuration for errors.
 func (c *Config) Validate() error {
 	if c.GitHub.AppID == 0 {
@@ -220,6 +232,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Global.DispatchConcurrency < 0 {
 		return fmt.Errorf("global.dispatch_concurrency must not be negative")
+	}
+	if v := c.Global.RunnerVersion; v != "" && !runnerVersionPattern.MatchString(v) {
+		return fmt.Errorf("global.runner_version must look like 2.339.1, got %q", v)
 	}
 
 	if len(c.Backends) == 0 {
@@ -259,6 +274,9 @@ func (c *Config) Validate() error {
 		}
 		if len(p.Labels) == 0 {
 			return fmt.Errorf("pool %s must have at least one label", p.Name)
+		}
+		if p.MinRunners < 0 || p.MinRunners > p.MaxRunners {
+			return fmt.Errorf("pool %s min_runners must be between 0 and max_runners", p.Name)
 		}
 	}
 

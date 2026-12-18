@@ -169,13 +169,22 @@ func (s *Store) CreateRunner(r *Runner) error {
 
 // GetRunner retrieves a runner by ID.
 func (s *Store) GetRunner(id string) (*Runner, error) {
+	return s.getRunnerBy("id", id)
+}
+
+// GetRunnerByName retrieves a runner by name.
+func (s *Store) GetRunnerByName(name string) (*Runner, error) {
+	return s.getRunnerBy("name", name)
+}
+
+func (s *Store) getRunnerBy(column, value string) (*Runner, error) {
 	r := &Runner{}
 	err := s.db.QueryRow(`
 		SELECT id, name, pool_id, backend_type, instance_id, github_runner_id, jit_config,
 		       state, current_job_id, error_message, created_at, updated_at,
 		       started_at, registered_at, busy_at, completed_at
-		FROM runners WHERE id = ?
-	`, id).Scan(
+		FROM runners WHERE `+column+` = ?
+	`, value).Scan(
 		&r.ID, &r.Name, &r.PoolID, &r.BackendType, &r.InstanceID, &r.GitHubRunnerID,
 		&r.JITConfig, &r.State, &r.CurrentJobID, &r.ErrorMessage, &r.CreatedAt,
 		&r.UpdatedAt, &r.StartedAt, &r.RegisteredAt, &r.BusyAt, &r.CompletedAt,
@@ -277,6 +286,24 @@ func (s *Store) CreateJob(j *Job) error {
 	}
 	j.ID = id
 	return nil
+}
+
+// GetJobByGitHubID retrieves the latest job with the given GitHub ID.
+func (s *Store) GetJobByGitHubID(githubJobID int64) (*Job, error) {
+	j := &Job{}
+	err := s.db.QueryRow(`
+		SELECT id, github_job_id, github_run_id, runner_id, pool_id, repository, workflow_name,
+		       job_name, labels, status, queued_at, assigned_at, started_at, completed_at, result
+		FROM jobs WHERE github_job_id = ? ORDER BY id DESC LIMIT 1
+	`, githubJobID).Scan(
+		&j.ID, &j.GitHubJobID, &j.GitHubRunID, &j.RunnerID, &j.PoolID,
+		&j.Repository, &j.WorkflowName, &j.JobName, &j.Labels, &j.Status,
+		&j.QueuedAt, &j.AssignedAt, &j.StartedAt, &j.CompletedAt, &j.Result,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return j, err
 }
 
 // UpdateJob updates a job record.

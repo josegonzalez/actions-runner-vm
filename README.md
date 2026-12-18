@@ -6,7 +6,7 @@ A GitHub Actions runner orchestrator for non-Kubernetes environments. Similar to
 
 - **Multiple Backends**: Support for Orbstack machines, Incus VMs, Incus containers, LXD clusters, Docker, and Firecracker microVMs
 - **GitHub App Authentication**: Secure authentication using GitHub Apps
-- **Scale Set API**: Long-polling for job acquisition (like ARC)
+- **Scale Set API**: Long-polling for job acquisition (like ARC), with one runner scale set per distinct set of pool labels
 - **Pool-based Configuration**: Define runner pools with specific backends, labels, and resource limits
 - **HTTP API**: RESTful API for monitoring and management
 - **CLI Tools**: `arvm` daemon and `arvmctl` management CLI
@@ -32,7 +32,7 @@ make build
 
 ### Requirements
 
-- Go 1.21 or later
+- Go 1.27.3 or later
 - One of the supported backends:
   - [Orbstack](https://orbstack.dev/) (macOS)
   - [Incus](https://linuxcontainers.org/incus/) (Linux)
@@ -135,7 +135,8 @@ jobs:
 | `log_level` | Logging level (trace, debug, info, warn, error) | `info` |
 | `data_dir` | Directory for data storage | `/var/lib/arvm` |
 | `max_concurrent_runners` | Maximum active runners across all pools | `50` |
-| `dispatch_concurrency` | Number of jobs dispatched concurrently | `50` |
+| `dispatch_concurrency` | Number of runners provisioned concurrently | `50` |
+| `runner_version` | GitHub Actions runner version to install | Pinned per release |
 
 ### GitHub Settings
 
@@ -148,6 +149,7 @@ jobs:
 | `scope.type` | `organization` or `repository` | Yes |
 | `scope.name` | Organization name or `owner/repo` | Yes |
 | `api_url` | GitHub API URL (for GHES) | No |
+| `scale_set_prefix` | Start of scale set names, `arvm` by default. Must differ between arvm instances that share a scope | No |
 
 ### Backend Types
 
@@ -174,8 +176,8 @@ jobs:
 | `instance.disk_gb` | Disk size in GB | Backend default (`10` for firecracker) |
 | `instance.nested` | Enable nested containers (incus-container, firecracker) | `false` |
 | `max_runners` | Maximum runners in pool | `10` |
-| `min_runners` | Minimum idle runners | `0` |
-| `ephemeral` | Delete runner after job | `false` |
+| `min_runners` | Runners kept waiting for jobs, within `max_runners` | `0` |
+| `ephemeral` | Runners are always deleted after one job, arvm logs a warning unless this is `true` | `false` |
 
 ### API Authentication Modes
 
@@ -222,7 +224,7 @@ pools:
     ephemeral: true
 ```
 
-When several enabled pools match a job's labels, the job goes to the pool with the most free capacity, so jobs are spread across hosts and spill over when one is full. Each pool's `max_runners` is the limit for that host.
+When several enabled pools have the same labels, a job goes to the pool with the most free capacity, so jobs are spread across hosts and spill over when one is full. Each pool's `max_runners` is the limit for that host.
 
 **Incus cluster.** Alternatively, join the hosts into an [Incus cluster](https://linuxcontainers.org/incus/docs/main/explanation/clustering/) and use a single backend whose `remote` points at the cluster (or no `remote` when arvm runs on a cluster member). Incus decides which member each container is placed on, and the pool's `max_runners` covers the whole cluster. A highly available cluster database needs at least three members.
 
