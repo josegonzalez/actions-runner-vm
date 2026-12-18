@@ -9,7 +9,6 @@ Type=simple
 User=arvm
 Group=arvm
 ExecStart=/usr/local/bin/arvm serve --config /etc/arvm/config.yaml
-ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 LimitNOFILE=65536
