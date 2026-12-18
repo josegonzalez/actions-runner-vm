@@ -213,7 +213,11 @@ func (s *Server) handleListRunners(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeJSON(w, http.StatusOK, runners)
+	response := make([]runnerResponse, 0, len(runners))
+	for _, r := range runners {
+		response = append(response, newRunnerResponse(r))
+	}
+	s.writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleGetRunner(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +230,7 @@ func (s *Server) handleGetRunner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeJSON(w, http.StatusOK, runner)
+	s.writeJSON(w, http.StatusOK, newRunnerResponse(runner))
 }
 
 func (s *Server) handleDeleteRunner(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +338,11 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeJSON(w, http.StatusOK, jobs)
+	response := make([]jobResponse, 0, len(jobs))
+	for _, j := range jobs {
+		response = append(response, newJobResponse(j))
+	}
+	s.writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
