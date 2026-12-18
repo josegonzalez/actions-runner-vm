@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -115,8 +116,27 @@ type dockerContainer struct {
 		StartedAt time.Time `json:"StartedAt"`
 	} `json:"State"`
 	NetworkSettings struct {
+		// IPAddress is only set by Docker versions before 29
 		IPAddress string `json:"IPAddress"`
+		Networks  map[string]struct {
+			IPAddress string `json:"IPAddress"`
+		} `json:"Networks"`
 	} `json:"NetworkSettings"`
+}
+
+// ipAddress returns the container's first address by network name.
+func (c dockerContainer) ipAddress() string {
+	names := make([]string, 0, len(c.NetworkSettings.Networks))
+	for name := range c.NetworkSettings.Networks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if ip := c.NetworkSettings.Networks[name].IPAddress; ip != "" {
+			return ip
+		}
+	}
+	return c.NetworkSettings.IPAddress
 }
 
 func parseInspect(output []byte) (*types.Instance, error) {
@@ -144,7 +164,7 @@ func parseInspect(output []byte) (*types.Instance, error) {
 		ID:         name,
 		Name:       name,
 		Status:     status,
-		IPAddress:  c.NetworkSettings.IPAddress,
+		IPAddress:  c.ipAddress(),
 		CreatedAt:  c.Created,
 		StartedAt:  c.State.StartedAt,
 		BackendRef: name,

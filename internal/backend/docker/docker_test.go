@@ -92,7 +92,7 @@ func TestParseInspect(t *testing.T) {
 		"Name": "/runner",
 		"Created": "2026-11-07T10:00:00Z",
 		"State": {"Status": "running", "StartedAt": "2026-11-07T10:00:01Z"},
-		"NetworkSettings": {"IPAddress": "172.17.0.2"}
+		"NetworkSettings": {"Networks": {"bridge": {"IPAddress": "172.17.0.2"}}}
 	}]`)
 
 	instance, err := parseInspect(output)
@@ -111,6 +111,33 @@ func TestParseInspect(t *testing.T) {
 
 	if _, err := parseInspect([]byte(`[]`)); err == nil {
 		t.Error("Expected error for empty inspect output")
+	}
+}
+
+func TestParseInspectIPAddress(t *testing.T) {
+	cases := []struct {
+		name     string
+		settings string
+		want     string
+	}{
+		{"before docker 29", `{"IPAddress": "172.17.0.2"}`, "172.17.0.2"},
+		{"several networks", `{"Networks": {
+			"c": {"IPAddress": "172.20.0.2"},
+			"b": {"IPAddress": "172.19.0.2"},
+			"a": {"IPAddress": ""}
+		}}`, "172.19.0.2"},
+		{"stopped", `{"Networks": {"bridge": {"IPAddress": ""}}}`, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			instance, err := parseInspect([]byte(`[{"Name": "/runner", "NetworkSettings": ` + c.settings + `}]`))
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if instance.IPAddress != c.want {
+				t.Errorf("Expected IP %q, got %q", c.want, instance.IPAddress)
+			}
+		})
 	}
 }
 
