@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -152,35 +150,26 @@ func TestAPI_ListJobs(t *testing.T) {
 	}
 }
 
-func TestAPI_FollowRunnerLogs(t *testing.T) {
+func TestAPI_RunnerLogs(t *testing.T) {
 	c, s := setupAPI(t)
-	if err := s.AddRunnerLog("r1", "info", "hello from the runner"); err != nil {
+	if err := s.AddRunnerLog("r1", "setup", "hello from the script", 0); err != nil {
 		t.Fatal(err)
 	}
 
-	// FollowRunnerLogs prints to standard output.
-	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer out.Close()
-	stdout := os.Stdout
-	os.Stdout = out
-	err = c.FollowRunnerLogs(context.Background(), "r1")
-	os.Stdout = stdout
+	logs, err := c.GetRunnerLogs(context.Background(), "r1")
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
+	var followed strings.Builder
+	if err := c.FollowRunnerLogs(context.Background(), "r1", &followed); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if !strings.HasSuffix(logs, "[setup] hello from the script\n") || followed.String() != logs {
+		t.Errorf("Unexpected logs: %q and %q", logs, followed.String())
+	}
 
-	if _, err := out.Seek(0, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	got, err := io.ReadAll(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(got), "hello from the runner") {
-		t.Errorf("Expected the stored log, got %q", got)
+	if _, err := c.GetRunnerLogs(context.Background(), "unknown"); err == nil || !strings.Contains(err.Error(), "Runner not found") {
+		t.Errorf("Expected an error for an unknown runner, got %v", err)
 	}
 }
 

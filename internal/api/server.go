@@ -28,6 +28,8 @@ type Server struct {
 	router     *mux.Router
 	// scopes has the scope that each route needs
 	scopes map[*mux.Route]string
+	// closing ends when the server shuts down
+	closing context.Context
 }
 
 // NewServer creates a new API server.
@@ -50,6 +52,18 @@ func NewServer(
 	}
 
 	srv.setupRoutes()
+
+	srv.server = &http.Server{
+		Addr:         cfg.Listen,
+		Handler:      srv.router,
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+	closing, stop := context.WithCancel(context.Background())
+	srv.closing = closing
+	srv.server.RegisterOnShutdown(stop)
+
 	return srv
 }
 
@@ -111,16 +125,13 @@ func (rw *responseWriter) WriteHeader(code int) {
 	rw.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap gives http.ResponseController access to the connection.
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
 // ListenAndServe starts the HTTP server.
 func (s *Server) ListenAndServe() error {
-	s.server = &http.Server{
-		Addr:         s.cfg.Listen,
-		Handler:      s.router,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	}
-
 	s.log.Info().Str("addr", s.cfg.Listen).Msg("Starting API server")
 
 	if s.cfg.TLS.Enabled {
@@ -131,9 +142,6 @@ func (s *Server) ListenAndServe() error {
 
 // Shutdown gracefully shuts down the server.
 func (s *Server) Shutdown(ctx context.Context) error {
-	if s.server == nil {
-		return nil
-	}
 	return s.server.Shutdown(ctx)
 }
 
@@ -190,20 +198,6 @@ func (s *Server) handleDeleteRunner(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) handleGetRunnerLogs(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	id := vars["id"]
-
-	logs, err := s.runnerMgr.GetLogs(r.Context(), id)
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/plain")
-	w.Write([]byte(logs))
 }
 
 func (s *Server) handleListPools(w http.ResponseWriter, r *http.Request) {

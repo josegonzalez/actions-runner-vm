@@ -152,8 +152,8 @@ func TestManagerGetLogs(t *testing.T) {
 		PoolID: "test-pool",
 		State:  "idle",
 	})
-	s.AddRunnerLog("r1", "info", "log line 1")
-	s.AddRunnerLog("r1", "info", "log line 2")
+	s.AddRunnerLog("r1", "info", "log line 1", 0)
+	s.AddRunnerLog("r1", "info", "log line 2", 0)
 
 	logs, err := m.GetLogs(context.Background(), "r1")
 	if err != nil {
@@ -225,13 +225,6 @@ func TestInstallScriptArch(t *testing.T) {
 		if !strings.Contains(installScript, want) {
 			t.Errorf("Expected install script to contain %q", want)
 		}
-	}
-}
-
-func TestStartScriptDetachesOutput(t *testing.T) {
-	want := "nohup ./run.sh >/dev/null 2>&1 </dev/null &"
-	if !strings.Contains(startScript, want) {
-		t.Errorf("Expected start script to contain %q", want)
 	}
 }
 

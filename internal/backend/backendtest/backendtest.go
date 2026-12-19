@@ -211,6 +211,28 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 		}
 	})
 
+	t.Run("background process", func(t *testing.T) {
+		// The Actions runner is started like this, and its output read later
+		start := time.Now()
+		MustExec(t, b, name, "bash", "-c", "nohup sh -c 'echo started; sleep 20; echo done' >/var/log/background.log 2>&1 </dev/null &")
+		if elapsed := time.Since(start); elapsed > 15*time.Second {
+			t.Errorf("Expected Exec to return right away, took %s", elapsed)
+		}
+		deadline := time.Now().Add(time.Minute)
+		for _, want := range []string{"started", "started\ndone"} {
+			for {
+				got := MustExec(t, b, name, "cat", "/var/log/background.log")
+				if strings.HasPrefix(got, want) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("Expected the file to start with %q, got %q", want, got)
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+		}
+	})
+
 	t.Run("copy file", func(t *testing.T) {
 		if err := b.CopyFile(ctx, name, bytes.NewReader([]byte("copied\n")), "/root/copied.txt", 0o640); err != nil {
 			t.Fatalf("CopyFile: %v", err)

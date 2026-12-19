@@ -99,7 +99,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | GET | `/health`, `/api/v1/health` | Check that the server responds. It does not check GitHub or the backends. |
 | GET | `/api/v1/runners` | List runners. Filter with `pool` and `state`. |
 | GET | `/api/v1/runners/{id}` | Get one runner, including why it failed. |
-| GET | `/api/v1/runners/{id}/logs` | Get a runner's stored logs as text. Always empty for now. |
+| GET | `/api/v1/runners/{id}/logs` | Get a [runner's logs](#runner-logs) as text. Follow them with `follow=true`. |
 | DELETE | `/api/v1/runners/{id}` | Delete a runner and its instance. |
 | GET | `/api/v1/pools` | List pools. |
 | GET | `/api/v1/pools/{name}/status` | Count a pool's runners. |
@@ -189,6 +189,44 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 
 Every job has `id`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs.
 
+## Runner logs
+
+Use a runner's logs to see why its setup failed or whether it connected to GitHub:
+
+```bash
+curl http://localhost:8443/api/v1/runners/1f0c6f5e-7a53-4c0e-9b2e-3d1f4a5b6c7d/logs
+```
+
+Example output:
+
+```text
+[2026-12-18T23:10:28Z] [setup] Setting up libicu74:amd64 (74.2-1ubuntu3.1) ...
+[runner] Current runner version: '2.339.1'
+[runner] 2026-12-18 23:10:31Z: Listening for Jobs
+[runner] 2026-12-18 23:10:32Z: Running job: build
+```
+
+Each line starts with where it comes from:
+
+| Source | Content |
+|--------|---------|
+| `setup` | Output of the scripts that install the Actions runner and, with `nested`, Docker. |
+| `error` | Why the runner could not be provisioned, or why its output could not be read. |
+| `console` | Console log of the instance. Only stored when provisioning fails, and empty on Orbstack. |
+| `runner` | Output of the Actions runner. It has its own times. |
+
+- **Job output:** the output of a job's steps is not in these logs. Read it on GitHub.
+- **After deletion:** the logs stay available until their [retention](configuration.md#storage) ends. The request then returns `404 Not Found`, as for a runner that never existed.
+- **Size:** arvm keeps the last 256 KiB of the output of each script, of the console log and of the Actions runner. A line says so if earlier output was cut.
+- **Hidden content:** the just-in-time configuration that registers the runner is replaced by `*`, and control characters by `?`.
+- **Missing output:** arvm reads the Actions runner's output from the instance, and saves it just before it deletes the instance. If the instance does not answer within 10 seconds, it is deleted without saving.
+
+With `follow=true`, the response first has the existing logs and then new lines every few seconds. It ends when the runner is deleted or arvm stops:
+
+```bash
+curl -N "http://localhost:8443/api/v1/runners/1f0c6f5e-7a53-4c0e-9b2e-3d1f4a5b6c7d/logs?follow=true"
+```
+
 ## Find out why a runner failed
 
 A failed runner is kept for about five minutes so that you can look at it. List the failed runners:
@@ -197,7 +235,7 @@ A failed runner is kept for about five minutes so that you can look at it. List 
 curl "http://localhost:8443/api/v1/runners?state=failed"
 ```
 
-The reason is in each runner's `error_message`.
+The reason is in each runner's `error_message`. Its [logs](#runner-logs) also have the output of the setup and the console log, and stay available after the runner is deleted.
 
 ## Metrics
 

@@ -45,14 +45,14 @@ Use these to see what arvm has created and to remove a runner that is stuck.
 | Command | Description |
 |---------|-------------|
 | `arvmctl runner list` | List runners. |
-| `arvmctl runner logs <runner-id>` | Print a runner's stored logs. arvm does not store any yet, so the output is empty. |
+| `arvmctl runner logs <runner-id>` | Print a runner's [logs](http-api.md#runner-logs): the output of its setup and of the Actions runner, but not of the job's steps. Also works after the runner is deleted, until the [retention](configuration.md#storage) ends. |
 | `arvmctl runner delete <runner-id>` | Delete a runner and its instance, even if it is running a job. |
 
 | Flag | Command | Description |
 |------|---------|-------------|
 | `--pool`, `-p` | `runner list` | Only list runners of this pool. |
 | `--state` | `runner list` | Only list runners in this [state](architecture.md#runner-states). |
-| `--follow`, `-f` | `runner logs` | Intended to stream logs. For now it prints the stored logs and exits. |
+| `--follow`, `-f` | `runner logs` | Keep printing new lines until the runner is deleted. Stop with Ctrl-C. |
 
 ```bash
 arvmctl runner list --pool linux-runners --state idle

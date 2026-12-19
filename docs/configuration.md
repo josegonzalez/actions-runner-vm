@@ -150,7 +150,7 @@ logging:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `database.path` | `<data_dir>/state.db` | Path of the database. |
-| `logging.runner_logs.retention_days` | `7` | Days to keep the stored logs of runners. |
+| `logging.runner_logs.retention_days` | `7` | Days to keep the [logs of runners](http-api.md#runner-logs). |
 | `logging.job_history.retention_days` | `30` | Days to keep completed jobs, and events such as runner failures. |
 
 arvm deletes older data when it starts, and then every hour. `0` means the default, and negative values are rejected.

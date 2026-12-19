@@ -109,6 +109,7 @@ func (s *Store) migrate() error {
 			timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
 			level TEXT,
 			message TEXT,
+			skipped INTEGER NOT NULL DEFAULT 0,
 			FOREIGN KEY (runner_id) REFERENCES runners(id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_runner_logs_runner ON runner_logs(runner_id)`,
@@ -138,6 +139,17 @@ func (s *Store) migrate() error {
 	for i, migration := range migrations {
 		if _, err := s.db.Exec(migration); err != nil {
 			return fmt.Errorf("migration %d failed: %w", i, err)
+		}
+	}
+
+	// Databases created by older versions lack this column
+	var found bool
+	if err := s.db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info('runner_logs') WHERE name = 'skipped'`).Scan(&found); err != nil {
+		return fmt.Errorf("failed to inspect runner_logs: %w", err)
+	}
+	if !found {
+		if _, err := s.db.Exec(`ALTER TABLE runner_logs ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("failed to extend runner_logs: %w", err)
 		}
 	}
 
@@ -427,34 +439,75 @@ func (s *Store) CountActiveRunners(poolID string) (int, error) {
 	return count, nil
 }
 
-// AddRunnerLog adds a log entry for a runner.
-func (s *Store) AddRunnerLog(runnerID, level, message string) error {
+// LogLevelRunner marks the output of the Actions runner. A runner has at most
+// one such entry, see SaveRunnerOutput.
+const LogLevelRunner = "runner"
+
+// RunnerLog is a log entry of a runner. Its message can have many lines.
+type RunnerLog struct {
+	ID        int64
+	Timestamp time.Time
+	Level     string
+	Message   string
+	// Skipped is the number of bytes left out before the message.
+	Skipped int64
+}
+
+// AddRunnerLog adds a log entry for a runner. skipped is the number of bytes
+// that were left out before the message.
+func (s *Store) AddRunnerLog(runnerID, level, message string, skipped int64) error {
 	_, err := s.db.Exec(`
-		INSERT INTO runner_logs (runner_id, level, message) VALUES (?, ?, ?)
-	`, runnerID, level, message)
+		INSERT INTO runner_logs (runner_id, level, message, skipped) VALUES (?, ?, ?, ?)
+	`, runnerID, level, message, skipped)
 	return err
 }
 
-// GetRunnerLogs retrieves logs for a runner.
-func (s *Store) GetRunnerLogs(runnerID string, since time.Time) ([]string, error) {
+// SaveRunnerOutput stores the output of the Actions runner. It replaces what
+// was saved before, unless that reaches further, so that saving it more than
+// once does not repeat it. skipped is the number of bytes left out before it.
+func (s *Store) SaveRunnerOutput(runnerID, output string, skipped int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`
+		DELETE FROM runner_logs
+		WHERE runner_id = ? AND level = ? AND skipped + length(CAST(message AS BLOB)) <= ?
+	`, runnerID, LogLevelRunner, skipped+int64(len(output))); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO runner_logs (runner_id, level, message, skipped)
+		SELECT ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM runner_logs WHERE runner_id = ? AND level = ?)
+	`, runnerID, LogLevelRunner, output, skipped, runnerID, LogLevelRunner); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListRunnerLogs returns the log entries of a runner that were added after the
+// entry with the given ID, oldest first. Use 0 to get all of them.
+func (s *Store) ListRunnerLogs(runnerID string, afterID int64) ([]RunnerLog, error) {
 	rows, err := s.db.Query(`
-		SELECT timestamp, level, message FROM runner_logs
-		WHERE runner_id = ? AND julianday(timestamp) >= julianday(?)
-		ORDER BY julianday(timestamp), id
-	`, runnerID, since)
+		SELECT id, timestamp, COALESCE(level, ''), COALESCE(message, ''), skipped FROM runner_logs
+		WHERE runner_id = ? AND id > ?
+		ORDER BY id
+	`, runnerID, afterID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var logs []string
+	var logs []RunnerLog
 	for rows.Next() {
-		var ts time.Time
-		var level, message string
-		if err := rows.Scan(&ts, &level, &message); err != nil {
+		var l RunnerLog
+		if err := rows.Scan(&l.ID, &l.Timestamp, &l.Level, &l.Message, &l.Skipped); err != nil {
 			return nil, err
 		}
-		logs = append(logs, fmt.Sprintf("[%s] [%s] %s", ts.Format(time.RFC3339), level, message))
+		logs = append(logs, l)
 	}
 	return logs, rows.Err()
 }
