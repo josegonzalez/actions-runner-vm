@@ -67,6 +67,11 @@ type Options struct {
 	RunnerVersion string
 	// ProvisionConcurrency limits how many runners are provisioned at once.
 	ProvisionConcurrency int
+	// LogTimeout limits how long reading logs from an instance may take.
+	LogTimeout time.Duration
+	// FollowInterval is how often the logs of a runner are read while they are
+	// followed.
+	FollowInterval time.Duration
 }
 
 // Manager manages runner lifecycle. The store holds the state of runners, so
@@ -79,6 +84,9 @@ type Manager struct {
 	log           *logging.Logger
 	runnerVersion string
 	provisionSem  chan struct{}
+	logTimeout    time.Duration
+	followEvery   time.Duration
+	jitConfigs    sync.Map   // JIT configs by runner ID, to keep them out of logs
 	mu            sync.Mutex // serializes updates of runners and jobs in the store
 	stopCh        chan struct{}
 	running       bool
@@ -97,6 +105,12 @@ func NewManager(
 	if opts.RunnerVersion == "" {
 		opts.RunnerVersion = version.Default
 	}
+	if opts.LogTimeout <= 0 {
+		opts.LogTimeout = 10 * time.Second
+	}
+	if opts.FollowInterval <= 0 {
+		opts.FollowInterval = 2 * time.Second
+	}
 	return &Manager{
 		store:         s,
 		backends:      backends,
@@ -105,6 +119,8 @@ func NewManager(
 		log:           log,
 		runnerVersion: opts.RunnerVersion,
 		provisionSem:  make(chan struct{}, max(1, opts.ProvisionConcurrency)),
+		logTimeout:    opts.LogTimeout,
+		followEvery:   opts.FollowInterval,
 		stopCh:        make(chan struct{}),
 	}
 }
@@ -280,8 +296,13 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 		if err := m.provisionRunner(ctx, runnerID, runnerName, p.Config, jit); err != nil {
 			m.failRunner(runnerID, err.Error())
 			// A runner deleted meanwhile or a shutdown says nothing about the pool
-			if r, getErr := m.store.GetRunner(runnerID); ctx.Err() == nil && getErr == nil && r != nil && r.State == string(StateFailed) {
+			r, getErr := m.store.GetRunner(runnerID)
+			if getErr == nil && r == nil {
+				m.jitConfigs.Delete(runnerID)
+			}
+			if ctx.Err() == nil && getErr == nil && r != nil && r.State == string(StateFailed) {
 				m.poolMgr.ProvisionFailed(poolName)
+				m.saveConsole(ctx, r)
 			}
 			return
 		}
@@ -325,7 +346,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, p config
 	if err := b.WaitForReady(ctx, instance.ID, 5*time.Minute); err != nil {
 		return fmt.Errorf("instance not ready: %w", err)
 	}
-	if err := m.installRunner(ctx, b, instance.ID, p.Instance.Nested); err != nil {
+	if err := m.installRunner(ctx, b, id, instance.ID, p.Instance.Nested); err != nil {
 		return fmt.Errorf("failed to install runner: %w", err)
 	}
 
@@ -334,6 +355,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, p config
 	if err != nil {
 		return fmt.Errorf("failed to register runner: %w", err)
 	}
+	m.jitConfigs.Store(id, jitConfig.Encoded)
 	deleted := false
 	if err := m.update(id, func(r *store.Runner) bool {
 		r.GitHubRunnerID = sql.NullInt64{Int64: jitConfig.RunnerID, Valid: true}
@@ -392,40 +414,49 @@ tar xzf "./${RUNNER_TARBALL}"
 ./bin/installdependencies.sh || true
 `
 
-func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, nested bool) error {
+func (m *Manager) installRunner(ctx context.Context, b types.Backend, runnerID, instanceID string, nested bool) error {
 	// Install Docker for nested containers
 	if nested {
-		result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", dockerInstallScript}, nil)
-		if err != nil {
-			return fmt.Errorf("docker install script failed: %w", err)
-		}
-		if result.ExitCode != 0 {
-			return fmt.Errorf("docker install script failed with exit code %d: %s", result.ExitCode, result.Stderr)
+		if err := m.runSetup(ctx, b, runnerID, instanceID, "docker install script", []string{"bash", "-c", dockerInstallScript}); err != nil {
+			return err
 		}
 	}
 
 	// Download and install runner
-	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", installScript, "install", m.runnerVersion}, nil)
+	return m.runSetup(ctx, b, runnerID, instanceID, "install script", []string{"bash", "-c", installScript, "install", m.runnerVersion})
+}
+
+// runSetup runs a script that prepares an instance and stores its output.
+func (m *Manager) runSetup(ctx context.Context, b types.Backend, runnerID, instanceID, name string, cmd []string) error {
+	result, err := b.Exec(ctx, instanceID, cmd, nil)
 	if err != nil {
-		return fmt.Errorf("install script failed: %w", err)
+		return fmt.Errorf("%s failed: %w", name, err)
 	}
 	if result.ExitCode != 0 {
-		return fmt.Errorf("install script failed with exit code %d: %s", result.ExitCode, result.Stderr)
+		// The error has the rest of the output
+		m.addLog(runnerID, logLevelSetup, result.Stdout)
+		return fmt.Errorf("%s failed with exit code %d: %s", name, result.ExitCode, result.Stderr)
 	}
-
+	m.addLog(runnerID, logLevelSetup, joinOutput(result.Stdout, result.Stderr))
 	return nil
 }
 
+// runnerLogPath is the file in an instance that has the runner's output.
+const runnerLogPath = "/var/log/arvm-runner.log"
+
 // startScript starts the runner in the background. It reads the JIT config from
-// stdin to keep it out of process arguments. The runner's output is detached so
-// that exec transports such as SSH return instead of waiting on the runner.
+// stdin to keep it out of process arguments. The runner's output goes to a file
+// so that exec transports such as SSH return instead of waiting on the runner.
+// The runner also starts if that file cannot be written.
 const startScript = `#!/bin/bash
 set -e
 read -r ACTIONS_RUNNER_INPUT_JITCONFIG
 export ACTIONS_RUNNER_INPUT_JITCONFIG
 export RUNNER_ALLOW_RUNASROOT=1
+RUNNER_LOG=` + runnerLogPath + `
+{ : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
 cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
-nohup ./run.sh >/dev/null 2>&1 </dev/null &
+nohup ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
 func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID, jitConfig string) error {
@@ -464,6 +495,7 @@ func (m *Manager) updateLocked(id string, change func(r *store.Runner) bool) err
 }
 
 func (m *Manager) failRunner(runnerID string, message string) {
+	message = cleanOutput(message, m.jitConfig(runnerID))
 	m.log.Error().Str("runner", runnerID).Msg(message)
 
 	// Record the reason so it stays visible after the runner is cleaned up
@@ -471,6 +503,7 @@ func (m *Manager) failRunner(runnerID string, message string) {
 	if err := m.store.AddEvent("runner_failed", "runner", runnerID, string(data), "system"); err != nil {
 		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to record runner failure")
 	}
+	m.addLog(runnerID, logLevelError, message)
 
 	if err := m.update(runnerID, func(r *store.Runner) bool {
 		if r.State == string(StateTerminating) {
@@ -496,9 +529,12 @@ func (m *Manager) forceCleanup(ctx context.Context, runnerID string) {
 	m.deregister(ctx, r)
 	if err := m.store.DeleteRunner(runnerID); err != nil {
 		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to delete runner record")
+		return
 	}
+	m.jitConfigs.Delete(runnerID)
 }
 
+// deleteInstance deletes a runner's instance after saving the runner's output.
 func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner) error {
 	if r.InstanceID.String == "" {
 		return nil
@@ -507,6 +543,7 @@ func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner) error {
 	if err != nil {
 		return err
 	}
+	m.saveOutput(ctx, r)
 	return b.Delete(ctx, r.InstanceID.String, true)
 }
 
@@ -590,18 +627,10 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	if err := m.store.DeleteRunner(id); err != nil {
 		return fmt.Errorf("failed to delete runner record: %w", err)
 	}
+	m.jitConfigs.Delete(id)
 
 	m.log.Info().Str("runner", id).Msg("Runner deleted")
 	return nil
-}
-
-// GetLogs returns logs for a runner.
-func (m *Manager) GetLogs(ctx context.Context, id string) (string, error) {
-	logs, err := m.store.GetRunnerLogs(id, time.Time{})
-	if err != nil {
-		return "", err
-	}
-	return strings.Join(logs, "\n"), nil
 }
 
 // JobStarted records a job and marks its runner as busy. It can be called more

@@ -3,6 +3,8 @@ package arvmctl
 import (
 	"encoding/json"
 	"fmt"
+	"os/signal"
+	"syscall"
 
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
@@ -69,7 +71,13 @@ func runRunnerList(cmd *cobra.Command, args []string) error {
 func runRunnerLogs(cmd *cobra.Command, args []string) error {
 	c := client.New(serverURL, apiToken)
 	if runnerLogsFollow {
-		return c.FollowRunnerLogs(cmd.Context(), args[0])
+		// Ctrl-C is the normal way to stop following
+		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := c.FollowRunnerLogs(ctx, args[0], cmd.OutOrStdout()); err != nil && ctx.Err() == nil {
+			return fmt.Errorf("failed to follow runner logs: %w", err)
+		}
+		return nil
 	}
 	logs, err := c.GetRunnerLogs(cmd.Context(), args[0])
 	if err != nil {

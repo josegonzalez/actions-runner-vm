@@ -329,15 +329,15 @@ func TestRunnerLogs(t *testing.T) {
 	defer s.Close()
 
 	// Add logs
-	if err := s.AddRunnerLog("runner-1", "info", "Starting"); err != nil {
+	if err := s.AddRunnerLog("runner-1", "info", "Starting", 0); err != nil {
 		t.Fatalf("Failed to add log: %v", err)
 	}
-	if err := s.AddRunnerLog("runner-1", "debug", "Processing"); err != nil {
+	if err := s.AddRunnerLog("runner-1", "debug", "Processing", 0); err != nil {
 		t.Fatalf("Failed to add log: %v", err)
 	}
 
 	// Get logs
-	logs, err := s.GetRunnerLogs("runner-1", time.Time{})
+	logs, err := s.ListRunnerLogs("runner-1", 0)
 	if err != nil {
 		t.Fatalf("Failed to get logs: %v", err)
 	}
@@ -386,14 +386,14 @@ func TestCleanupOldData(t *testing.T) {
 	}
 
 	// Add recent log
-	s.AddRunnerLog("runner-1", "info", "recent message")
+	s.AddRunnerLog("runner-1", "info", "recent message", 0)
 
 	// Cleanup with 7 day retention
 	if err := s.CleanupOldData(context.Background(), 7, 30); err != nil {
 		t.Fatalf("Failed to cleanup: %v", err)
 	}
 
-	logs, _ := s.GetRunnerLogs("runner-1", time.Time{})
+	logs, _ := s.ListRunnerLogs("runner-1", 0)
 	if len(logs) != 1 {
 		t.Errorf("Expected 1 log after cleanup, got %d", len(logs))
 	}
@@ -599,27 +599,91 @@ func TestListRunners_TimeZones(t *testing.T) {
 	}
 }
 
-func TestGetRunnerLogs_TimeZones(t *testing.T) {
+func TestListRunnerLogs_PagesByID(t *testing.T) {
 	s := newTestStore(t)
-
-	// The last two have the same time, so they stay in the order of insertion
-	for i, timestamp := range []string{"2026-03-10 12:00:00", "2026-03-11 02:01:00+14:00", "2026-03-10 00:02:00-12:00", "2026-03-10 12:02:00"} {
-		mustExec(t, s, `INSERT INTO runner_logs (runner_id, level, message, timestamp) VALUES ('r', 'info', ?, ?)`, i, timestamp)
+	for _, message := range []string{"a\nb", "c", "d"} {
+		if err := s.AddRunnerLog("r", "setup", message, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddRunnerLog("other", "setup", "x", 0); err != nil {
+		t.Fatal(err)
 	}
 
-	for _, zone := range testZones {
-		logs, err := s.GetRunnerLogs("r", time.Date(2026, 3, 10, 12, 1, 0, 0, time.UTC).In(zone))
+	logs, err := s.ListRunnerLogs("r", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 3 || logs[0].Message != "a\nb" || time.Since(logs[0].Timestamp).Abs() > time.Minute {
+		t.Fatalf("Unexpected logs: %+v", logs)
+	}
+
+	// Entries of the same second are not lost
+	logs, err = s.ListRunnerLogs("r", logs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 2 || logs[0].Message != "c" || logs[1].Message != "d" {
+		t.Errorf("Unexpected logs: %+v", logs)
+	}
+}
+
+func TestSaveRunnerOutput(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.AddRunnerLog("r", "setup", "installed", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		output      string
+		skipped     int64
+		want        string
+		wantSkipped int64
+	}{
+		{"one\n", 0, "one\n", 0},
+		{"one\n", 0, "one\n", 0},
+		{"one\ntwo é\n", 0, "one\ntwo é\n", 0},
+		// An earlier read that is saved later
+		{"one\ntwo\n", 0, "one\ntwo é\n", 0},
+		{"three\n", 11, "three\n", 11},
+	}
+	for _, tt := range tests {
+		if err := s.SaveRunnerOutput("r", tt.output, tt.skipped); err != nil {
+			t.Fatal(err)
+		}
+		logs, err := s.ListRunnerLogs("r", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{
-			"[2026-03-11T02:01:00+14:00] [info] 1",
-			"[2026-03-10T00:02:00-12:00] [info] 2",
-			"[2026-03-10T12:02:00Z] [info] 3",
+		if len(logs) != 2 || logs[1].Message != tt.want || logs[1].Skipped != tt.wantSkipped {
+			t.Errorf("After saving %q: unexpected logs: %+v", tt.output, logs)
 		}
-		if !reflect.DeepEqual(logs, want) {
-			t.Errorf("since in %s: expected %v, got %v", zone, want, logs)
+	}
+}
+
+func TestNew_ExtendsOldRunnerLogs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, "ALTER TABLE runner_logs DROP COLUMN skipped")
+	mustExec(t, s, "INSERT INTO runner_logs (runner_id, message) VALUES ('r', 'old')")
+	s.Close()
+
+	for range 2 {
+		s, err = New(path)
+		if err != nil {
+			t.Fatal(err)
 		}
+		logs, err := s.ListRunnerLogs("r", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(logs) != 1 || logs[0].Message != "old" || logs[0].Skipped != 0 {
+			t.Errorf("Unexpected logs: %+v", logs)
+		}
+		s.Close()
 	}
 }
 

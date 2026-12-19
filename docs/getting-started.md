@@ -126,7 +126,7 @@ The job's log shows a hostname such as `arvm-linux-runners-7eff97b0`. arvm delet
 
 - **Labels:** every label in `runs-on` must be among the pool's `labels`.
 - **Access:** a `Lost connection to the scale set` error in the arvm log can mean that the app lacks a permission or is not installed on the scope.
-- **Provisioning:** a failed runner stays listed as `failed` for about five minutes, and the arvm log has the reason.
+- **Provisioning:** a failed runner stays listed as `failed` for about five minutes, and the arvm log has the reason. [`arvmctl runner logs`](command-reference.md#runners) shows the output of its setup.
 - **Runner group:** for organizations, the default runner group must allow the repository.
 
 ## See also

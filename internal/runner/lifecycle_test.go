@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -27,6 +28,10 @@ type fakeBackend struct {
 	deleted   []string
 	createErr error
 	onStart   func()
+	// results has the answers of setup commands, by script
+	results map[string]*types.ExecResult
+	// instance answers reads of logs and deletions
+	instance backendtest.Fake
 }
 
 func (b *fakeBackend) Get(name string) (types.Backend, error) { return b.asBackend(), nil }
@@ -51,6 +56,9 @@ func (v backendView) WaitForReady(ctx context.Context, id string, timeout time.D
 }
 
 func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
+	if cmd[2] == readLogScript {
+		return v.f.instance.Exec(ctx, id, cmd, stdin)
+	}
 	call := execCall{cmd: cmd}
 	if stdin != nil {
 		data, _ := io.ReadAll(stdin)
@@ -62,10 +70,20 @@ func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io
 	if cmd[2] == startScript && v.f.onStart != nil {
 		v.f.onStart()
 	}
+	if result := v.f.results[cmd[2]]; result != nil {
+		return result, nil
+	}
 	return &types.ExecResult{}, nil
 }
 
+func (v backendView) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
+	return v.f.instance.GetLogs(ctx, id, since)
+}
+
 func (v backendView) Delete(ctx context.Context, id string, force bool) error {
+	if err := v.f.instance.Delete(ctx, id, force); err != nil {
+		return err
+	}
 	v.f.mu.Lock()
 	defer v.f.mu.Unlock()
 	v.f.deleted = append(v.f.deleted, id)

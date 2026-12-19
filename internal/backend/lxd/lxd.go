@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/lxc"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -164,29 +165,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin io.Reader) (*types.ExecResult, error) {
 	args := append([]string{"exec", b.instanceName(id), "--"}, cmdArgs...)
 	cmd := b.lxcCmd(ctx, args...)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if stdin != nil {
-		cmd.Stdin = stdin
-	}
-
-	err := cmd.Run()
-	exitCode := 0
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		} else {
-			return nil, err
-		}
-	}
-
-	return &types.ExecResult{
-		Stdout:   stdout.String(),
-		Stderr:   stderr.String(),
-		ExitCode: exitCode,
-	}, nil
+	return cli.Run(ctx, cmd, stdin)
 }
 
 func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
@@ -220,11 +199,11 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 
 func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
 	cmd := b.lxcCmd(ctx, "console", b.instanceName(id), "--show-log")
-	output, err := cmd.Output()
+	logs, err := cli.Logs(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get console log: %w", err)
 	}
-	return io.NopCloser(bytes.NewReader(output)), nil
+	return logs, nil
 }
 
 func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {

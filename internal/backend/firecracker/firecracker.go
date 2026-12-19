@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -847,29 +848,7 @@ func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin i
 	}
 
 	cmd := exec.CommandContext(ctx, "ssh", sshArgs(b.keyPath(), m.GuestIP, cmdArgs)...)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if stdin != nil {
-		cmd.Stdin = stdin
-	}
-
-	err = cmd.Run()
-	exitCode := 0
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		} else {
-			return nil, err
-		}
-	}
-
-	return &types.ExecResult{
-		Stdout:   stdout.String(),
-		Stderr:   stderr.String(),
-		ExitCode: exitCode,
-	}, nil
+	return cli.Run(ctx, cmd, stdin)
 }
 
 func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {

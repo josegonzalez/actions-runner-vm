@@ -139,7 +139,7 @@ Each VM writes its serial console to a log, which shows kernel and boot problems
 <data_dir>/instances/<runner name>/console.log
 ```
 
-The log is deleted with the VM. A VM whose runner failed to start is kept for about five minutes, so copy the log within that time.
+The log is deleted with the VM. If a runner could not be provisioned, arvm keeps the end of it in the [runner's logs](http-api.md#runner-logs).
 
 ## See also
 

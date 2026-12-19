@@ -68,6 +68,16 @@ If a job is canceled while its runner starts, the runner stays idle and takes th
 
 `draining` and `completed` also exist in the code, but are not used.
 
+## Runner logs
+
+The [logs of a runner](http-api.md#runner-logs) must outlive its instance, but reading every instance all the time would be wasteful:
+
+- arvm stores the output of the install scripts and provisioning errors in its database as they happen. If provisioning fails, it adds the console log.
+- The Actions runner writes its output to `/var/log/arvm-runner.log` in the instance. arvm reads that file when someone asks for the logs, and every two seconds while someone follows them.
+- Just before arvm deletes an instance, it saves the end of that file in the database. An instance that does not answer within 10 seconds is deleted without saving.
+
+Jobs can change anything in their instance, including that file. arvm therefore limits how much it reads, and replaces characters that could control a terminal.
+
 ## Cleaning up
 
 A missed message or a crash must not leave instances behind, so arvm does not rely on GitHub's messages alone. It saves every runner in its SQLite database, and checks them at startup and every minute:

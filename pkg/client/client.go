@@ -2,10 +2,10 @@
 package client
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -97,6 +97,11 @@ func New(baseURL, token string) *Client {
 // in path must be escaped with url.PathEscape. The query is separate because
 // joining paths would escape its question mark.
 func (c *Client) doRequest(ctx context.Context, method, path string, query url.Values, body io.Reader) (*http.Response, error) {
+	return c.doRequestWith(ctx, c.httpClient, method, path, query, body)
+}
+
+// doRequestWith is doRequest with another HTTP client.
+func (c *Client) doRequestWith(ctx context.Context, httpClient *http.Client, method, path string, query url.Values, body io.Reader) (*http.Response, error) {
 	u, err := url.Parse(c.baseURL)
 	if err != nil {
 		return nil, err
@@ -114,7 +119,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, query url.V
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	return c.httpClient.Do(req)
+	return httpClient.Do(req)
 }
 
 // ListRunners returns a list of runners.
@@ -172,7 +177,7 @@ func (c *Client) GetRunnerLogs(ctx context.Context, id string) (string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("unexpected status: %s", resp.Status)
+		return "", statusError(resp)
 	}
 
 	data, err := io.ReadAll(resp.Body)
@@ -182,23 +187,31 @@ func (c *Client) GetRunnerLogs(ctx context.Context, id string) (string, error) {
 	return string(data), nil
 }
 
-// FollowRunnerLogs follows runner logs in real-time.
-func (c *Client) FollowRunnerLogs(ctx context.Context, id string) error {
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/runners/"+url.PathEscape(id)+"/logs", url.Values{"follow": {"true"}}, nil)
+// FollowRunnerLogs writes the logs of a runner to w, first what exists and then
+// what is added. It returns once the runner is gone or the server shuts down,
+// or with an error when ctx ends.
+func (c *Client) FollowRunnerLogs(ctx context.Context, id string, w io.Writer) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	// The client's timeout includes reading the body, which has no end here.
+	// Only apply it until the server answers.
+	httpClient := *c.httpClient
+	httpClient.Timeout = 0
+	timer := time.AfterFunc(c.httpClient.Timeout, func() { cancel(errors.New("timeout waiting for the server")) })
+	resp, err := c.doRequestWith(ctx, &httpClient, http.MethodGet, "/api/v1/runners/"+url.PathEscape(id)+"/logs", url.Values{"follow": {"true"}}, nil)
+	timer.Stop()
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status: %s", resp.Status)
+		return statusError(resp)
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
-	for scanner.Scan() {
-		fmt.Println(scanner.Text())
-	}
-	return scanner.Err()
+	_, err = io.Copy(w, resp.Body)
+	return err
 }
 
 // DeleteRunner force terminates a runner.

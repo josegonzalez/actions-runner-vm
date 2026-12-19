@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -140,7 +141,7 @@ func TestFollowRunnerLogs(t *testing.T) {
 	server, last := requestRecorder(t, "")
 
 	c := New(server.URL, "")
-	if err := c.FollowRunnerLogs(context.Background(), "r1"); err != nil {
+	if err := c.FollowRunnerLogs(context.Background(), "r1", io.Discard); err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
 	checkRequest(t, last(), "/api/v1/runners/r1/logs", url.Values{"follow": {"true"}})
@@ -171,7 +172,7 @@ func TestPathEscaping(t *testing.T) {
 	}{
 		{"GetRunner", func(c *Client) error { _, err := c.GetRunner(context.Background(), id); return err }, "/api/v1/runners/" + escaped},
 		{"GetRunnerLogs", func(c *Client) error { _, err := c.GetRunnerLogs(context.Background(), id); return err }, "/api/v1/runners/" + escaped + "/logs"},
-		{"FollowRunnerLogs", func(c *Client) error { return c.FollowRunnerLogs(context.Background(), id) }, "/api/v1/runners/" + escaped + "/logs?follow=true"},
+		{"FollowRunnerLogs", func(c *Client) error { return c.FollowRunnerLogs(context.Background(), id, io.Discard) }, "/api/v1/runners/" + escaped + "/logs?follow=true"},
 		{"DeleteRunner", func(c *Client) error { return c.DeleteRunner(context.Background(), id) }, "/api/v1/runners/" + escaped},
 		{"GetPoolStatus", func(c *Client) error { _, err := c.GetPoolStatus(context.Background(), id); return err }, "/api/v1/pools/" + escaped + "/status"},
 		{"EnablePool", func(c *Client) error { return c.EnablePool(context.Background(), id) }, "/api/v1/pools/" + escaped + "/enable"},
