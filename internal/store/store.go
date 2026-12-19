@@ -2,14 +2,20 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
 
 // Store is the SQLite storage layer.
+//
+// Times are stored as text, in the time zone of the value or, for
+// CURRENT_TIMESTAMP, in UTC without an offset. Queries must therefore compare
+// and sort them with julianday(), which is accurate to the millisecond.
 type Store struct {
 	db *sql.DB
 }
@@ -223,7 +229,7 @@ func (s *Store) ListRunners(poolID, state string) ([]*Runner, error) {
 		query += " AND state = ?"
 		args = append(args, state)
 	}
-	query += " ORDER BY created_at DESC"
+	query += " ORDER BY julianday(created_at) DESC"
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -318,14 +324,14 @@ func (s *Store) UpdateJob(j *Job) error {
 
 // ListJobs returns jobs within the given time range.
 func (s *Store) ListJobs(since time.Time, poolID string) ([]*Job, error) {
-	query := "SELECT id, github_job_id, github_run_id, runner_id, pool_id, repository, workflow_name, job_name, labels, status, queued_at, assigned_at, started_at, completed_at, result FROM jobs WHERE queued_at >= ?"
+	query := "SELECT id, github_job_id, github_run_id, runner_id, pool_id, repository, workflow_name, job_name, labels, status, queued_at, assigned_at, started_at, completed_at, result FROM jobs WHERE julianday(queued_at) >= julianday(?)"
 	args := []interface{}{since}
 
 	if poolID != "" {
 		query += " AND pool_id = ?"
 		args = append(args, poolID)
 	}
-	query += " ORDER BY queued_at DESC"
+	query += " ORDER BY julianday(queued_at) DESC, id DESC"
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -433,8 +439,8 @@ func (s *Store) AddRunnerLog(runnerID, level, message string) error {
 func (s *Store) GetRunnerLogs(runnerID string, since time.Time) ([]string, error) {
 	rows, err := s.db.Query(`
 		SELECT timestamp, level, message FROM runner_logs
-		WHERE runner_id = ? AND timestamp >= ?
-		ORDER BY timestamp
+		WHERE runner_id = ? AND julianday(timestamp) >= julianday(?)
+		ORDER BY julianday(timestamp), id
 	`, runnerID, since)
 	if err != nil {
 		return nil, err
@@ -462,24 +468,95 @@ func (s *Store) AddEvent(eventType, entityType, entityID, data, actor string) er
 	return err
 }
 
-// CleanupOldData removes data older than retention periods.
-func (s *Store) CleanupOldData(runnerLogDays, jobHistoryDays int) error {
-	// Clean up old runner logs
-	runnerCutoff := time.Now().AddDate(0, 0, -runnerLogDays)
-	if _, err := s.db.Exec("DELETE FROM runner_logs WHERE timestamp < ?", runnerCutoff); err != nil {
-		return err
+const (
+	// cleanupBatchSize limits how many rows are deleted at once, since nothing
+	// else can write to the database during a delete.
+	cleanupBatchSize = 500
+	// cleanupPause gives waiting writers a turn between two batches.
+	cleanupPause = 10 * time.Millisecond
+	// maxJobDays is how long GitHub lets a job run on a self-hosted runner.
+	maxJobDays = 5
+)
+
+// CleanupOldData removes data older than the retention periods. Events are kept
+// as long as the job history.
+func (s *Store) CleanupOldData(ctx context.Context, runnerLogDays, jobHistoryDays int) error {
+	now := time.Now()
+	jobCutoff := now.AddDate(0, 0, -jobHistoryDays)
+
+	if err := s.deleteInBatches(ctx, "runner_logs", "julianday(timestamp) < julianday(?)",
+		now.AddDate(0, 0, -runnerLogDays)); err != nil {
+		return fmt.Errorf("failed to clean up runner logs: %w", err)
 	}
 
-	// Clean up old completed jobs
-	jobCutoff := time.Now().AddDate(0, 0, -jobHistoryDays)
-	if _, err := s.db.Exec("DELETE FROM jobs WHERE completed_at IS NOT NULL AND completed_at < ?", jobCutoff); err != nil {
-		return err
+	if err := s.deleteInBatches(ctx, "jobs", "julianday(completed_at) < julianday(?)", jobCutoff); err != nil {
+		return fmt.Errorf("failed to clean up jobs: %w", err)
 	}
 
-	// Clean up old events
-	if _, err := s.db.Exec("DELETE FROM events WHERE timestamp < ?", jobCutoff); err != nil {
-		return err
+	// A job never completes here if its completion message was missed. It is
+	// over once its runner is gone. The minimum age covers runners that were
+	// removed although their instance could not be deleted.
+	if err := s.deleteInBatches(ctx, "jobs", `completed_at IS NULL
+		AND julianday(started_at) < julianday(?)
+		AND NOT EXISTS (SELECT 1 FROM runners WHERE runners.id = jobs.runner_id)`,
+		now.AddDate(0, 0, -max(jobHistoryDays, maxJobDays))); err != nil {
+		return fmt.Errorf("failed to clean up abandoned jobs: %w", err)
 	}
 
+	if err := s.deleteInBatches(ctx, "events", "julianday(timestamp) < julianday(?)", jobCutoff); err != nil {
+		return fmt.Errorf("failed to clean up events: %w", err)
+	}
 	return nil
+}
+
+// deleteInBatches deletes the rows of a table that match a condition, which
+// takes the cutoff as its only argument. Rows are looked up before each delete,
+// so that the scan does not block writers.
+func (s *Store) deleteInBatches(ctx context.Context, table, condition string, cutoff time.Time) error {
+	lastID := int64(0)
+	for {
+		ids, err := s.listIDs(ctx, "SELECT id FROM "+table+" WHERE id > ? AND "+condition+" ORDER BY id LIMIT ?",
+			lastID, cutoff, cleanupBatchSize)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+
+		// Check the condition again, since a row may have changed in between
+		query := "DELETE FROM " + table + " WHERE id IN (?" + strings.Repeat(", ?", len(ids)-1) + ") AND " + condition
+		if _, err := s.db.ExecContext(ctx, query, append(ids, cutoff)...); err != nil {
+			return err
+		}
+		if len(ids) < cleanupBatchSize {
+			return nil
+		}
+		lastID = ids[len(ids)-1].(int64)
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(cleanupPause):
+		}
+	}
+}
+
+// listIDs returns the IDs a query selects, ready to be used as arguments.
+func (s *Store) listIDs(ctx context.Context, query string, args ...interface{}) ([]interface{}, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []interface{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

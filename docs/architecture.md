@@ -78,6 +78,8 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 
 If a backend cannot delete an instance at that point, arvm logs an error and forgets the runner. Look for leftover instances whose names start with `arvm-`.
 
+arvm also deletes old runner logs, jobs and events from the database, at startup and every hour. The [retention settings](configuration.md#storage) say how long it keeps them.
+
 ## See also
 
 - [Multiple hosts](multiple-hosts.md#how-jobs-are-shared) - how pools share jobs

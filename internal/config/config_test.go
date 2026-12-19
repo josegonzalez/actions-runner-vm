@@ -261,6 +261,18 @@ func TestValidate_NegativeLimits(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Error("Expected error for negative dispatch_concurrency")
 	}
+
+	cfg = base()
+	cfg.Logging.RunnerLogs.RetentionDays = -1
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for negative runner_logs.retention_days")
+	}
+
+	cfg = base()
+	cfg.Logging.JobHistory.RetentionDays = -1
+	if err := cfg.Validate(); err == nil {
+		t.Error("Expected error for negative job_history.retention_days")
+	}
 }
 
 func TestValidate_MissingAppID(t *testing.T) {

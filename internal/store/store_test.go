@@ -1,9 +1,11 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -387,13 +389,237 @@ func TestCleanupOldData(t *testing.T) {
 	s.AddRunnerLog("runner-1", "info", "recent message")
 
 	// Cleanup with 7 day retention
-	if err := s.CleanupOldData(7, 30); err != nil {
+	if err := s.CleanupOldData(context.Background(), 7, 30); err != nil {
 		t.Fatalf("Failed to cleanup: %v", err)
 	}
 
 	logs, _ := s.GetRunnerLogs("runner-1", time.Time{})
 	if len(logs) != 1 {
 		t.Errorf("Expected 1 log after cleanup, got %d", len(logs))
+	}
+}
+
+// Text comparison of times goes wrong when their offsets differ. With zones at
+// both ends, that shows in any local time zone.
+var testZones = []*time.Location{
+	time.FixedZone("", 14*60*60),
+	time.UTC,
+	time.FixedZone("", -12*60*60),
+}
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func mustExec(t *testing.T, s *Store, query string, args ...interface{}) {
+	t.Helper()
+	if _, err := s.db.Exec(query, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func queryStrings(t *testing.T, s *Store, query string) []string {
+	t.Helper()
+	rows, err := s.db.Query(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var values []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		values = append(values, v)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return values
+}
+
+func TestCleanupOldData_TimeZones(t *testing.T) {
+	s := newTestStore(t)
+
+	insert := func(name string, logTime, jobTime interface{}) {
+		mustExec(t, s, `INSERT INTO runner_logs (runner_id, message, timestamp) VALUES ('r', ?, ?)`, name, logTime)
+		mustExec(t, s, `INSERT INTO events (event_type, timestamp) VALUES (?, ?)`, name, jobTime)
+		mustExec(t, s, `INSERT INTO jobs (github_job_id, pool_id, job_name, completed_at) VALUES (1, 'p', ?, ?)`, name, jobTime)
+	}
+	logCutoff := time.Now().AddDate(0, 0, -7)
+	jobCutoff := time.Now().AddDate(0, 0, -30)
+	for _, zone := range testZones {
+		insert("old", logCutoff.Add(-30*time.Minute).In(zone), jobCutoff.Add(-30*time.Minute).In(zone))
+		insert("new", logCutoff.Add(30*time.Minute).In(zone), jobCutoff.Add(30*time.Minute).In(zone))
+	}
+	// As CURRENT_TIMESTAMP stores it
+	insert("old", logCutoff.Add(-30*time.Minute).UTC().Format(time.DateTime), jobCutoff.Add(-30*time.Minute).UTC().Format(time.DateTime))
+	insert("new", logCutoff.Add(30*time.Minute).UTC().Format(time.DateTime), jobCutoff.Add(30*time.Minute).UTC().Format(time.DateTime))
+
+	if err := s.CleanupOldData(context.Background(), 7, 30); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"new", "new", "new", "new"}
+	for _, query := range []string{"SELECT message FROM runner_logs", "SELECT event_type FROM events", "SELECT job_name FROM jobs"} {
+		if got := queryStrings(t, s, query); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: expected %v, got %v", query, want, got)
+		}
+	}
+}
+
+func TestCleanupOldData_IncompleteJobs(t *testing.T) {
+	s := newTestStore(t)
+
+	now := time.Now()
+	if err := s.CreateRunner(&Runner{ID: "present", Name: "present", State: "busy", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(name, runnerID string, startedAt interface{}) {
+		mustExec(t, s, `INSERT INTO jobs (github_job_id, pool_id, job_name, queued_at, runner_id, started_at) VALUES (1, 'p', ?, ?, ?, ?)`,
+			name, now.AddDate(0, 0, -100), runnerID, startedAt)
+	}
+	insert("runner gone", "gone", now.AddDate(0, 0, -6))
+	insert("runner present", "present", now.AddDate(0, 0, -6))
+	insert("may still run", "gone", now.AddDate(0, 0, -4))
+	insert("start unknown", "gone", nil)
+
+	// Longer than the retention
+	if err := s.CleanupOldData(context.Background(), 1, 7); err != nil {
+		t.Fatal(err)
+	}
+	if got := queryStrings(t, s, "SELECT job_name FROM jobs"); len(got) != 4 {
+		t.Errorf("Expected all jobs within the retention to be kept, got %v", got)
+	}
+
+	if err := s.CleanupOldData(context.Background(), 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"runner present", "may still run", "start unknown"}
+	if got := queryStrings(t, s, "SELECT job_name FROM jobs ORDER BY id"); !reflect.DeepEqual(got, want) {
+		t.Errorf("Expected %v, got %v", want, got)
+	}
+}
+
+func TestCleanupOldData_Backlog(t *testing.T) {
+	s := newTestStore(t)
+
+	// Old rows with a recent one in between
+	mustExec(t, s, `
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO events (event_type, timestamp)
+		SELECT iif(i = 700, 'new', 'old'), iif(i = 700, ?, ?) FROM n
+	`, 2*cleanupBatchSize+1, time.Now(), time.Now().AddDate(0, 0, -31))
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.CleanupOldData(canceled, 7, 30); err == nil {
+		t.Error("Expected an error when canceled")
+	}
+
+	// Enough to mean "forever"
+	if err := s.CleanupOldData(context.Background(), 999999999, 999999999); err != nil {
+		t.Fatal(err)
+	}
+	if got := queryStrings(t, s, "SELECT event_type FROM events"); len(got) != 2*cleanupBatchSize+1 {
+		t.Errorf("Expected a long retention to keep all events, got %d", len(got))
+	}
+
+	if err := s.CleanupOldData(context.Background(), 7, 30); err != nil {
+		t.Fatal(err)
+	}
+	if got := queryStrings(t, s, "SELECT event_type FROM events"); !reflect.DeepEqual(got, []string{"new"}) {
+		t.Errorf("Expected only the new event, got %d events", len(got))
+	}
+}
+
+func TestListJobs_TimeZones(t *testing.T) {
+	s := newTestStore(t)
+
+	// Oldest to newest, 100ms apart, with the time of day going backwards
+	base := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	for i, zone := range testZones {
+		job := &Job{GitHubJobID: int64(i), PoolID: "p", Status: "completed", QueuedAt: base.Add(time.Duration(i) * 100 * time.Millisecond).In(zone)}
+		if err := s.CreateJob(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, zone := range testZones {
+		for since, want := range map[time.Duration][]int64{
+			0:                      {2, 1, 0},
+			50 * time.Millisecond:  {2, 1},
+			100 * time.Millisecond: {2, 1},
+			200 * time.Millisecond: {2},
+			time.Second:            nil,
+		} {
+			jobs, err := s.ListJobs(base.Add(since).In(zone), "p")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int64
+			for _, job := range jobs {
+				got = append(got, job.GitHubJobID)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("since +%s in %s: expected %v, got %v", since, zone, want, got)
+			}
+		}
+	}
+}
+
+func TestListRunners_TimeZones(t *testing.T) {
+	s := newTestStore(t)
+
+	base := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	for i, zone := range testZones {
+		id := string(rune('a' + i))
+		if err := s.CreateRunner(&Runner{ID: id, Name: id, CreatedAt: base.Add(time.Duration(i) * time.Minute).In(zone), UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runners, err := s.ListRunners("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	for _, r := range runners {
+		got += r.ID
+	}
+	if got != "cba" {
+		t.Errorf("Expected the newest runners first, got %s", got)
+	}
+}
+
+func TestGetRunnerLogs_TimeZones(t *testing.T) {
+	s := newTestStore(t)
+
+	// The last two have the same time, so they stay in the order of insertion
+	for i, timestamp := range []string{"2026-03-10 12:00:00", "2026-03-11 02:01:00+14:00", "2026-03-10 00:02:00-12:00", "2026-03-10 12:02:00"} {
+		mustExec(t, s, `INSERT INTO runner_logs (runner_id, level, message, timestamp) VALUES ('r', 'info', ?, ?)`, i, timestamp)
+	}
+
+	for _, zone := range testZones {
+		logs, err := s.GetRunnerLogs("r", time.Date(2026, 3, 10, 12, 1, 0, 0, time.UTC).In(zone))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"[2026-03-11T02:01:00+14:00] [info] 1",
+			"[2026-03-10T00:02:00-12:00] [info] 2",
+			"[2026-03-10T12:02:00Z] [info] 3",
+		}
+		if !reflect.DeepEqual(logs, want) {
+			t.Errorf("since in %s: expected %v, got %v", zone, want, logs)
+		}
 	}
 }
 
