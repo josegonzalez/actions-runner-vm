@@ -106,12 +106,12 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | POST | `/api/v1/pools/{name}/enable` | Allow new runners in a pool. |
 | POST | `/api/v1/pools/{name}/disable` | Stop creating runners in a pool. |
 | GET | `/api/v1/jobs` | List jobs. Filter with `pool`, and with `since` as a duration such as `24h`, the default. |
-| GET | `/api/v1/metrics` | Get current totals. |
+| GET | `/api/v1/metrics` | Get the [metrics](#metrics) in the Prometheus format. |
 | POST | `/api/v1/tokens` | Create a token from a `name` and a list of `scopes`. Returns `201 Created` with the token, which is not shown again. |
 | DELETE | `/api/v1/tokens/{id}` | Revoke a token. |
 
 - Deleting a runner, changing a pool and revoking a token return `204 No Content`.
-- Errors are JSON, such as `{"error":"Runner not found"}`.
+- Errors are JSON, such as `{"error":"Runner not found"}`. Unknown paths, unsupported methods and errors while collecting metrics return plain text.
 - `401 Unauthorized` means that the token is missing, unknown, revoked or expired. `403 Forbidden` means that it is valid, but does not have the [scope](#scopes) that the request needs.
 - Enabling or disabling a pool that does not exist also returns `204`.
 - An invalid `since` is ignored, and the default is used.
@@ -239,25 +239,102 @@ The reason is in each runner's `error_message`. Its [logs](#runner-logs) also ha
 
 ## Metrics
 
-The metrics endpoint returns three totals, which is enough to see whether jobs are waiting:
+Use the metrics to see whether jobs are waiting, how long they run and what fails. The endpoint returns them in the format of [Prometheus](https://prometheus.io/):
 
 ```bash
 curl http://localhost:8443/api/v1/metrics
 ```
 
-Example output:
+Part of an example output:
 
-```json
-{"active_jobs":2,"pools":1,"queue_size":3}
+```text
+# HELP arvm_queue_size Jobs that GitHub has assigned to arvm and that wait for a runner.
+# TYPE arvm_queue_size gauge
+arvm_queue_size 3
+# HELP arvm_runners Runners that exist, by state.
+# TYPE arvm_runners gauge
+arvm_runners{pool="linux-runners",state="busy"} 2
+arvm_runners{pool="linux-runners",state="failed"} 0
 ```
 
-| Field | Description |
-|-------|-------------|
-| `active_jobs` | Jobs that are running. |
-| `queue_size` | Jobs that GitHub has assigned to arvm and that wait for a runner. |
-| `pools` | Number of configured pools. |
+### Scrape with Prometheus
 
-A `queue_size` that stays above zero means that the pools are full or that runners fail to start. The output is JSON, not the Prometheus format, so Prometheus cannot read it directly.
+Create a token with only the `read` scope, as in [Use a token](#use-a-token), and save it in a file that Prometheus can read. In `none` and `optional` mode, you can leave out `authorization`.
+
+```yaml
+scrape_configs:
+  - job_name: arvm
+    metrics_path: /api/v1/metrics
+    authorization:
+      credentials_file: /etc/prometheus/arvm-token
+    static_configs:
+      - targets: ["localhost:8443"]
+```
+
+Add `scheme: https` if you enabled [TLS](configuration.md#api).
+
+### Alert when jobs wait
+
+A queue size that stays above zero means that the pools are full or that runners fail to start. This alerting rule fires after 15 minutes:
+
+```yaml
+groups:
+  - name: arvm
+    rules:
+      - alert: ArvmJobsWaiting
+        expr: arvm_queue_size > 0
+        for: 15m
+        annotations:
+          summary: Jobs have been waiting for a runner for 15 minutes
+```
+
+To tell the two causes apart, check whether `rate(arvm_runner_provisioning_failures_total[15m])` is above zero.
+
+### State
+
+These are read when Prometheus asks for them:
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `arvm_queue_size` | Gauge | None | Jobs that GitHub has assigned to arvm and that wait for a runner. |
+| `arvm_active_jobs` | Gauge | None | Jobs that are running. |
+| `arvm_runners` | Gauge | `pool`, `state` | Runners that exist. Each pool has all [states](architecture.md#runner-states), also those with 0 runners. |
+| `arvm_pool_max_runners` | Gauge | `pool` | The pool's `max_runners`. |
+| `arvm_pool_enabled` | Gauge | `pool` | `1` if the pool creates runners, `0` if it is disabled. `count(arvm_pool_enabled)` is the number of pools. |
+
+- GitHub reports the numbers of waiting and running jobs. They keep their last value while arvm has no connection to GitHub.
+- If arvm cannot read its database, the request returns `500` without any metrics, instead of wrong numbers. Prometheus then sets `up` to `0`.
+
+### Events
+
+Counters and histograms start at 0 when arvm starts:
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `arvm_jobs_completed_total` | Counter | `pool`, `result` | Jobs that completed on a runner. |
+| `arvm_job_duration_seconds` | Histogram | `pool` | Time from when a runner got a job until the job completed. |
+| `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Only includes runners that started. |
+| `arvm_runner_provisioning_failures_total` | Counter | `pool`, `backend` | Runners that could not be provisioned. |
+| `arvm_api_requests_total` | Counter | `method`, `path`, `code` | Requests to this API that ended. |
+| `arvm_api_request_duration_seconds` | Histogram | `method`, `path` | Time to answer requests to this API. Requests that follow logs are left out, since they take as long as the client wants. |
+| `arvm_github_requests_total` | Counter | `endpoint`, `method`, `code` | HTTP requests sent to GitHub, including retries. |
+| `arvm_backend_operations_total` | Counter | `backend`, `operation`, `result` | Operations on [backends](backends.md), such as `create`, `exec` and `delete`. |
+
+| Label | Values |
+|-------|--------|
+| `pool`, `backend` | Names from the configuration. |
+| `result` of a job | `succeeded`, `failed`, `canceled`, `skipped` or `abandoned`, as GitHub reports it, and `other` for anything else. |
+| `result` of an operation | `success`, `error`, or `canceled` if arvm stopped or a client stopped following logs. A command in an instance that exits with an error is still a `success`. |
+| `path` | Path from [Endpoints](#endpoints), with placeholders such as `{id}`. `unmatched` for requests to anything else, or with a method that the path does not support. |
+| `method` | HTTP method, or `other` if it is not a common one. |
+| `code` | HTTP status. For GitHub, `error` if there was no response, or `canceled` if arvm stopped waiting for one. |
+| `endpoint` | `access_token`, `registration_token`, `runner_registration`, `scale_sets`, `sessions`, `messages`, `acquire_jobs`, `jit_config`, `runners` or `other`. |
+
+- arvm waits for jobs by asking GitHub for `messages`. GitHub answers when there is one, or after about a minute, so a steady number of these requests is normal.
+- Following the logs of a runner reads them with an `exec` every two seconds.
+- A job is counted once, also if GitHub reports it again after a restart. Jobs that are canceled before a runner gets them are not counted.
+
+The output also has the standard metrics of the Go runtime and the process, which start with `go_` and `process_`.
 
 ## See also
 

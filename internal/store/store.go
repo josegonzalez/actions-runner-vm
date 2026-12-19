@@ -422,6 +422,33 @@ func (s *Store) CountRunnersByState(poolID string) (map[string]int, error) {
 	return counts, rows.Err()
 }
 
+// RunnerGroup identifies the runners of a pool that have the same state.
+type RunnerGroup struct {
+	PoolID string
+	State  string
+}
+
+// CountRunners counts the runners of all pools by state. Groups without runners
+// are left out.
+func (s *Store) CountRunners() (map[RunnerGroup]int, error) {
+	rows, err := s.db.Query(`SELECT pool_id, state, COUNT(*) FROM runners GROUP BY pool_id, state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := make(map[RunnerGroup]int)
+	for rows.Next() {
+		var group RunnerGroup
+		var count int
+		if err := rows.Scan(&group.PoolID, &group.State, &count); err != nil {
+			return nil, err
+		}
+		counts[group] = count
+	}
+	return counts, rows.Err()
+}
+
 // CountActiveRunners counts runners that are not completed or failed.
 // An empty poolID counts runners across all pools.
 func (s *Store) CountActiveRunners(poolID string) (int, error) {

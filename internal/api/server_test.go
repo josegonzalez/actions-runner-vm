@@ -19,6 +19,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -53,7 +54,7 @@ func setupTestServer(t *testing.T) (*Server, *store.Store) {
 	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
 	disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 
-	srv := NewServer(cfg, s, runnerMgr, poolMgr, disp, log)
+	srv := NewServer(cfg, s, runnerMgr, poolMgr, disp, metrics.New(), log)
 
 	return srv, s
 }
@@ -355,32 +356,6 @@ func TestEmptyLists(t *testing.T) {
 		if got := strings.TrimSpace(w.Body.String()); got != "[]" {
 			t.Errorf("Expected [] from %s, got %s", path, got)
 		}
-	}
-}
-
-func TestMetrics(t *testing.T) {
-	srv, s := setupTestServer(t)
-	defer s.Close()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
-	w := httptest.NewRecorder()
-
-	srv.Handler().ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("Expected 200, got %d", w.Code)
-	}
-
-	var metrics map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &metrics); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, ok := metrics["active_jobs"]; !ok {
-		t.Error("Expected active_jobs in metrics")
-	}
-	if _, ok := metrics["queue_size"]; !ok {
-		t.Error("Expected queue_size in metrics")
 	}
 }
 

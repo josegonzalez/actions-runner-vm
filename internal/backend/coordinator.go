@@ -13,6 +13,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/orbstack"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -23,8 +24,9 @@ type Coordinator struct {
 	mu       sync.RWMutex
 }
 
-// NewCoordinator creates a new backend coordinator.
-func NewCoordinator(configs []config.BackendConfig, log *logging.Logger) (*Coordinator, error) {
+// NewCoordinator creates a new backend coordinator. The operations on its
+// backends are counted in m.
+func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *logging.Logger) (*Coordinator, error) {
 	c := &Coordinator{
 		backends: make(map[string]types.Backend),
 		log:      log,
@@ -44,7 +46,7 @@ func NewCoordinator(configs []config.BackendConfig, log *logging.Logger) (*Coord
 		if err != nil {
 			return nil, fmt.Errorf("failed to create backend %s: %w", cfg.Name, err)
 		}
-		c.backends[cfg.Name] = backend
+		c.backends[cfg.Name] = Instrument(backend, m)
 	}
 
 	return c, nil

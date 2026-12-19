@@ -14,6 +14,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -43,8 +44,10 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 		return nil, fmt.Errorf("failed to initialize store: %w", err)
 	}
 
+	m := metrics.New()
+
 	// Initialize backend coordinator
-	coord, err := backend.NewCoordinator(cfg.Backends, log.WithComponent("backend"))
+	coord, err := backend.NewCoordinator(cfg.Backends, m, log.WithComponent("backend"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize backends: %w", err)
 	}
@@ -52,7 +55,7 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	coord.WarnIgnoredSettings(cfg.Pools)
 
 	// Initialize GitHub client
-	ghClient, err := github.NewClient(cfg.GitHub, log.WithComponent("github"))
+	ghClient, err := github.NewClient(cfg.GitHub, m, log.WithComponent("github"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
@@ -70,6 +73,7 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	runnerMgr := runner.NewManager(s, coord, ghClient, poolMgr, runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
+		Metrics:              m,
 	}, log.WithComponent("runner"))
 
 	// Initialize job dispatcher
@@ -84,7 +88,7 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.Groups(), disp, runnerMgr, log.WithComponent("listener"))
 
 	// Initialize API server
-	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, log.WithComponent("api"))
+	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, m, log.WithComponent("api"))
 
 	return &Server{
 		cfg:        cfg,

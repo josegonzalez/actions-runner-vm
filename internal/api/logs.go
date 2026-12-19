@@ -16,9 +16,18 @@ import (
 // receive new output.
 const followWriteTimeout = 30 * time.Second
 
+// logsPath is the route of a runner's logs.
+const logsPath = "/api/v1/runners/{id}/logs"
+
+// followsLogs reports whether a request for logs wants to follow them.
+func followsLogs(r *http.Request) bool {
+	follow, _ := strconv.ParseBool(r.URL.Query().Get("follow"))
+	return follow
+}
+
 func (s *Server) handleGetRunnerLogs(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
-	if follow, _ := strconv.ParseBool(r.URL.Query().Get("follow")); follow {
+	if followsLogs(r) {
 		s.followRunnerLogs(w, r, id)
 		return
 	}

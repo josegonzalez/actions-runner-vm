@@ -11,6 +11,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
@@ -232,7 +233,7 @@ func TestCleanupStaleRunnersRemovesOldFailed(t *testing.T) {
 	m, s := setupManagerTest(t)
 	defer s.Close()
 
-	coord, err := backend.NewCoordinator(nil, logging.New("debug"))
+	coord, err := backend.NewCoordinator(nil, metrics.New(), logging.New("debug"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +257,7 @@ func TestForceCleanupStoreOnlyRunner(t *testing.T) {
 	m, s := setupManagerTest(t)
 	defer s.Close()
 
-	coord, err := backend.NewCoordinator(nil, logging.New("debug"))
+	coord, err := backend.NewCoordinator(nil, metrics.New(), logging.New("debug"))
 	if err != nil {
 		t.Fatal(err)
 	}

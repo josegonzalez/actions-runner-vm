@@ -11,12 +11,13 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
 func TestNewCoordinatorEmpty(t *testing.T) {
 	log := logging.New("debug")
-	c, err := NewCoordinator(nil, log)
+	c, err := NewCoordinator(nil, metrics.New(), log)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -40,7 +41,7 @@ func TestNewCoordinatorUnknownBackend(t *testing.T) {
 		},
 	}
 
-	_, err := NewCoordinator(configs, log)
+	_, err := NewCoordinator(configs, metrics.New(), log)
 	if err == nil {
 		t.Error("Expected error for unknown backend type")
 	}
@@ -55,7 +56,7 @@ func TestNewCoordinatorOrbstack(t *testing.T) {
 		},
 	}
 
-	c, err := NewCoordinator(configs, log)
+	c, err := NewCoordinator(configs, metrics.New(), log)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -86,7 +87,7 @@ func TestNewCoordinatorIncusVM(t *testing.T) {
 		},
 	}
 
-	c, err := NewCoordinator(configs, log)
+	c, err := NewCoordinator(configs, metrics.New(), log)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -106,7 +107,7 @@ func TestNewCoordinatorIncusContainer(t *testing.T) {
 		},
 	}
 
-	c, err := NewCoordinator(configs, log)
+	c, err := NewCoordinator(configs, metrics.New(), log)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -126,7 +127,7 @@ func TestNewCoordinatorLXD(t *testing.T) {
 		},
 	}
 
-	c, err := NewCoordinator(configs, log)
+	c, err := NewCoordinator(configs, metrics.New(), log)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -147,7 +148,7 @@ func TestNewCoordinatorDocker(t *testing.T) {
 		},
 	}
 
-	c, err := NewCoordinator(configs, log)
+	c, err := NewCoordinator(configs, metrics.New(), log)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -169,7 +170,7 @@ func TestNewCoordinatorMultiple(t *testing.T) {
 		{Name: "lxd-1", Type: "lxd"},
 	}
 
-	c, err := NewCoordinator(configs, log)
+	c, err := NewCoordinator(configs, metrics.New(), log)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -182,7 +183,7 @@ func TestNewCoordinatorMultiple(t *testing.T) {
 
 func TestCoordinatorGetNotFound(t *testing.T) {
 	log := logging.New("debug")
-	c, _ := NewCoordinator(nil, log)
+	c, _ := NewCoordinator(nil, metrics.New(), log)
 
 	_, err := c.Get("nonexistent")
 	if err == nil {
@@ -196,7 +197,7 @@ func TestNewCoordinatorFirecracker(t *testing.T) {
 		{Name: "test-fc", Type: "firecracker", Settings: map[string]string{"kernel": "/k"}},
 	}
 
-	c, err := NewCoordinator(configs, log)
+	c, err := NewCoordinator(configs, metrics.New(), log)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -211,7 +212,7 @@ func TestNewCoordinatorFirecracker(t *testing.T) {
 
 func TestNewCoordinatorFirecrackerWithoutKernel(t *testing.T) {
 	configs := []config.BackendConfig{{Name: "test-fc", Type: "firecracker"}}
-	if _, err := NewCoordinator(configs, logging.New("debug")); err == nil {
+	if _, err := NewCoordinator(configs, metrics.New(), logging.New("debug")); err == nil {
 		t.Error("Expected error for firecracker backend without a kernel")
 	}
 }
@@ -221,7 +222,7 @@ func TestNewCoordinatorSecondFirecracker(t *testing.T) {
 		{Name: "fc1", Type: "firecracker", Settings: map[string]string{"kernel": "/k"}},
 		{Name: "fc2", Type: "firecracker", Settings: map[string]string{"kernel": "/k"}},
 	}
-	_, err := NewCoordinator(configs, logging.New("debug"))
+	_, err := NewCoordinator(configs, metrics.New(), logging.New("debug"))
 	if err == nil || !strings.Contains(err.Error(), "only one firecracker backend") {
 		t.Errorf("Expected only one firecracker backend error, got %v", err)
 	}
@@ -229,7 +230,7 @@ func TestNewCoordinatorSecondFirecracker(t *testing.T) {
 
 func TestCoordinatorInitialize(t *testing.T) {
 	log := logging.New("debug")
-	c, _ := NewCoordinator(nil, log)
+	c, _ := NewCoordinator(nil, metrics.New(), log)
 
 	ctx := context.Background()
 	err := c.Initialize(ctx)
@@ -258,7 +259,7 @@ func TestWarnIgnoredSettings(t *testing.T) {
 			var out bytes.Buffer
 			c, err := NewCoordinator([]config.BackendConfig{
 				{Name: "b1", Type: tc.backend, Settings: map[string]string{"kernel": "/k"}},
-			}, logging.NewWithOutput("warn", &out))
+			}, metrics.New(), logging.NewWithOutput("warn", &out))
 			if err != nil {
 				t.Fatalf("Unexpected error: %v", err)
 			}

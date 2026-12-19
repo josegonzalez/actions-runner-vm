@@ -15,6 +15,7 @@ import (
 	"github.com/google/go-github/v60/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 )
 
@@ -27,8 +28,8 @@ type Client struct {
 	installationID int64
 }
 
-// NewClient creates a new GitHub client.
-func NewClient(cfg config.GitHubConfig, log *logging.Logger) (*Client, error) {
+// NewClient creates a new GitHub client. Its requests are counted in m.
+func NewClient(cfg config.GitHubConfig, m *metrics.Metrics, log *logging.Logger) (*Client, error) {
 	var privateKey []byte
 	var err error
 
@@ -43,7 +44,7 @@ func NewClient(cfg config.GitHubConfig, log *logging.Logger) (*Client, error) {
 		return nil, fmt.Errorf("private key is required")
 	}
 
-	transport, err := ghinstallation.New(http.DefaultTransport, cfg.AppID, cfg.InstallationID, privateKey)
+	transport, err := ghinstallation.New(&instrumentedTransport{next: http.DefaultTransport, metrics: m}, cfg.AppID, cfg.InstallationID, privateKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitHub transport: %w", err)
 	}
@@ -64,6 +65,8 @@ func NewClient(cfg config.GitHubConfig, log *logging.Logger) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	scaleSetHTTP := scaleset.NewHTTPClient(scaleset.HTTPClientConfig{})
+	scaleSetHTTP.Transport = &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m}
 	scaleSets, err := scaleset.NewClientWithGitHubApp(scaleset.ClientWithGitHubAppConfig{
 		GitHubConfigURL: scopeURL,
 		GitHubAppAuth: scaleset.GitHubAppAuth{
@@ -76,7 +79,7 @@ func NewClient(cfg config.GitHubConfig, log *logging.Logger) (*Client, error) {
 			Version:   version.Version,
 			CommitSHA: version.Commit,
 		},
-	})
+	}, scaleset.WithHTTPClient(scaleSetHTTP))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create scale set client: %w", err)
 	}

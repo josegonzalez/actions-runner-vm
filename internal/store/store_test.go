@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -274,6 +275,29 @@ func TestCountActiveRunners(t *testing.T) {
 	}
 	if pool1 != 1 {
 		t.Errorf("Expected 1 active runner in pool-1, got %d", pool1)
+	}
+}
+
+func TestCountRunners(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	for i, group := range []RunnerGroup{{"a", "idle"}, {"a", "busy"}, {"a", "busy"}, {"b", "busy"}} {
+		id := string(rune('0' + i))
+		if err := s.CreateRunner(&Runner{ID: id, Name: id, PoolID: group.PoolID, State: group.State}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.CountRunners()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[RunnerGroup]int{{"a", "idle"}: 1, {"a", "busy"}: 2, {"b", "busy"}: 1}
+	if !maps.Equal(got, want) {
+		t.Errorf("Expected %v, got %v", want, got)
 	}
 }
 

@@ -1,138 +1,193 @@
-// Package metrics provides Prometheus metrics.
+// Package metrics records what arvm does, for Prometheus.
 package metrics
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-var (
-	// RunnersTotal is the total number of runners.
-	RunnersTotal = promauto.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "arvm_runners_total",
-			Help: "Total number of runners",
-		},
-		[]string{"pool", "state"},
+// Label values must come from a small, fixed set, since each one creates new
+// series. Never use IDs, URLs or anything else that a job or request controls.
+const (
+	resultSuccess  = "success"
+	resultError    = "error"
+	resultCanceled = "canceled"
+	other          = "other"
+)
+
+// jobResults are the job results that GitHub is known to report.
+var jobResults = []string{"succeeded", "failed", "canceled", "skipped", "abandoned"}
+
+// httpMethods are the methods that get their own label value.
+var httpMethods = []string{
+	http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+	http.MethodPatch, http.MethodDelete, http.MethodOptions,
+}
+
+// Metrics holds the metrics of one server. Each has its own registry, so that
+// several servers can run in one process.
+type Metrics struct {
+	registry *prometheus.Registry
+
+	jobs                 *prometheus.CounterVec
+	jobDuration          *prometheus.HistogramVec
+	provisioningDuration *prometheus.HistogramVec
+	provisioningFailures *prometheus.CounterVec
+	apiRequests          *prometheus.CounterVec
+	apiRequestDuration   *prometheus.HistogramVec
+	githubRequests       *prometheus.CounterVec
+	backendOperations    *prometheus.CounterVec
+}
+
+// New creates metrics that include those of the Go runtime and the process.
+func New() *Metrics {
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 
-	// JobsTotal is the total number of jobs processed.
-	JobsTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "arvm_jobs_total",
-			Help: "Total number of jobs processed",
-		},
-		[]string{"pool", "status"},
-	)
-
-	// JobDuration is the duration of jobs.
-	JobDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "arvm_job_duration_seconds",
-			Help:    "Duration of jobs in seconds",
-			Buckets: prometheus.ExponentialBuckets(1, 2, 15), // 1s to ~9h
-		},
-		[]string{"pool"},
-	)
-
-	// RunnerProvisioningDuration is the time to provision a runner.
-	RunnerProvisioningDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
+	factory := promauto.With(registry)
+	return &Metrics{
+		registry: registry,
+		jobs: factory.NewCounterVec(prometheus.CounterOpts{
+			Name: "arvm_jobs_completed_total",
+			Help: "Jobs that completed, by the result that GitHub reported.",
+		}, []string{"pool", "result"}),
+		jobDuration: factory.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "arvm_job_duration_seconds",
+			Help: "Time from when a runner got a job until the job completed.",
+			// 10 seconds to 5 days, the longest that GitHub lets a job run
+			Buckets: []float64{10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 21600, 43200, 86400, 172800, 432000},
+		}, []string{"pool"}),
+		provisioningDuration: factory.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "arvm_runner_provisioning_duration_seconds",
-			Help:    "Time to provision a runner in seconds",
-			Buckets: prometheus.ExponentialBuckets(1, 2, 10), // 1s to ~17m
-		},
-		[]string{"pool", "backend"},
-	)
-
-	// APIRequestsTotal is the total number of API requests.
-	APIRequestsTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
+			Help:    "Time to create an instance and start a runner in it, when that succeeded.",
+			Buckets: []float64{5, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 1200},
+		}, []string{"pool", "backend"}),
+		provisioningFailures: factory.NewCounterVec(prometheus.CounterOpts{
+			Name: "arvm_runner_provisioning_failures_total",
+			Help: "Runners that could not be provisioned.",
+		}, []string{"pool", "backend"}),
+		apiRequests: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "arvm_api_requests_total",
-			Help: "Total number of API requests",
-		},
-		[]string{"method", "path", "status"},
-	)
-
-	// APIRequestDuration is the duration of API requests.
-	APIRequestDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "arvm_api_request_duration_seconds",
-			Help:    "Duration of API requests in seconds",
-			Buckets: prometheus.DefBuckets,
-		},
-		[]string{"method", "path"},
-	)
-
-	// GitHubAPIRequestsTotal is the total number of GitHub API requests.
-	GitHubAPIRequestsTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "arvm_github_api_requests_total",
-			Help: "Total number of GitHub API requests",
-		},
-		[]string{"endpoint", "status"},
-	)
-
-	// BackendOperationsTotal is the total number of backend operations.
-	BackendOperationsTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
+			Help: "Requests to the HTTP API that ended.",
+		}, []string{"method", "path", "code"}),
+		apiRequestDuration: factory.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "arvm_api_request_duration_seconds",
+			Help: "Time to answer requests to the HTTP API, except those that follow logs.",
+			// Deleting an instance can take longer than the default buckets
+			Buckets: append(slices.Clone(prometheus.DefBuckets), 30),
+		}, []string{"method", "path"}),
+		githubRequests: factory.NewCounterVec(prometheus.CounterOpts{
+			Name: "arvm_github_requests_total",
+			Help: "HTTP requests sent to GitHub, including retries.",
+		}, []string{"endpoint", "method", "code"}),
+		backendOperations: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "arvm_backend_operations_total",
-			Help: "Total number of backend operations",
-		},
-		[]string{"backend", "operation", "status"},
-	)
-
-	// QueueSize is the current size of the job queue.
-	QueueSize = promauto.NewGauge(
-		prometheus.GaugeOpts{
-			Name: "arvm_queue_size",
-			Help: "Current size of the job queue",
-		},
-	)
-
-	// ActiveJobs is the number of currently active jobs.
-	ActiveJobs = promauto.NewGauge(
-		prometheus.GaugeOpts{
-			Name: "arvm_active_jobs",
-			Help: "Number of currently active jobs",
-		},
-	)
-)
-
-// RecordRunnerState updates the runner state metric.
-func RecordRunnerState(pool, state string, count float64) {
-	RunnersTotal.WithLabelValues(pool, state).Set(count)
+			Help: "Operations on backends.",
+		}, []string{"backend", "operation", "result"}),
+	}
 }
 
-// RecordJobCompleted records a completed job.
-func RecordJobCompleted(pool, status string, duration float64) {
-	JobsTotal.WithLabelValues(pool, status).Inc()
-	JobDuration.WithLabelValues(pool).Observe(duration)
+// Registry returns the registry of the metrics, to which others can be added.
+func (m *Metrics) Registry() *prometheus.Registry {
+	return m.registry
 }
 
-// RecordRunnerProvisioned records runner provisioning time.
-func RecordRunnerProvisioned(pool, backend string, duration float64) {
-	RunnerProvisioningDuration.WithLabelValues(pool, backend).Observe(duration)
+// Handler serves the metrics. If any cannot be collected, it responds with an
+// error instead of leaving them out, so that the scrape counts as failed.
+func (m *Metrics) Handler(errorLog promhttp.Logger) http.Handler {
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{
+		ErrorLog:      errorLog,
+		ErrorHandling: promhttp.HTTPErrorOnError,
+	})
 }
 
-// RecordAPIRequest records an API request.
-func RecordAPIRequest(method, path, status string, duration float64) {
-	APIRequestsTotal.WithLabelValues(method, path, status).Inc()
-	APIRequestDuration.WithLabelValues(method, path).Observe(duration)
+// AddPool makes the counters of a pool start at 0. Prometheus cannot see the
+// first increase of a counter that did not exist before.
+func (m *Metrics) AddPool(pool, backend string) {
+	for _, result := range []string{"succeeded", "failed", "canceled"} {
+		m.jobs.WithLabelValues(pool, result)
+	}
+	m.provisioningFailures.WithLabelValues(pool, backend)
 }
 
-// RecordGitHubAPIRequest records a GitHub API request.
-func RecordGitHubAPIRequest(endpoint, status string) {
-	GitHubAPIRequestsTotal.WithLabelValues(endpoint, status).Inc()
+// JobCompleted records a completed job.
+func (m *Metrics) JobCompleted(pool, result string) {
+	result = strings.ToLower(result)
+	if !slices.Contains(jobResults, result) {
+		result = other
+	}
+	m.jobs.WithLabelValues(pool, result).Inc()
 }
 
-// RecordBackendOperation records a backend operation.
-func RecordBackendOperation(backend, operation, status string) {
-	BackendOperationsTotal.WithLabelValues(backend, operation, status).Inc()
+// JobDuration records how long a job ran.
+func (m *Metrics) JobDuration(pool string, d time.Duration) {
+	m.jobDuration.WithLabelValues(pool).Observe(max(0, d.Seconds()))
 }
 
-// UpdateQueueMetrics updates queue-related metrics.
-func UpdateQueueMetrics(queueSize, activeJobs int) {
-	QueueSize.Set(float64(queueSize))
-	ActiveJobs.Set(float64(activeJobs))
+// RunnerProvisioned records how long it took to provision a runner.
+func (m *Metrics) RunnerProvisioned(pool, backend string, d time.Duration) {
+	m.provisioningDuration.WithLabelValues(pool, backend).Observe(d.Seconds())
+}
+
+// ProvisioningFailed records a runner that could not be provisioned.
+func (m *Metrics) ProvisioningFailed(pool, backend string) {
+	m.provisioningFailures.WithLabelValues(pool, backend).Inc()
+}
+
+// APIRequest records a request to the HTTP API. path is the template of its
+// route, not the path of the request.
+func (m *Metrics) APIRequest(method, path string, code int) {
+	m.apiRequests.WithLabelValues(knownMethod(method), path, strconv.Itoa(code)).Inc()
+}
+
+// APIRequestDuration records how long a request to the HTTP API took.
+func (m *Metrics) APIRequestDuration(method, path string, d time.Duration) {
+	m.apiRequestDuration.WithLabelValues(knownMethod(method), path).Observe(d.Seconds())
+}
+
+// GitHubRequest records a request to GitHub. endpoint is a fixed name, not the
+// path of the request. code is ignored if there is an error.
+func (m *Metrics) GitHubRequest(endpoint, method string, code int, err error) {
+	result := strconv.Itoa(code)
+	if err != nil {
+		result = resultOf(err)
+	}
+	m.githubRequests.WithLabelValues(endpoint, knownMethod(method), result).Inc()
+}
+
+// BackendOperation records an operation on a backend.
+func (m *Metrics) BackendOperation(backend, operation string, err error) {
+	m.backendOperations.WithLabelValues(backend, operation, resultOf(err)).Inc()
+}
+
+// resultOf tells cancellation apart, since it happens when a client stops
+// following logs or arvm stops, and is not a failure.
+func resultOf(err error) string {
+	switch {
+	case err == nil:
+		return resultSuccess
+	case errors.Is(err, context.Canceled):
+		return resultCanceled
+	}
+	return resultError
+}
+
+func knownMethod(method string) string {
+	if slices.Contains(httpMethods, method) {
+		return method
+	}
+	return other
 }
