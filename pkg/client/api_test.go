@@ -16,6 +16,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -51,7 +52,7 @@ func serveAPI(t *testing.T, mode string) (string, *store.Store) {
 	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
 	disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 
-	server := httptest.NewServer(api.NewServer(cfg, s, runnerMgr, poolMgr, disp, log).Handler())
+	server := httptest.NewServer(api.NewServer(cfg, s, runnerMgr, poolMgr, disp, metrics.New(), log).Handler())
 	t.Cleanup(server.Close)
 
 	return server.URL, s

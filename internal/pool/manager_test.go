@@ -247,3 +247,17 @@ func TestGetStatus(t *testing.T) {
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
+
+func TestSnapshot(t *testing.T) {
+	m := NewManager([]config.PoolConfig{{Name: "b", Enabled: true}, {Name: "a"}}, nil, logging.New("error"))
+	pools := m.Snapshot()
+	if len(pools) != 2 || pools[0].Config.Name != "a" || pools[1].Config.Name != "b" {
+		t.Fatalf("Expected both pools, sorted by name, got %+v", pools)
+	}
+	if err := m.Disable("b"); err != nil {
+		t.Fatal(err)
+	}
+	if !pools[1].Enabled || m.Snapshot()[1].Enabled {
+		t.Error("Expected the first snapshot to stay unchanged")
+	}
+}

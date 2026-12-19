@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -82,7 +83,7 @@ func TestFollowRunnerLogs_PastTimeouts(t *testing.T) {
 			disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 			cfg := config.APIConfig{Auth: config.AuthConfig{Mode: "none"}}
 
-			server := httptest.NewUnstartedServer(api.NewServer(cfg, s, runnerMgr, poolMgr, disp, log).Handler())
+			server := httptest.NewUnstartedServer(api.NewServer(cfg, s, runnerMgr, poolMgr, disp, metrics.New(), log).Handler())
 			server.Config.ReadTimeout, server.Config.WriteTimeout = timeout, timeout
 			server.EnableHTTP2 = http2
 			if http2 {

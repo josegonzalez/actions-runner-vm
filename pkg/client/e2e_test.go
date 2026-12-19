@@ -1,0 +1,387 @@
+package client_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/api"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/github"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
+	"github.com/josegonzalez/actions-runner-vm/internal/runner"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+	"github.com/josegonzalez/actions-runner-vm/pkg/client"
+)
+
+// fakeGitHub answers the requests of the scale set client. Two jobs are assigned
+// when arvm connects. The test decides when they start and complete.
+type fakeGitHub struct {
+	*httptest.Server
+	messages chan string // Bodies of messages for arvm
+	runners  chan string // Names of runners that were registered
+
+	mu       sync.Mutex
+	acquired string
+}
+
+func newFakeGitHub(t *testing.T) *fakeGitHub {
+	t.Helper()
+	g := &fakeGitHub{messages: make(chan string, 1), runners: make(chan string, 1)}
+
+	// The client reads when this token expires, but does not verify it
+	encode := base64.RawURLEncoding.EncodeToString
+	adminToken := encode([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." +
+		encode(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(time.Hour).Unix())) + "." + encode([]byte("x"))
+
+	const scaleSets = "/tenant/_apis/runtime/runnerscalesets"
+	mux := http.NewServeMux()
+	g.Server = httptest.NewServer(mux)
+	t.Cleanup(g.Close)
+
+	reply := func(pattern string, status int, body string) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+		})
+	}
+	reply("POST /api/v3/app/installations/2/access_tokens", http.StatusCreated, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`)
+	reply("POST /api/v3/orgs/my-org/actions/runners/registration-token", http.StatusCreated, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`)
+	reply("POST /api/v3/actions/runner-registration", http.StatusOK, fmt.Sprintf(`{"url":%q,"token":%q}`, g.URL+"/tenant", adminToken))
+	reply("GET "+scaleSets, http.StatusOK, `{"count":0,"value":[]}`)
+	reply("POST "+scaleSets, http.StatusOK, `{"id":1,"name":"arvm-linux"}`)
+	reply("POST "+scaleSets+"/1/sessions", http.StatusOK, fmt.Sprintf(
+		`{"sessionId":"6c1f2e9d-7b34-4f0b-8a57-5b0e3c1a92d4","messageQueueUrl":%q,"messageQueueAccessToken":"t","statistics":{"totalAssignedJobs":2}}`,
+		g.URL+scaleSets+"/1/messages?sessionId=1"))
+	reply("DELETE "+scaleSets+"/1/sessions/{id}", http.StatusNoContent, "")
+	reply("DELETE "+scaleSets+"/1/messages/{id}", http.StatusNoContent, "")
+	// Runners unregister after their job
+	reply("GET /tenant/_apis/distributedtask/pools/0/agents", http.StatusOK, `{"count":0,"value":[]}`)
+
+	mux.HandleFunc("POST "+scaleSets+"/1/acquirejobs", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		g.mu.Lock()
+		g.acquired = string(body)
+		g.mu.Unlock()
+		io.WriteString(w, `{"count":1,"value":[5]}`)
+	})
+	mux.HandleFunc("POST "+scaleSets+"/1/generatejitconfig", func(w http.ResponseWriter, r *http.Request) {
+		var setting struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&setting); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprintf(w, `{"runner":{"id":42,"name":%q},"encodedJITConfig":"c2VjcmV0"}`, setting.Name)
+		g.runners <- setting.Name
+	})
+	mux.HandleFunc("GET "+scaleSets+"/1/messages", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case message := <-g.messages:
+			io.WriteString(w, message)
+		case <-time.After(50 * time.Millisecond):
+			w.WriteHeader(http.StatusAccepted)
+		case <-r.Context().Done():
+		}
+	})
+	return g
+}
+
+// send queues a message about job 5. Its times are those of GitHub.
+func (g *fakeGitHub) send(id int, jobMessages []string, runnerName string, assigned, running int) {
+	var jobs []string
+	for _, messageType := range jobMessages {
+		jobs = append(jobs, fmt.Sprintf(`{"messageType":%q,"runnerRequestId":5,"workflowRunId":7,
+			"ownerName":"my-org","repositoryName":"my-repo","jobDisplayName":"build","runnerName":%q,"result":"succeeded",
+			"queueTime":%q,"runnerAssignTime":"2026-01-01T00:00:00Z","finishTime":"2026-01-01T00:01:30Z"}`,
+			messageType, runnerName, time.Now().UTC().Format(time.RFC3339)))
+	}
+	g.messages <- fmt.Sprintf(`{"messageId":%d,"messageType":"RunnerScaleSetJobMessages","body":%q,
+		"statistics":{"totalAssignedJobs":%d,"totalRunningJobs":%d}}`, id, "["+strings.Join(jobs, ",")+"]", assigned, running)
+}
+
+// e2eBackend can also create the instance of the fake backend.
+type e2eBackend struct{ *backendtest.Fake }
+
+func (e2eBackend) Name() string { return "test-backend" }
+
+func (e2eBackend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
+	if spec.Image == "missing" {
+		return nil, errors.New("no such image")
+	}
+	return &types.Instance{ID: spec.Name}, nil
+}
+
+func (e2eBackend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
+	return nil
+}
+
+func (b e2eBackend) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
+	if cmd[0] == "bash" {
+		return &types.ExecResult{Stdout: "installed"}, nil
+	}
+	return b.Fake.Exec(ctx, id, cmd, stdin)
+}
+
+type e2eBackends struct{ types.Backend }
+
+func (b e2eBackends) Get(string) (types.Backend, error) { return b.Backend, nil }
+
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Timed out waiting for %s", what)
+		}
+	}
+}
+
+// TestEndToEnd runs a job with everything but GitHub and the backend being real.
+func TestEndToEnd(t *testing.T) {
+	gh := newFakeGitHub(t)
+	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, m := logging.New("error"), metrics.New()
+	ghClient, err := github.NewClient(config.GitHubConfig{
+		AppID:          1,
+		InstallationID: 2,
+		PrivateKey:     string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+		APIURL:         gh.URL + "/api/v3",
+		Scope:          config.ScopeConfig{Type: "organization", Name: "my-org"},
+	}, m, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	labels := []string{"linux"}
+	poolMgr := pool.NewManager([]config.PoolConfig{
+		{Name: "linux", Backend: "test-backend", Labels: labels, MaxRunners: 1, Enabled: true},
+		{Name: "broken", Backend: "test-backend", Labels: labels, MaxRunners: 1, Instance: config.InstanceConfig{Image: "missing"}},
+	}, s, log)
+	fake := &backendtest.Fake{}
+	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(e2eBackend{fake}, m)}, ghClient, poolMgr, runner.Options{
+		FollowInterval: 5 * time.Millisecond,
+		Metrics:        m,
+	}, log)
+	disp := dispatcher.New(10, runnerMgr, poolMgr, log)
+	listener := github.NewListener(ghClient, "arvm", poolMgr.Groups(), disp, runnerMgr, log)
+	server := httptest.NewServer(api.NewServer(config.APIConfig{Auth: config.AuthConfig{Mode: "required"}}, s, runnerMgr, poolMgr, disp, m, log).Handler())
+	t.Cleanup(server.Close)
+
+	// Create a token for monitoring with the first token of the server
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	_, secret, err := s.CreateToken("first", []string{"admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := client.New(server.URL, secret)
+	token, err := admin.CreateToken(ctx, "monitoring", []string{"read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := client.New(server.URL, token.Token)
+
+	request := func(token string) *http.Response {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/metrics", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	scrape := func() metricstest.Series {
+		t.Helper()
+		resp := request(token.Token)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Expected 200, got %d", resp.StatusCode)
+		}
+		return metricstest.Parse(t, resp.Body)
+	}
+
+	// Start a runner for the first of two jobs. The pool has no room for both.
+	if err := listener.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(listener.Stop)
+	var name string
+	select {
+	case name = <-gh.runners:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Timed out waiting for a runner")
+	}
+	gh.send(1, []string{"JobAvailable", "JobStarted"}, name, 2, 1)
+
+	var r client.Runner
+	eventually(t, "a busy runner", func() bool {
+		runners, err := reader.ListRunners(ctx, "linux", "busy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runners) == 1 {
+			r = runners[0]
+		}
+		return len(runners) == 1
+	})
+	if r.Name != name || r.CurrentJobID != 5 {
+		t.Errorf("Unexpected runner: %+v", r)
+	}
+	for _, filter := range [][2]string{{"broken", ""}, {"linux", "idle"}} {
+		if runners, err := reader.ListRunners(ctx, filter[0], filter[1]); err != nil || len(runners) != 0 {
+			t.Errorf("Expected no runners for %v, got %v, %v", filter, runners, err)
+		}
+	}
+	gh.mu.Lock()
+	if gh.acquired != "[5]" {
+		t.Errorf("Expected job 5 to be acquired, got %s", gh.acquired)
+	}
+	gh.mu.Unlock()
+
+	// Follow its logs
+	logs, logsWriter := io.Pipe()
+	followed := make(chan error, 1)
+	go func() {
+		err := reader.FollowRunnerLogs(ctx, r.ID, logsWriter)
+		logsWriter.CloseWithError(err)
+		followed <- err
+	}()
+	fake.Append("Running job: build\n")
+	var text strings.Builder
+	for buf := make([]byte, 4096); !strings.Contains(text.String(), "[runner] Running job: build\n"); {
+		n, err := logs.Read(buf)
+		if err != nil {
+			t.Fatalf("Expected the runner's output, got %q, %v", text.String(), err)
+		}
+		text.Write(buf[:n])
+	}
+	go io.Copy(io.Discard, logs)
+	if !strings.Contains(text.String(), "[setup] installed\n") {
+		t.Errorf("Expected the output of the setup, got %q", text.String())
+	}
+
+	var during metricstest.Series
+	eventually(t, "the demand", func() bool {
+		during = scrape()
+		return during["arvm_active_jobs"] == 1
+	})
+	during.Check(t, "arvm_queue_size", metricstest.Series{"arvm_queue_size": 1})
+	if got := during[`arvm_runners{pool="linux",state="busy"}`]; got != 1 {
+		t.Errorf("Expected 1 busy runner, got %v", got)
+	}
+
+	// Complete the job
+	gh.send(2, []string{"JobCompleted"}, name, 0, 0)
+	select {
+	case err := <-followed:
+		if err != nil {
+			t.Errorf("Expected following to end with the runner, got %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Timed out waiting for the runner to be deleted")
+	}
+	for poolName, want := range map[string]int{"linux": 1, "broken": 0} {
+		jobs, err := reader.ListJobs(ctx, time.Hour, poolName)
+		if err != nil || len(jobs) != want {
+			t.Fatalf("Expected %d jobs in %s, got %v, %v", want, poolName, jobs, err)
+		}
+		if want == 1 && (jobs[0].Result != "succeeded" || jobs[0].RunnerID != r.ID || jobs[0].Repository != "my-org/my-repo") {
+			t.Errorf("Unexpected job: %+v", jobs[0])
+		}
+	}
+
+	// Fail to provision a runner
+	failed, err := runnerMgr.CreateRunner(ctx, "broken", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after metricstest.Series
+	eventually(t, "the failure", func() bool {
+		after = scrape()
+		return after[`arvm_runner_provisioning_failures_total{backend="test-backend",pool="broken"}`] == 1
+	})
+	if r, err := reader.GetRunner(ctx, failed); err != nil || !strings.Contains(r.ErrorMessage, "no such image") {
+		t.Errorf("Expected the reason of the failure, got %+v, %v", r, err)
+	}
+
+	for series, want := range map[string]float64{
+		`arvm_queue_size`:                                            0,
+		`arvm_active_jobs`:                                           0,
+		`arvm_runners{pool="linux",state="busy"}`:                    0,
+		`arvm_runners{pool="broken",state="failed"}`:                 1,
+		`arvm_jobs_completed_total{pool="linux",result="succeeded"}`: 1,
+		`arvm_job_duration_seconds_sum{pool="linux"}`:                90,
+		`arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="linux"}`:      1,
+		`arvm_backend_operations_total{backend="test-backend",operation="create",result="success"}`: 1,
+		`arvm_backend_operations_total{backend="test-backend",operation="create",result="error"}`:   1,
+		`arvm_backend_operations_total{backend="test-backend",operation="delete",result="success"}`: 1,
+		`arvm_github_requests_total{code="200",endpoint="jit_config",method="POST"}`:                1,
+		`arvm_github_requests_total{code="200",endpoint="acquire_jobs",method="POST"}`:              1,
+		`arvm_github_requests_total{code="200",endpoint="messages",method="GET"}`:                   2,
+		`arvm_api_requests_total{code="201",method="POST",path="/api/v1/tokens"}`:                   1,
+		`arvm_api_requests_total{code="200",method="GET",path="/api/v1/runners/{id}/logs"}`:         1,
+	} {
+		if got, ok := after[series]; !ok || got != want {
+			t.Errorf("Expected %s %v, got %v (exists: %v)", series, want, got, ok)
+		}
+	}
+
+	// Every metric that is defined must really be recorded
+	names := metricstest.Names(m, "arvm_")
+	if len(names) < 10 {
+		t.Errorf("Expected more metrics, got %v", names)
+	}
+	for _, name := range names {
+		recorded := false
+		for _, series := range []metricstest.Series{during, after} {
+			for key := range series {
+				base, _, _ := strings.Cut(key, "{")
+				recorded = recorded || (strings.TrimSuffix(base, "_count") == name && series[key] > 0)
+			}
+		}
+		if !recorded {
+			t.Errorf("Nothing recorded %s", name)
+		}
+	}
+
+	// A revoked token cannot read them
+	if err := admin.RevokeToken(ctx, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	if resp := request(token.Token); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("Expected 401, got %d", resp.StatusCode)
+	}
+}

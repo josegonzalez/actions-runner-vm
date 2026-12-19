@@ -11,6 +11,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -23,22 +24,26 @@ type Server struct {
 	runnerMgr  *runner.Manager
 	poolMgr    *pool.Manager
 	dispatcher *dispatcher.Dispatcher
+	metrics    *metrics.Metrics
 	log        *logging.Logger
 	server     *http.Server
 	router     *mux.Router
+	handler    http.Handler
 	// scopes has the scope that each route needs
 	scopes map[*mux.Route]string
 	// closing ends when the server shuts down
 	closing context.Context
 }
 
-// NewServer creates a new API server.
+// NewServer creates a new API server. It serves m and adds the state of runners,
+// pools and jobs to it, so m can only be used for one server.
 func NewServer(
 	cfg config.APIConfig,
 	s *store.Store,
 	runnerMgr *runner.Manager,
 	poolMgr *pool.Manager,
 	d *dispatcher.Dispatcher,
+	m *metrics.Metrics,
 	log *logging.Logger,
 ) *Server {
 	srv := &Server{
@@ -47,15 +52,17 @@ func NewServer(
 		runnerMgr:  runnerMgr,
 		poolMgr:    poolMgr,
 		dispatcher: d,
+		metrics:    m,
 		log:        log,
 		scopes:     make(map[*mux.Route]string),
 	}
 
+	m.Registry().MustRegister(&stateCollector{store: s, poolMgr: poolMgr, dispatcher: d})
 	srv.setupRoutes()
 
 	srv.server = &http.Server{
 		Addr:         cfg.Listen,
-		Handler:      srv.router,
+		Handler:      srv.handler,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
@@ -69,9 +76,9 @@ func NewServer(
 
 func (s *Server) setupRoutes() {
 	s.router = mux.NewRouter()
+	s.handler = s.recordRequests(s.router)
 
 	// Middleware
-	s.router.Use(s.loggingMiddleware)
 	s.router.Use(s.authMiddleware)
 
 	// Health check
@@ -82,7 +89,7 @@ func (s *Server) setupRoutes() {
 	s.handle(http.MethodGet, "/api/v1/runners", store.ScopeRead, s.handleListRunners)
 	s.handle(http.MethodGet, "/api/v1/runners/{id}", store.ScopeRead, s.handleGetRunner)
 	s.handle(http.MethodDelete, "/api/v1/runners/{id}", store.ScopeWrite, s.handleDeleteRunner)
-	s.handle(http.MethodGet, "/api/v1/runners/{id}/logs", store.ScopeRead, s.handleGetRunnerLogs)
+	s.handle(http.MethodGet, logsPath, store.ScopeRead, s.handleGetRunnerLogs)
 
 	// Pools
 	s.handle(http.MethodGet, "/api/v1/pools", store.ScopeRead, s.handleListPools)
@@ -94,40 +101,11 @@ func (s *Server) setupRoutes() {
 	s.handle(http.MethodGet, "/api/v1/jobs", store.ScopeRead, s.handleListJobs)
 
 	// Metrics
-	s.handle(http.MethodGet, "/api/v1/metrics", store.ScopeRead, s.handleMetrics)
+	s.handle(http.MethodGet, "/api/v1/metrics", store.ScopeRead, s.metrics.Handler(metricsErrorLog{s.log}).ServeHTTP)
 
 	// Tokens
 	s.handle(http.MethodPost, "/api/v1/tokens", store.ScopeAdmin, s.handleCreateToken)
 	s.handle(http.MethodDelete, "/api/v1/tokens/{id}", store.ScopeAdmin, s.handleRevokeToken)
-}
-
-func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		wrapped := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
-		next.ServeHTTP(wrapped, r)
-		s.log.Debug().
-			Str("method", r.Method).
-			Str("path", r.URL.Path).
-			Int("status", wrapped.statusCode).
-			Dur("duration", time.Since(start)).
-			Msg("HTTP request")
-	})
-}
-
-type responseWriter struct {
-	http.ResponseWriter
-	statusCode int
-}
-
-func (rw *responseWriter) WriteHeader(code int) {
-	rw.statusCode = code
-	rw.ResponseWriter.WriteHeader(code)
-}
-
-// Unwrap gives http.ResponseController access to the connection.
-func (rw *responseWriter) Unwrap() http.ResponseWriter {
-	return rw.ResponseWriter
 }
 
 // ListenAndServe starts the HTTP server.
@@ -147,7 +125,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 // Handler returns the HTTP handler for testing.
 func (s *Server) Handler() http.Handler {
-	return s.router
+	return s.handler
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -284,17 +262,6 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		response = append(response, newJobResponse(j))
 	}
 	s.writeJSON(w, http.StatusOK, response)
-}
-
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	// Return basic metrics
-	metrics := map[string]interface{}{
-		"active_jobs": s.dispatcher.GetActiveJobs(),
-		"queue_size":  s.dispatcher.GetQueueSize(),
-		"pools":       len(s.poolMgr.List()),
-	}
-
-	s.writeJSON(w, http.StatusOK, metrics)
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, status int, data interface{}) {

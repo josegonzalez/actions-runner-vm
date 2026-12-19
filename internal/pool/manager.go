@@ -120,6 +120,19 @@ func (m *Manager) List() []string {
 	return names
 }
 
+// Snapshot returns a copy of all pools, sorted by name.
+func (m *Manager) Snapshot() []Pool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	pools := make([]Pool, 0, len(m.pools))
+	for _, p := range m.pools {
+		pools = append(pools, *p)
+	}
+	sort.Slice(pools, func(i, j int) bool { return pools[i].Config.Name < pools[j].Config.Name })
+	return pools
+}
+
 // Enable enables a pool.
 func (m *Manager) Enable(name string) error {
 	m.mu.Lock()

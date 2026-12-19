@@ -5,6 +5,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 )
 
 func TestNewClientNoPrivateKey(t *testing.T) {
@@ -14,7 +15,7 @@ func TestNewClientNoPrivateKey(t *testing.T) {
 	}
 	log := logging.New("debug")
 
-	_, err := NewClient(cfg, log)
+	_, err := NewClient(cfg, metrics.New(), log)
 	if err == nil {
 		t.Error("Expected error when no private key provided")
 	}
@@ -28,7 +29,7 @@ func TestNewClientWithInvalidPrivateKey(t *testing.T) {
 	}
 	log := logging.New("debug")
 
-	_, err := NewClient(cfg, log)
+	_, err := NewClient(cfg, metrics.New(), log)
 	if err == nil {
 		t.Error("Expected error with invalid private key")
 	}
@@ -42,7 +43,7 @@ func TestNewClientWithInvalidPrivateKeyPath(t *testing.T) {
 	}
 	log := logging.New("debug")
 
-	_, err := NewClient(cfg, log)
+	_, err := NewClient(cfg, metrics.New(), log)
 	if err == nil {
 		t.Error("Expected error with invalid private key path")
 	}

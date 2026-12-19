@@ -18,6 +18,7 @@ type JobEvent struct {
 	Result      string // Only set on completion
 	QueuedAt    time.Time
 	AssignedAt  time.Time
+	StartedAt   time.Time // When a runner got the job
 	FinishedAt  time.Time
 }
 

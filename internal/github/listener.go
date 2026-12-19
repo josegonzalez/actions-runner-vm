@@ -400,6 +400,7 @@ func jobEvent(job scaleset.JobMessageBase, runnerName, result string) types.JobE
 		Result:      result,
 		QueuedAt:    job.QueueTime,
 		AssignedAt:  job.ScaleSetAssignTime,
+		StartedAt:   job.RunnerAssignTime,
 		FinishedAt:  job.FinishTime,
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner/version"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -33,6 +34,12 @@ const (
 	StateCompleted    State = "completed"
 	StateFailed       State = "failed"
 )
+
+// States lists the states that runners can be in. Draining and completed are
+// not used.
+var States = []State{
+	StatePending, StateProvisioning, StateRegistering, StateIdle, StateBusy, StateTerminating, StateFailed,
+}
 
 // Runner represents a runner instance.
 type Runner struct {
@@ -72,6 +79,8 @@ type Options struct {
 	// FollowInterval is how often the logs of a runner are read while they are
 	// followed.
 	FollowInterval time.Duration
+	// Metrics records jobs and provisioning.
+	Metrics *metrics.Metrics
 }
 
 // Manager manages runner lifecycle. The store holds the state of runners, so
@@ -81,6 +90,7 @@ type Manager struct {
 	backends      Backends
 	ghClient      GitHubClient
 	poolMgr       *pool.Manager
+	metrics       *metrics.Metrics
 	log           *logging.Logger
 	runnerVersion string
 	provisionSem  chan struct{}
@@ -111,11 +121,18 @@ func NewManager(
 	if opts.FollowInterval <= 0 {
 		opts.FollowInterval = 2 * time.Second
 	}
+	if opts.Metrics == nil {
+		opts.Metrics = metrics.New()
+	}
+	for _, p := range poolMgr.Snapshot() {
+		opts.Metrics.AddPool(p.Config.Name, p.Config.Backend)
+	}
 	return &Manager{
 		store:         s,
 		backends:      backends,
 		ghClient:      ghClient,
 		poolMgr:       poolMgr,
+		metrics:       opts.Metrics,
 		log:           log,
 		runnerVersion: opts.RunnerVersion,
 		provisionSem:  make(chan struct{}, max(1, opts.ProvisionConcurrency)),
@@ -293,6 +310,7 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 			return
 		}
 
+		start := time.Now()
 		if err := m.provisionRunner(ctx, runnerID, runnerName, p.Config, jit); err != nil {
 			m.failRunner(runnerID, err.Error())
 			// A runner deleted meanwhile or a shutdown says nothing about the pool
@@ -301,11 +319,13 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 				m.jitConfigs.Delete(runnerID)
 			}
 			if ctx.Err() == nil && getErr == nil && r != nil && r.State == string(StateFailed) {
+				m.metrics.ProvisioningFailed(poolName, p.Config.Backend)
 				m.poolMgr.ProvisionFailed(poolName)
 				m.saveConsole(ctx, r)
 			}
 			return
 		}
+		m.metrics.RunnerProvisioned(poolName, p.Config.Backend, time.Since(start))
 		m.poolMgr.ProvisionSucceeded(poolName)
 	}()
 
@@ -716,6 +736,7 @@ func (m *Manager) JobCompleted(ctx context.Context, event types.JobEvent) error 
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	received := time.Now()
 
 	r, err := m.store.GetRunnerByName(event.RunnerName)
 	if err != nil {
@@ -734,13 +755,24 @@ func (m *Manager) JobCompleted(ctx context.Context, event types.JobEvent) error 
 	if job != nil && !job.CompletedAt.Valid {
 		finishedAt := event.FinishedAt
 		if finishedAt.IsZero() {
-			finishedAt = time.Now()
+			finishedAt = received
 		}
 		job.Status = "completed"
 		job.Result = sql.NullString{String: event.Result, Valid: event.Result != ""}
 		job.CompletedAt = sql.NullTime{Time: finishedAt, Valid: true}
 		if err := m.store.UpdateJob(job); err != nil {
 			return fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
+		}
+
+		// The job is saved as completed, so it is only counted once
+		m.metrics.JobCompleted(job.PoolID, event.Result)
+		startedAt := event.StartedAt
+		if startedAt.IsZero() && job.StartedAt.Time.Before(received) {
+			startedAt = job.StartedAt.Time
+		}
+		// Unknown if arvm missed that the job started
+		if !startedAt.IsZero() {
+			m.metrics.JobDuration(job.PoolID, finishedAt.Sub(startedAt))
 		}
 	}
 

@@ -3,6 +3,12 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +16,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
@@ -164,6 +171,89 @@ func TestServerStruct(t *testing.T) {
 	}
 	if s.apiServer != nil {
 		t.Error("Expected nil apiServer")
+	}
+}
+
+// TestMetricsAreWired checks that every component records to the metrics that
+// the API serves, and that two servers in one process do not share them.
+func TestMetricsAreWired(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreachable := httptest.NewServer(nil)
+	unreachable.Close()
+
+	newServer := func() *Server {
+		srv, err := New(&config.Config{
+			Global: config.GlobalConfig{MaxConcurrentRunners: 10},
+			GitHub: config.GitHubConfig{
+				AppID:          1,
+				InstallationID: 2,
+				PrivateKey:     string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+				APIURL:         unreachable.URL,
+				Scope:          config.ScopeConfig{Type: "organization", Name: "o"},
+			},
+			Backends: []config.BackendConfig{{Name: "d1", Type: "docker"}},
+			Pools:    []config.PoolConfig{{Name: "p1", Backend: "d1", Labels: []string{"linux"}, MaxRunners: 5, Ephemeral: true}},
+			API:      config.APIConfig{Auth: config.AuthConfig{Mode: "none"}},
+			Database: config.DatabaseConfig{Path: filepath.Join(t.TempDir(), "test.db")},
+		}, logging.New("fatal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { srv.store.Close() })
+		return srv
+	}
+	scrape := func(srv *Server) metricstest.Series {
+		w := httptest.NewRecorder()
+		srv.apiServer.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+		return metricstest.Parse(t, w.Body)
+	}
+
+	srv, second := newServer(), newServer()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	b, err := srv.backends.Get("d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Stop(canceled, "x", true)
+	if err := srv.listener.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.listener.Stop()
+
+	const (
+		backendOperation = `arvm_backend_operations_total{backend="d1",operation="stop",result="canceled"}`
+		githubRequest    = `arvm_github_requests_total{code="error",endpoint="access_token",method="POST"}`
+	)
+	got := scrape(srv)
+	for deadline := time.Now().Add(10 * time.Second); got[githubRequest] == 0; got = scrape(srv) {
+		if time.Now().After(deadline) {
+			t.Fatal("Expected requests to GitHub to be counted")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got[backendOperation] != 1 {
+		t.Errorf("Expected 1 backend operation, got %v", got[backendOperation])
+	}
+	// The runner manager adds the counters of each pool
+	for _, name := range []string{
+		`arvm_jobs_completed_total{pool="p1",result="succeeded"}`,
+		`arvm_runner_provisioning_failures_total{backend="d1",pool="p1"}`,
+		`arvm_runners{pool="p1",state="idle"}`,
+	} {
+		if _, ok := got[name]; !ok {
+			t.Errorf("Expected %s", name)
+		}
+	}
+
+	other := scrape(second)
+	for _, name := range []string{backendOperation, githubRequest} {
+		if _, ok := other[name]; ok {
+			t.Errorf("Expected the second server to have its own metrics, got %s", name)
+		}
 	}
 }
 
