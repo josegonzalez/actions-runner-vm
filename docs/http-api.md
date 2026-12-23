@@ -66,6 +66,8 @@ Send the token as a header:
 curl -H "Authorization: Bearer $ARVM_TOKEN" http://localhost:8443/api/v1/runners
 ```
 
+`arvmctl` reads the token from the `ARVM_TOKEN` environment variable, and the server address from `ARVM_SERVER`, when `--token` and `--server` are not given. Prefer the variable to `--token`, which leaves the token in your shell history and in the process list. See [arvmctl](command-reference.md#arvmctl).
+
 Use an admin token to create others with only the scope they need, here or with [`arvmctl token create`](command-reference.md#tokens):
 
 ```bash
