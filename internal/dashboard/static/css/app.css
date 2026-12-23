@@ -1,0 +1,49 @@
+/* arvm dashboard layout, on top of Bootstrap and theme.css: only what their
+   classes and tokens don't already cover. */
+
+.app-container { max-width: 1200px; margin-inline: auto; padding-inline: 24px; }
+
+/* ---- Masthead ----------------------------------------------------------- */
+.navbar.masthead .navbar-brand { color: #fff; font-size: 1rem; }
+.navbar.masthead .brand-mark { color: #fff; }
+[data-bs-theme="dark"] .navbar.masthead .brand-mark { color: var(--tide-accent); }
+.navbar.masthead .nav-link { padding: 6px 10px; border-radius: 6px; font-size: .875rem; font-weight: 500; color: #c9d1da; }
+.navbar.masthead .nav-link:hover { color: #fff; }
+.navbar.masthead .nav-link.active { color: #fff; background: rgba(255,255,255,.10); }
+.masthead-account { color: #c9d1da; font-size: .875rem; }
+.masthead-account strong { color: #fff; font-weight: 600; }
+.masthead-scope { background: rgba(255,255,255,.16); color: #fff; font-family: var(--bs-font-monospace); font-weight: 500; }
+.masthead-btn {
+  --bs-btn-color: #fff;
+  --bs-btn-bg: transparent;
+  --bs-btn-border-color: rgba(255,255,255,.28);
+  --bs-btn-hover-color: #fff;
+  --bs-btn-hover-bg: rgba(255,255,255,.08);
+  --bs-btn-hover-border-color: rgba(255,255,255,.4);
+  --bs-btn-active-color: #fff;
+  --bs-btn-active-bg: rgba(255,255,255,.12);
+  --bs-btn-active-border-color: rgba(255,255,255,.4);
+}
+
+/* ---- Pages -------------------------------------------------------------- */
+.stat-label { color: var(--tide-faint); font-size: .72rem; letter-spacing: .05em; text-transform: uppercase; font-weight: 600; }
+.stat-value { font-size: 2rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.table td, .table th { font-variant-numeric: tabular-nums; }
+.details dt { color: var(--tide-sub); font-weight: 500; }
+.details dd { margin-bottom: .5rem; word-break: break-all; }
+.log-pane-tall { max-height: 70vh; min-height: 12rem; white-space: pre-wrap; word-break: break-all; }
+.config-input { font-size: .85rem; }
+.signin-card, .confirm-card, .error-card { max-width: 560px; width: 100%; margin-inline: auto; }
+.error-code { font-size: 3rem; font-weight: 500; line-height: 1; }
+
+/* ---- Flash messages ----------------------------------------------------- */
+.alert-success { --bs-alert-bg: #e4f3ea; --bs-alert-border-color: #bfe1cc; --bs-alert-color: var(--tide-ink); }
+.alert-danger  { --bs-alert-bg: #fbe8e6; --bs-alert-border-color: #f1c4bf; --bs-alert-color: var(--tide-ink); }
+[data-bs-theme="dark"] .alert-success { --bs-alert-bg: #11261d; --bs-alert-border-color: #1f4434; }
+[data-bs-theme="dark"] .alert-danger  { --bs-alert-bg: #2b1615; --bs-alert-border-color: #4d2725; }
+
+/* ---- htmx --------------------------------------------------------------- */
+/* htmx's own indicator styles are turned off, since the policy blocks the
+   <style> element it would add. */
+.htmx-indicator { opacity: 0; transition: opacity 200ms ease-in; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }

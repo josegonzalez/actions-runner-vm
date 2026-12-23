@@ -1,0 +1,124 @@
+{
+  "comment": "Every vendored web dashboard dependency, copied by hand with its version, checksum and license. TestVendorManifest checks the files against it; see docs/dashboard.md.",
+  "dependencies": [
+    {
+      "name": "bootstrap",
+      "registry": "npm",
+      "package": "bootstrap",
+      "track": "5.3",
+      "version": "5.3.9",
+      "url": "https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.9.tgz",
+      "sha256": "06bdf78289c3c12ea99d40df84eedf6278c724c73eebf38f11f3a65b44ec8c94",
+      "license": "MIT",
+      "homepage": "https://getbootstrap.com/",
+      "files": [
+        {
+          "from": "package/dist/css/bootstrap.min.css",
+          "to": "static/vendor/bootstrap/bootstrap.min.css",
+          "sha256": "9caac977a0af0c2229abd397eee3345899c4020da2a1a0b711c1cc543fe3719d"
+        },
+        {
+          "from": "package/LICENSE",
+          "to": "static/vendor/bootstrap/LICENSE",
+          "sha256": "bc0cd18d94c028f1c0b62ec9fdaddcb9921c1e07c29cf52dc7df8cca9daf2488"
+        }
+      ]
+    },
+    {
+      "name": "htmx",
+      "registry": "npm",
+      "package": "htmx.org",
+      "track": "2",
+      "version": "2.0.11",
+      "url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz",
+      "sha256": "165a2655073e9e6e55e307a7c74e8ebcdb76afb7701f9c16cfd106a13add408e",
+      "license": "0BSD",
+      "homepage": "https://htmx.org/",
+      "files": [
+        {
+          "from": "package/dist/htmx.min.js",
+          "to": "static/vendor/htmx/htmx.min.js",
+          "sha256": "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717"
+        },
+        {
+          "from": "package/LICENSE",
+          "to": "static/vendor/htmx/LICENSE",
+          "sha256": "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38"
+        }
+      ]
+    },
+    {
+      "name": "ibm-plex-sans",
+      "registry": "npm",
+      "package": "@ibm/plex-sans-variable",
+      "track": "1",
+      "version": "1.0.0",
+      "url": "https://registry.npmjs.org/@ibm/plex-sans-variable/-/plex-sans-variable-1.0.0.tgz",
+      "sha256": "915523d6911c30751457257d0b410e6352491c89518a9354f453c4d7b493529d",
+      "license": "OFL-1.1",
+      "homepage": "https://github.com/IBM/plex",
+      "notes": "The variable font, which covers every weight theme.css uses (400 to 700, including 450 and 650).",
+      "files": [
+        {
+          "from": "package/fonts/complete/woff2/IBM Plex Sans Var-Roman.woff2",
+          "to": "static/vendor/ibm-plex-sans/IBMPlexSansVar-Roman.woff2",
+          "sha256": "2bca9a6879201c0ced8c83adb1160a19052594b172fbfe1c6337d6ab9cdf9039"
+        },
+        {
+          "from": "package/LICENSE.txt",
+          "to": "static/vendor/ibm-plex-sans/LICENSE.txt",
+          "sha256": "7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da"
+        }
+      ]
+    },
+    {
+      "name": "ibm-plex-mono",
+      "registry": "npm",
+      "package": "@ibm/plex-mono",
+      "track": "2",
+      "version": "2.5.0",
+      "url": "https://registry.npmjs.org/@ibm/plex-mono/-/plex-mono-2.5.0.tgz",
+      "sha256": "55b5ffcfcd5e9db36ef2070b2b07a573434ca02c6f3be2b921c0b88fff29acad",
+      "license": "OFL-1.1",
+      "homepage": "https://github.com/IBM/plex",
+      "files": [
+        {
+          "from": "package/fonts/complete/woff2/IBMPlexMono-Regular.woff2",
+          "to": "static/vendor/ibm-plex-mono/IBMPlexMono-Regular.woff2",
+          "sha256": "ba204497f16b6d334cee9d1e963a831b73e3a56e1d6300a8489d18df7214b350"
+        },
+        {
+          "from": "package/fonts/complete/woff2/IBMPlexMono-Medium.woff2",
+          "to": "static/vendor/ibm-plex-mono/IBMPlexMono-Medium.woff2",
+          "sha256": "33faf307fa6031fb4062276d7320a6d632de890cbb347576fd80cfa01077bc25"
+        },
+        {
+          "from": "package/fonts/complete/woff2/IBMPlexMono-SemiBold.woff2",
+          "to": "static/vendor/ibm-plex-mono/IBMPlexMono-SemiBold.woff2",
+          "sha256": "6a825b4824c01cbb401e829e5a066a1818411bcb3538b5a5792c5ca9b82343c3"
+        },
+        {
+          "from": "package/LICENSE.txt",
+          "to": "static/vendor/ibm-plex-mono/LICENSE.txt",
+          "sha256": "7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da"
+        }
+      ]
+    },
+    {
+      "name": "bootstrap-tide",
+      "registry": "local",
+      "version": "2026-07-07",
+      "url": "dokku-pro-ui/bootstrap-tide/theme.css",
+      "sha256": "a49551555efb9267a77a245e686a0772e525d296eaf4996c246f3c1b58cc4f6e",
+      "license": "MIT",
+      "homepage": "https://github.com/josegonzalez/actions-runner-vm",
+      "notes": "The maintainer's Tide theme for Bootstrap 5.3, copied by hand, under this project's LICENSE. sha256 is the original file's; the committed copy replaces its Google Fonts @import with @font-face rules for the vendored IBM Plex files, and darkens the colours that fail WCAG 2.2 AA: the light coral accent becomes #b23b28, accent text uses a new --tide-link (#b23b28 light), links get hover colours in both modes, the light faint, ok, warn and danger tokens and the dark faint token are darkened or lightened, accent fills get dark text in dark mode, dark warn and danger badges get lighter text, and log pane timestamps are lighter. It is not downloaded or bumped.",
+      "files": [
+        {
+          "to": "static/css/theme.css",
+          "sha256": "305e25381f2e7659ceb1d84242359539aa9e5afed2314fdec9aeedc8db29efcb"
+        }
+      ]
+    }
+  ]
+}

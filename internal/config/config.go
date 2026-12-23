@@ -3,6 +3,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,9 +90,16 @@ type InstanceConfig struct {
 
 // APIConfig contains HTTP API settings.
 type APIConfig struct {
-	Listen string     `yaml:"listen" toml:"listen" json:"listen"`
-	Auth   AuthConfig `yaml:"auth" toml:"auth" json:"auth"`
-	TLS    TLSConfig  `yaml:"tls" toml:"tls" json:"tls"`
+	Listen    string          `yaml:"listen" toml:"listen" json:"listen"`
+	Auth      AuthConfig      `yaml:"auth" toml:"auth" json:"auth"`
+	TLS       TLSConfig       `yaml:"tls" toml:"tls" json:"tls"`
+	Dashboard DashboardConfig `yaml:"dashboard" toml:"dashboard" json:"dashboard"`
+}
+
+// DashboardConfig contains web dashboard settings.
+type DashboardConfig struct {
+	// Enabled serves the dashboard at / on the API's listener
+	Enabled bool `yaml:"enabled" toml:"enabled" json:"enabled"`
 }
 
 // AuthConfig contains API authentication settings.
@@ -122,7 +130,11 @@ type RetentionConfig struct {
 	RetentionDays int `yaml:"retention_days" toml:"retention_days" json:"retention_days"`
 }
 
-// Load reads and parses a configuration file.
+// ErrUnsupportedFormat is returned for a configuration format other than
+// yaml, toml or json.
+var ErrUnsupportedFormat = errors.New("unsupported config format")
+
+// Load reads and parses a configuration file. Its extension gives the format.
 func Load(path string) (*Config, error) {
 	if path == "" {
 		return nil, fmt.Errorf("config path is required")
@@ -133,24 +145,40 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	cfg := &Config{}
 	ext := strings.ToLower(filepath.Ext(path))
-
+	var format string
 	switch ext {
 	case ".yaml", ".yml":
+		format = "yaml"
+	case ".toml":
+		format = "toml"
+	case ".json":
+		format = "json"
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, ext)
+	}
+	return Parse(data, format)
+}
+
+// Parse parses a configuration in the format yaml, toml or json, and sets the
+// defaults. It reads no files.
+func Parse(data []byte, format string) (*Config, error) {
+	cfg := &Config{}
+	switch format {
+	case "yaml":
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse YAML config: %w", err)
 		}
-	case ".toml":
+	case "toml":
 		if err := toml.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse TOML config: %w", err)
 		}
-	case ".json":
+	case "json":
 		if err := json.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse JSON config: %w", err)
 		}
 	default:
-		return nil, fmt.Errorf("unsupported config format: %s", ext)
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, format)
 	}
 
 	cfg.setDefaults()

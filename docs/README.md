@@ -21,5 +21,6 @@ These docs assume you are comfortable with GitHub Actions workflows and the Linu
 - [Firecracker](firecracker.md) - running each runner in a Firecracker microVM
 - [Running as a service](systemd.md) - keeping arvm running with systemd
 - [HTTP API](http-api.md) - endpoints, authentication, runner logs and metrics
+- [Web dashboard](dashboard.md) - managing arvm from a browser
 - [Architecture](architecture.md) - how a queued job becomes a runner, and how runners are cleaned up
 - [Development](development.md) - building, testing and linting arvm

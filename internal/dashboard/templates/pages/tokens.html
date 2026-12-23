@@ -1,0 +1,51 @@
+{{define "content" -}}
+{{with .Data -}}
+<h1 class="h4 m-0">Tokens</h1>
+<div class="card">
+<div class="card-header">Create a token</div>
+<div class="card-body">
+{{with .Error}}<div class="alert alert-danger" role="alert">{{.}}</div>{{end}}
+<form method="post" action="/tokens" class="row g-2 align-items-end m-0">
+<div class="col-sm-5">
+<label class="form-label" for="name">Name</label>
+<input class="form-control" id="name" name="name" value="{{.Name}}" maxlength="200">
+</div>
+<div class="col-sm-4">
+<label class="form-label" for="scope">Scope</label>
+<select class="form-select" id="scope" name="scope">
+<option value="read"{{if eq .Scope "read"}} selected{{end}}>read</option>
+<option value="write"{{if eq .Scope "write"}} selected{{end}}>write</option>
+<option value="admin"{{if eq .Scope "admin"}} selected{{end}}>admin</option>
+</select>
+</div>
+<div class="col-sm-3"><button type="submit" class="btn btn-primary w-100">Create token</button></div>
+</form>
+</div>
+</div>
+<div class="card">
+{{if not .Tokens -}}
+<div class="card-body text-secondary">There are no tokens.</div>
+{{- else -}}
+<div class="table-responsive">
+<table class="table align-middle m-0">
+<thead><tr><th scope="col">Name</th><th scope="col">ID</th><th scope="col">Scopes</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th><th scope="col">Status</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+<tbody>
+{{range .Tokens -}}
+<tr data-token="{{.ID}}">
+<td>{{.Name}}</td>
+<td class="font-monospace small">{{.ID}}</td>
+<td>{{join .Scopes ", "}}</td>
+<td class="text-nowrap">{{time .CreatedAt}}</td>
+<td class="text-nowrap">{{time .LastUsedAt.Time}}</td>
+<td class="text-nowrap">{{time .ExpiresAt.Time}}</td>
+<td>{{if .Revoked}}<span class="badge tint-neutral">revoked</span>{{else}}<span class="badge tint-ok">active</span>{{end}}</td>
+<td class="text-end">{{if not .Revoked}}<a class="btn btn-sm btn-outline-danger" href="/tokens/{{.ID}}/revoke" hx-post="/tokens/{{.ID}}/revoke" hx-confirm="Revoke token {{.Name}}? Anything that uses it stops working." hx-target="closest tr" hx-swap="outerHTML" data-action="revoke">Revoke</a>{{end}}</td>
+</tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- end}}
+</div>
+{{- end}}
+{{- end}}

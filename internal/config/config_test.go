@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -796,5 +797,99 @@ func TestValidate_PoolName(t *testing.T) {
 	}
 	if err := base("docker", "Linux_arm").Validate(); err != nil {
 		t.Errorf("Unexpected error for a docker pool name with an underscore: %v", err)
+	}
+}
+
+// parseSample passes Validate once parsed.
+const parseSample = `
+github:
+  app_id: 1
+  installation_id: 2
+  private_key: key
+  scope:
+    type: organization
+    name: my-org
+backends:
+  - name: docker
+    type: docker
+pools:
+  - name: linux
+    backend: docker
+    labels: [self-hosted]
+api:
+  auth:
+    mode: required
+`
+
+func TestParse(t *testing.T) {
+	cfg, err := Parse([]byte(parseSample), "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Expected the sample to be valid, got %v", err)
+	}
+}
+
+// Validate depends on the defaults that Parse sets.
+func TestParse_SetsDefaults(t *testing.T) {
+	cfg, err := Parse([]byte(strings.Replace(parseSample, "    mode: required\n", "", 1)), "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Expected the sample without api.auth.mode to be valid, got %v", err)
+	}
+}
+
+func TestParse_MissingAppID(t *testing.T) {
+	cfg, err := Parse([]byte(strings.Replace(parseSample, "  app_id: 1\n", "", 1)), "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err == nil || err.Error() != "github.app_id is required" {
+		t.Errorf("Expected the app_id error, got %v", err)
+	}
+}
+
+func TestParse_InvalidTOML(t *testing.T) {
+	if _, err := Parse([]byte("[github\napp_id = 1"), "toml"); err == nil || !strings.Contains(err.Error(), "failed to parse TOML config") {
+		t.Errorf("Expected a TOML error, got %v", err)
+	}
+}
+
+func TestParse_UnsupportedFormat(t *testing.T) {
+	_, err := Parse([]byte("<config/>"), "xml")
+	if !errors.Is(err, ErrUnsupportedFormat) {
+		t.Errorf("Expected ErrUnsupportedFormat, got %v", err)
+	}
+}
+
+func TestLoad_Extensions(t *testing.T) {
+	json := `{"github": {"app_id": 1}}`
+	for name, content := range map[string]string{
+		"config.yaml": "github:\n  app_id: 1\n",
+		"config.yml":  "github:\n  app_id: 1\n",
+		"config.toml": "[github]\napp_id = 1\n",
+		"config.json": json,
+		"config.YAML": "github:\n  app_id: 1\n",
+	} {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil || cfg.GitHub.AppID != 1 {
+			t.Errorf("%s: expected app_id 1, got %v, %v", name, cfg, err)
+		}
+	}
+	for _, name := range []string{"config.xml", "config"} {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(json), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); !errors.Is(err, ErrUnsupportedFormat) {
+			t.Errorf("%s: expected ErrUnsupportedFormat, got %v", name, err)
+		}
 	}
 }

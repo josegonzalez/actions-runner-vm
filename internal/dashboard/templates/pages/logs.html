@@ -1,0 +1,12 @@
+{{define "content" -}}
+{{with .Data -}}
+<nav aria-label="breadcrumb"><ol class="breadcrumb m-0"><li class="breadcrumb-item"><a href="/runners">Runners</a></li><li class="breadcrumb-item"><a href="/runners/{{.ID}}">{{.ID}}</a></li><li class="breadcrumb-item active" aria-current="page">Logs</li></ol></nav>
+<div class="d-flex flex-wrap align-items-center gap-2 log-toolbar">
+<h1 class="h4 m-0 me-auto">Logs</h1>
+<span class="small text-secondary" data-follow-status hidden><span class="dot"></span> Following</span>
+<a class="btn btn-primary" href="/runners/{{.ID}}/logs?follow=1" data-follow="/runners/{{.ID}}/logs?follow=1">Follow</a>
+<button type="button" class="btn btn-secondary" data-follow-stop hidden>Stop</button>
+</div>
+<pre class="log-pane log-pane-tall m-0" data-logs>{{.Logs}}</pre>
+{{- end}}
+{{- end}}

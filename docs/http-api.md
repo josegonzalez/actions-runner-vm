@@ -1,6 +1,6 @@
 # HTTP API
 
-The server has an HTTP API for monitoring and management. [`arvmctl`](command-reference.md#arvmctl) uses it, and it is the better choice for scripts and monitoring systems.
+The server has an HTTP API for monitoring and management. [`arvmctl`](command-reference.md#arvmctl) uses it, and it is the better choice for scripts and monitoring systems. To manage arvm from a browser, turn on the [web dashboard](dashboard.md), which is served on the same address.
 
 It listens on `127.0.0.1:8443` by default and uses plain HTTP, unless you enable [TLS](configuration.md#api).
 
@@ -251,7 +251,7 @@ Each line starts with where it comes from:
 - **Hidden content:** the just-in-time configuration that registers the runner is replaced by `*`, and control characters by `?`.
 - **Missing output:** arvm reads the Actions runner's output from the instance, and saves it just before it deletes the instance. If the instance does not answer within 10 seconds, it is deleted without saving.
 
-With `follow=true`, the response first has the existing logs and then new lines every few seconds. It ends when the runner is deleted or arvm stops:
+With `follow=true`, the response first has the existing logs and then new lines every few seconds. It ends when the runner is deleted or arvm stops. The [dashboard](dashboard.md) follows logs the same way, at `/runners/{id}/logs?follow=1`:
 
 ```bash
 curl -N "http://localhost:8443/api/v1/runners/1f0c6f5e-7a53-4c0e-9b2e-3d1f4a5b6c7d/logs?follow=true"
@@ -345,8 +345,8 @@ Counters and histograms start at 0 when arvm starts:
 | `arvm_job_duration_seconds` | Histogram | `pool` | Time from when a runner got a job until the job completed. |
 | `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Only includes runners that started. |
 | `arvm_runner_provisioning_failures_total` | Counter | `pool`, `backend` | Runners that could not be provisioned. |
-| `arvm_api_requests_total` | Counter | `method`, `path`, `code` | Requests to this API that ended. |
-| `arvm_api_request_duration_seconds` | Histogram | `method`, `path` | Time to answer requests to this API. Requests that follow logs are left out, since they take as long as the client wants. |
+| `arvm_api_requests_total` | Counter | `method`, `path`, `code` | Requests to this API and the [dashboard](dashboard.md) that ended. |
+| `arvm_api_request_duration_seconds` | Histogram | `method`, `path` | Time to answer requests to this API and the dashboard. Requests that follow logs are left out, since they take as long as the client wants. |
 | `arvm_github_requests_total` | Counter | `endpoint`, `method`, `code` | HTTP requests sent to GitHub, including retries. |
 | `arvm_backend_operations_total` | Counter | `backend`, `operation`, `result` | Operations on [backends](backends.md), such as `create`, `exec` and `delete`. |
 
@@ -355,7 +355,7 @@ Counters and histograms start at 0 when arvm starts:
 | `pool`, `backend` | Names from the configuration. |
 | `result` of a job | `succeeded`, `failed`, `canceled`, `skipped` or `abandoned`, as GitHub reports it, and `other` for anything else. |
 | `result` of an operation | `success`, `error`, or `canceled` if arvm stopped or a client stopped following logs. A command in an instance that exits with an error is still a `success`. |
-| `path` | Path from [Endpoints](#endpoints), with placeholders such as `{id}`. `unmatched` for requests to anything else, or with a method that the path does not support. |
+| `path` | Path from [Endpoints](#endpoints), with placeholders such as `{id}`, or of a dashboard page, such as `/runners/{id}`, and `/static/` for its styles and scripts. `unmatched` for requests to anything else, or with a method that the path does not support. |
 | `method` | HTTP method, or `other` if it is not a common one. |
 | `code` | HTTP status. For GitHub, `error` if there was no response, or `canceled` if arvm stopped waiting for one. |
 | `endpoint` | `access_token`, `registration_token`, `runner_registration`, `scale_sets`, `sessions`, `messages`, `acquire_jobs`, `jit_config`, `runners` or `other`. |
@@ -370,4 +370,5 @@ The output also has the standard metrics of the Go runtime and the process, whic
 
 - [Command reference](command-reference.md) - the same operations from the command line
 - [Configuration](configuration.md#api) - address, authentication mode and TLS
+- [Web dashboard](dashboard.md) - the same operations in a browser
 - [Architecture](architecture.md#runner-states) - what the states mean

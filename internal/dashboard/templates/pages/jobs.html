@@ -1,0 +1,46 @@
+{{define "content" -}}
+{{with .Data -}}
+<h1 class="h4 m-0">Jobs</h1>
+<form method="get" action="/jobs" class="row g-2 align-items-end">
+<div class="col-auto">
+<label class="form-label" for="pool">Pool</label>
+<select class="form-select" id="pool" name="pool">
+<option value="">All pools</option>
+{{range .Pools}}<option value="{{.}}"{{if eq . $.Data.Pool}} selected{{end}}>{{.}}</option>{{end}}
+</select>
+</div>
+<div class="col-auto">
+<label class="form-label" for="since">Since</label>
+<input class="form-control" id="since" name="since" value="{{.Since}}" placeholder="24h" aria-describedby="since-help">
+</div>
+<div class="col-auto"><button type="submit" class="btn btn-secondary">Filter</button></div>
+<div class="col-12 small text-secondary" id="since-help">A duration such as 24h, the default, 7d or 1d12h.</div>
+</form>
+<div class="card" id="jobs-table" hx-get="/jobs?pool={{.Pool}}&amp;since={{.Since}}" hx-trigger="every 5s" hx-select="#jobs-table" hx-swap="outerHTML">
+{{if not .Jobs -}}
+<div class="card-body text-secondary">There are no jobs.</div>
+{{- else -}}
+<div class="table-responsive">
+<table class="table align-middle m-0">
+<thead><tr><th scope="col">GitHub job</th><th scope="col">Repository</th><th scope="col">Job</th><th scope="col">Pool</th><th scope="col">Runner</th><th scope="col">Status</th><th scope="col">Result</th><th scope="col">Queued</th><th scope="col">Completed</th></tr></thead>
+<tbody>
+{{range .Jobs -}}
+<tr data-job="{{.ID}}">
+<td>{{.GitHubJobID}}</td>
+<td>{{.Repository.String}}</td>
+<td>{{.JobName.String}}</td>
+<td>{{.PoolID}}</td>
+<td>{{with .RunnerID.String}}<a class="font-monospace small" href="/runners/{{.}}">{{.}}</a>{{end}}</td>
+<td>{{if eq .Status "completed"}}<span class="badge tint-neutral">completed</span>{{else}}<span class="badge text-bg-primary">{{.Status}}</span>{{end}}</td>
+<td>{{with .Result.String}}<span class="badge {{if eq . "succeeded"}}tint-ok{{else if eq . "failed"}}tint-danger{{else}}tint-warn{{end}}">{{.}}</span>{{end}}</td>
+<td class="text-nowrap">{{time .QueuedAt}}</td>
+<td class="text-nowrap">{{time .CompletedAt.Time}}</td>
+</tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- end}}
+</div>
+{{- end}}
+{{- end}}

@@ -1,0 +1,12 @@
+{{define "content" -}}
+{{with .Data -}}
+<div class="card confirm-card"><div class="card-body d-flex flex-column gap-3">
+<h1 class="h5 m-0">{{$.Title}}</h1>
+<p class="m-0">{{.Message}}</p>
+<form method="post" action="{{.Action}}" class="d-flex gap-2 m-0">
+<button type="submit" class="btn btn-danger">{{.Button}}</button>
+<a class="btn btn-secondary" href="{{.Back}}">Cancel</a>
+</form>
+</div></div>
+{{- end}}
+{{- end}}

@@ -1,0 +1,16 @@
+{{define "content" -}}
+{{with .Data -}}
+<nav aria-label="breadcrumb"><ol class="breadcrumb m-0"><li class="breadcrumb-item"><a href="/tokens">Tokens</a></li><li class="breadcrumb-item active" aria-current="page">Token created</li></ol></nav>
+<div class="card"><div class="card-body d-flex flex-column gap-3">
+<h1 class="h5 m-0">Token {{if .Token.Name}}{{.Token.Name}}{{else}}{{.Token.ID}}{{end}} created</h1>
+<p class="m-0">Save this token now. It will not be shown again.</p>
+<label class="form-label m-0" for="secret">Token</label>
+<input class="form-control font-monospace" id="secret" value="{{.Secret}}" readonly>
+<dl class="row m-0 details">
+<dt class="col-sm-3">ID</dt><dd class="col-sm-9 font-monospace">{{.Token.ID}}</dd>
+<dt class="col-sm-3">Scopes</dt><dd class="col-sm-9">{{join .Token.Scopes ", "}}</dd>
+</dl>
+<div><a class="btn btn-secondary" href="/tokens">Back to tokens</a></div>
+</div></div>
+{{- end}}
+{{- end}}

@@ -1,0 +1,526 @@
+package dashboard
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gorilla/mux"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/duration"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
+	"github.com/josegonzalez/actions-runner-vm/internal/runner"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
+)
+
+// Body limits of forms.
+const (
+	maxConfigBytes = 1 << 20
+	maxFormBytes   = 16 << 10
+)
+
+// parseForm reads a form of at most limit bytes. It answers and returns false
+// if the form cannot be read.
+func (d *Dashboard) parseForm(w http.ResponseWriter, r *http.Request, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	err := r.ParseForm()
+	if err == nil {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		d.renderError(w, r, http.StatusRequestEntityTooLarge, "Too large", "The form is too large.")
+		return false
+	}
+	d.renderError(w, r, http.StatusBadRequest, "Invalid form", "The form could not be read.")
+	return false
+}
+
+// redirect sends a browser without JavaScript to target, with a flash message.
+func (d *Dashboard) redirect(w http.ResponseWriter, r *http.Request, target string, kind FlashKind, message string) {
+	d.flasher().Add(w, r, Flash{Kind: kind, Message: message})
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+// emptyOK answers an htmx request with 200 and no body, which removes the
+// element it targets. htmx does not swap a 204.
+func (d *Dashboard) emptyOK(w http.ResponseWriter) {
+	d.headers().Set(w.Header())
+	w.WriteHeader(http.StatusOK)
+}
+
+// poolNames returns the names of the pools in the configuration.
+func (d *Dashboard) poolNames() []string {
+	var names []string
+	for _, p := range d.deps.PoolMgr.Snapshot() {
+		names = append(names, p.Config.Name)
+	}
+	return names
+}
+
+type stateCount struct {
+	State string
+	Count int
+}
+
+type overviewRow struct {
+	Name       string
+	InConfig   bool
+	Enabled    bool
+	MaxRunners int
+	Counts     []stateCount
+}
+
+type overviewPage struct {
+	Summary   Summary
+	States    []runner.State
+	Rows      []overviewRow
+	CountFail bool
+}
+
+func (d *Dashboard) handleOverview(w http.ResponseWriter, r *http.Request) {
+	sum, err := Overview(d.deps.Dispatcher, d.deps.PoolMgr, d.deps.Store)
+	page := overviewPage{Summary: sum, States: runner.States}
+	if err != nil {
+		d.deps.Log.Error().Err(err).Msg("Failed to count runners")
+		page.CountFail = true
+	}
+
+	pools := map[string]PoolSummary{}
+	var names []string
+	for _, p := range sum.Pools {
+		pools[p.Name] = p
+		names = append(names, p.Name)
+	}
+	states := map[string]bool{}
+	for _, s := range runner.States {
+		states[string(s)] = true
+	}
+	var extraStates []string
+	for key := range sum.Runners {
+		if _, ok := pools[key.PoolID]; !ok && !slices.Contains(names, key.PoolID) {
+			names = append(names, key.PoolID)
+		}
+		if !states[key.State] {
+			states[key.State] = true
+			extraStates = append(extraStates, key.State)
+		}
+	}
+	slices.Sort(names)
+	slices.Sort(extraStates)
+	for _, s := range extraStates {
+		page.States = append(page.States, runner.State(s))
+	}
+	if sum.Runners != nil {
+		for _, name := range names {
+			p, inConfig := pools[name]
+			row := overviewRow{Name: name, InConfig: inConfig, Enabled: p.Enabled, MaxRunners: p.MaxRunners}
+			for _, s := range page.States {
+				row.Counts = append(row.Counts, stateCount{State: string(s), Count: sum.Runners[store.RunnerGroup{PoolID: name, State: string(s)}]})
+			}
+			page.Rows = append(page.Rows, row)
+		}
+	}
+	d.render(w, r, http.StatusOK, "overview", "Overview", "overview", page)
+}
+
+type runnersPage struct {
+	Pool    string
+	State   string
+	Pools   []string
+	States  []runner.State
+	Runners []*runner.Runner
+}
+
+func (d *Dashboard) handleRunners(w http.ResponseWriter, r *http.Request) {
+	page := runnersPage{
+		Pool:   r.URL.Query().Get("pool"),
+		State:  r.URL.Query().Get("state"),
+		Pools:  d.poolNames(),
+		States: runner.States,
+	}
+	runners, err := d.deps.RunnerMgr().List(page.Pool, page.State)
+	if err != nil {
+		d.serverError(w, r, err.Error())
+		return
+	}
+	page.Runners = runners
+	d.render(w, r, http.StatusOK, "runners", "Runners", "runners", page)
+}
+
+func (d *Dashboard) handleRunner(w http.ResponseWriter, r *http.Request) {
+	rn := d.deps.RunnerMgr().Get(mux.Vars(r)["id"])
+	if rn == nil {
+		d.notFound(w, r, "Runner not found")
+		return
+	}
+	d.render(w, r, http.StatusOK, "runner", "Runner "+rn.Name, "runners", rn)
+}
+
+type logsPage struct {
+	ID   string
+	Logs string
+}
+
+func (d *Dashboard) handleRunnerLogs(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	runnerMgr := d.deps.RunnerMgr()
+	if follows(r) {
+		d.headers().Set(w.Header())
+		FollowLogs(r.Context(), d.deps.Closing, w,
+			func(ctx context.Context, emit func(string) error) error {
+				return runnerMgr.FollowLogs(ctx, id, emit)
+			},
+			func(w http.ResponseWriter, err error) {
+				if errors.Is(err, runner.ErrNotFound) {
+					http.Error(w, "Runner not found", http.StatusNotFound)
+					return
+				}
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			},
+			&logging.Logger{Logger: d.deps.Log.With().Str("runner", id).Logger()},
+		)
+		return
+	}
+
+	logs, err := runnerMgr.GetLogs(r.Context(), id)
+	if errors.Is(err, runner.ErrNotFound) {
+		d.notFound(w, r, "Runner not found")
+		return
+	}
+	if err != nil {
+		d.serverError(w, r, err.Error())
+		return
+	}
+	d.render(w, r, http.StatusOK, "logs", "Logs of "+id, "runners", logsPage{ID: id, Logs: logs})
+}
+
+// follows reports whether a request for logs wants to follow them, as the
+// API reads it.
+func follows(r *http.Request) bool {
+	follow, _ := strconv.ParseBool(r.URL.Query().Get("follow"))
+	return follow
+}
+
+// confirmPage asks before a change, for browsers without JavaScript.
+type confirmPage struct {
+	Message string
+	Action  string
+	Button  string
+	Back    string
+}
+
+func (d *Dashboard) handleDeleteRunnerConfirm(w http.ResponseWriter, r *http.Request) {
+	rn := d.deps.RunnerMgr().Get(mux.Vars(r)["id"])
+	if rn == nil {
+		d.notFound(w, r, "Runner not found")
+		return
+	}
+	d.render(w, r, http.StatusOK, "confirm", "Delete runner", "runners", confirmPage{
+		Message: "Delete runner " + rn.Name + " and its instance?",
+		Action:  "/runners/" + rn.ID + "/delete",
+		Button:  "Delete runner",
+		Back:    "/runners/" + rn.ID,
+	})
+}
+
+func (d *Dashboard) handleDeleteRunner(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	if err := d.deps.RunnerMgr().Delete(r.Context(), id); err != nil {
+		if isHTMX(r) {
+			d.serverError(w, r, err.Error())
+			return
+		}
+		d.redirect(w, r, "/runners", FlashError, err.Error())
+		return
+	}
+	if isHTMX(r) {
+		d.emptyOK(w)
+		return
+	}
+	d.redirect(w, r, "/runners", FlashSuccess, "Runner "+id+" deleted")
+}
+
+// poolRow is a row of the pool list.
+type poolRow struct {
+	Config   pool.Pool
+	Status   *pool.Status
+	CanWrite bool
+}
+
+type poolsPage struct {
+	Rows []poolRow
+}
+
+func (d *Dashboard) poolRow(r *http.Request, p pool.Pool) (poolRow, error) {
+	status, err := d.deps.PoolMgr.GetStatus(p.Config.Name)
+	if err != nil {
+		return poolRow{}, err
+	}
+	return poolRow{Config: p, Status: status, CanWrite: d.can(r, store.ScopeWrite)}, nil
+}
+
+func (d *Dashboard) handlePools(w http.ResponseWriter, r *http.Request) {
+	var page poolsPage
+	for _, p := range d.deps.PoolMgr.Snapshot() {
+		row, err := d.poolRow(r, p)
+		if err != nil {
+			d.serverError(w, r, err.Error())
+			return
+		}
+		page.Rows = append(page.Rows, row)
+	}
+	d.render(w, r, http.StatusOK, "pools", "Pools", "pools", page)
+}
+
+func (d *Dashboard) handleEnablePool(w http.ResponseWriter, r *http.Request) {
+	d.setPool(w, r, true)
+}
+
+func (d *Dashboard) handleDisablePool(w http.ResponseWriter, r *http.Request) {
+	d.setPool(w, r, false)
+}
+
+func (d *Dashboard) setPool(w http.ResponseWriter, r *http.Request, enable bool) {
+	name := mux.Vars(r)["name"]
+	if d.deps.PoolMgr.Get(name) == nil {
+		if isHTMX(r) {
+			d.notFound(w, r, "Pool not found")
+			return
+		}
+		d.redirect(w, r, "/pools", FlashError, "Pool "+name+" not found")
+		return
+	}
+
+	change, done := d.deps.PoolMgr.Disable, "disabled"
+	if enable {
+		change, done = d.deps.PoolMgr.Enable, "enabled"
+	}
+	if err := change(name); err != nil {
+		if isHTMX(r) {
+			d.serverError(w, r, err.Error())
+			return
+		}
+		d.redirect(w, r, "/pools", FlashError, err.Error())
+		return
+	}
+
+	if !isHTMX(r) {
+		d.redirect(w, r, "/pools", FlashSuccess, "Pool "+name+" "+done)
+		return
+	}
+	p := d.deps.PoolMgr.Get(name)
+	if p == nil {
+		d.notFound(w, r, "Pool not found")
+		return
+	}
+	row, err := d.poolRow(r, *p)
+	if err != nil {
+		d.serverError(w, r, err.Error())
+		return
+	}
+	d.write(w, r, http.StatusOK, "pools", "pool-row", row)
+}
+
+type jobsPage struct {
+	Pool  string
+	Since string
+	Pools []string
+	Jobs  []*store.Job
+}
+
+func (d *Dashboard) handleJobs(w http.ResponseWriter, r *http.Request) {
+	page := jobsPage{
+		Pool:  r.URL.Query().Get("pool"),
+		Since: r.URL.Query().Get("since"),
+		Pools: d.poolNames(),
+	}
+	// Like the API, an invalid since falls back to the default
+	since := 24 * time.Hour
+	if page.Since != "" {
+		if parsed, err := duration.Parse(page.Since); err == nil {
+			since = parsed
+		}
+	}
+	jobs, err := d.deps.Store.ListJobs(time.Now().Add(-since), page.Pool)
+	if err != nil {
+		d.serverError(w, r, err.Error())
+		return
+	}
+	page.Jobs = jobs
+	d.render(w, r, http.StatusOK, "jobs", "Jobs", "jobs", page)
+}
+
+type tokensPage struct {
+	Tokens []*store.Token
+	Name   string
+	Scope  string
+	Error  string
+}
+
+func (d *Dashboard) renderTokens(w http.ResponseWriter, r *http.Request, status int, page tokensPage) {
+	tokens, err := d.deps.Store.ListTokens()
+	if err != nil {
+		d.serverError(w, r, err.Error())
+		return
+	}
+	page.Tokens = tokens
+	d.render(w, r, status, "tokens", "Tokens", "tokens", page)
+}
+
+func (d *Dashboard) handleTokens(w http.ResponseWriter, r *http.Request) {
+	d.renderTokens(w, r, http.StatusOK, tokensPage{Scope: store.ScopeRead})
+}
+
+type tokenCreatedPage struct {
+	Token  *store.Token
+	Secret string
+}
+
+func (d *Dashboard) handleCreateToken(w http.ResponseWriter, r *http.Request) {
+	if !d.parseForm(w, r, maxFormBytes) {
+		return
+	}
+	name := strings.TrimSpace(r.PostForm.Get("name"))
+	scopes := r.PostForm["scope"]
+	scope := r.PostForm.Get("scope")
+	token, secret, err := d.deps.Store.CreateToken(name, scopes)
+	if errors.Is(err, store.ErrInvalidScopes) {
+		d.renderTokens(w, r, http.StatusBadRequest, tokensPage{Name: name, Scope: scope, Error: err.Error()})
+		return
+	}
+	if err != nil {
+		d.serverError(w, r, err.Error())
+		return
+	}
+	d.render(w, r, http.StatusOK, "token-created", "Token created", "tokens", tokenCreatedPage{Token: token, Secret: secret})
+}
+
+func (d *Dashboard) handleRevokeTokenConfirm(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	tokens, err := d.deps.Store.ListTokens()
+	if err != nil {
+		d.serverError(w, r, err.Error())
+		return
+	}
+	i := slices.IndexFunc(tokens, func(t *store.Token) bool { return t.ID == id })
+	if i < 0 {
+		d.notFound(w, r, "Token not found")
+		return
+	}
+	label := tokens[i].ID
+	if tokens[i].Name != "" {
+		label = tokens[i].Name + " (" + tokens[i].ID + ")"
+	}
+	d.render(w, r, http.StatusOK, "confirm", "Revoke token", "tokens", confirmPage{
+		Message: "Revoke token " + label + "? Anything that uses it stops working.",
+		Action:  "/tokens/" + id + "/revoke",
+		Button:  "Revoke token",
+		Back:    "/tokens",
+	})
+}
+
+func (d *Dashboard) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	found, err := d.deps.Store.RevokeToken(id)
+	switch {
+	case err != nil && isHTMX(r):
+		d.serverError(w, r, err.Error())
+	case err != nil:
+		d.redirect(w, r, "/tokens", FlashError, err.Error())
+	case !found && isHTMX(r):
+		d.notFound(w, r, "Token not found")
+	case !found:
+		d.redirect(w, r, "/tokens", FlashError, "Token not found")
+	case isHTMX(r):
+		d.emptyOK(w)
+	default:
+		d.redirect(w, r, "/tokens", FlashSuccess, "Token revoked")
+	}
+}
+
+// configFormats are the formats that config.Parse reads.
+var configFormats = []string{"yaml", "toml", "json"}
+
+type configPage struct {
+	Formats []string
+	Format  string
+	Config  string
+	Checked bool
+	Error   string
+}
+
+func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
+	d.render(w, r, http.StatusOK, "config", "Configuration check", "config", configPage{Formats: configFormats, Format: "yaml"})
+}
+
+func (d *Dashboard) handleCheckConfig(w http.ResponseWriter, r *http.Request) {
+	if !d.parseForm(w, r, maxConfigBytes) {
+		return
+	}
+	page := configPage{
+		Formats: configFormats,
+		Format:  r.PostForm.Get("format"),
+		Config:  r.PostForm.Get("config"),
+		Checked: true,
+	}
+	cfg, err := config.Parse([]byte(page.Config), page.Format)
+	if errors.Is(err, config.ErrUnsupportedFormat) {
+		page.Checked = false
+		page.Error = err.Error()
+		d.render(w, r, http.StatusBadRequest, "config", "Configuration check", "config", page)
+		return
+	}
+	if err == nil {
+		err = cfg.Validate()
+	}
+	if err != nil {
+		page.Error = err.Error()
+	}
+	d.render(w, r, http.StatusOK, "config", "Configuration check", "config", page)
+}
+
+type signInPage struct {
+	Error string
+}
+
+func (d *Dashboard) handleSignInForm(w http.ResponseWriter, r *http.Request) {
+	d.render(w, r, http.StatusOK, "signin", "Sign in", "signin", signInPage{})
+}
+
+func (d *Dashboard) handleSignIn(w http.ResponseWriter, r *http.Request) {
+	if !d.parseForm(w, r, maxFormBytes) {
+		return
+	}
+	secret := strings.TrimSpace(r.PostForm.Get("token"))
+	if secret == "" {
+		d.render(w, r, http.StatusOK, "signin", "Sign in", "signin", signInPage{Error: "Enter an API token."})
+		return
+	}
+	token, err := d.deps.Store.FindToken(secret)
+	if err != nil {
+		d.deps.Log.Error().Err(err).Msg("Failed to check API token")
+		d.serverError(w, r, "Failed to check the token")
+		return
+	}
+	if token == nil {
+		d.render(w, r, http.StatusOK, "signin", "Sign in", "signin", signInPage{Error: "This token is unknown, revoked or expired."})
+		return
+	}
+	http.SetCookie(w, d.sessionCookie(secret, 0))
+	name := token.Name
+	if name == "" {
+		name = token.ID
+	}
+	d.redirect(w, r, "/", FlashSuccess, "Signed in with token "+name)
+}
+
+func (d *Dashboard) handleSignOut(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, d.sessionCookie("", -1))
+	d.redirect(w, r, "/signin", FlashSuccess, "Signed out")
+}

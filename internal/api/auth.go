@@ -5,12 +5,13 @@ import (
 	"strings"
 
 	"github.com/gorilla/mux"
+	"github.com/josegonzalez/actions-runner-vm/internal/dashboard"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
 // scopePublic marks a route that never needs a token. The other scopes are in
 // the store package.
-const scopePublic = "public"
+const scopePublic = dashboard.ScopePublic
 
 // handle adds a route and declares the scope that it needs. Requests to routes
 // that were added in another way are rejected by authMiddleware.
@@ -19,12 +20,32 @@ func (s *Server) handle(method, path, scope string, handler http.HandlerFunc) {
 	s.scopes[route] = scope
 }
 
+// handleDashboard adds a dashboard route and declares the scope that it needs.
+// The dashboard checks its requests itself.
+func (s *Server) handleDashboard(method, path, scope string, handler http.HandlerFunc) {
+	route := s.router.HandleFunc(path, handler).Methods(method)
+	s.scopes[route] = scope
+	s.dashboardRoutes[route] = false
+}
+
+// handleDashboardPrefix adds a dashboard route for every path that starts with
+// prefix. Its requests are served without reading the session.
+func (s *Server) handleDashboardPrefix(method, prefix, scope string, handler http.HandlerFunc) {
+	route := s.router.PathPrefix(prefix).HandlerFunc(handler).Methods(method)
+	s.scopes[route] = scope
+	s.dashboardRoutes[route] = true
+}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope, ok := s.scopes[mux.CurrentRoute(r)]
 		if !ok {
 			s.log.Error().Str("path", r.URL.Path).Msg("Route does not declare a scope")
 			s.writeError(w, http.StatusInternalServerError, "Route does not declare a scope")
+			return
+		}
+		if assets, ok := s.dashboardRoutes[mux.CurrentRoute(r)]; ok {
+			s.dashboard.Authorize(w, r, scope, assets, next)
 			return
 		}
 		if scope == scopePublic {

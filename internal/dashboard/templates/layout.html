@@ -1,0 +1,27 @@
+{{define "layout" -}}
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
+<title>{{with .Title}}{{.}} - {{end}}arvm</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/vendor/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="/static/css/theme.css">
+<link rel="stylesheet" href="/static/css/app.css">
+<script src="/static/js/theme.js"></script>
+<script src="/static/vendor/htmx/htmx.min.js" defer></script>
+<script src="/static/js/dashboard.js" defer></script>
+</head>
+<body class="d-flex flex-column min-vh-100">
+{{template "masthead" .}}
+<main class="app-container flex-grow-1 w-100 py-4 d-flex flex-column gap-3" id="main">
+{{template "flashes" .}}
+{{template "content" .}}
+</main>
+{{template "footer" .}}
+</body>
+</html>
+{{- end}}

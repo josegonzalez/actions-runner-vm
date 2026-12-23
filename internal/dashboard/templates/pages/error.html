@@ -1,0 +1,10 @@
+{{define "content" -}}
+{{with .Data -}}
+<div class="card error-card"><div class="card-body d-flex flex-column gap-3">
+<div class="error-code text-secondary">{{.Status}}</div>
+<h1 class="h5 m-0">{{.Title}}</h1>
+<p class="m-0" data-testid="message">{{.Message}}</p>
+<div><a class="btn btn-secondary" href="/">Go to the overview</a></div>
+</div></div>
+{{- end}}
+{{- end}}

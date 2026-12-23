@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -11,11 +12,12 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
-// routeScopes has the scope of every route. Add new routes here too.
-var routeScopes = map[string]string{
+// apiRouteScopes has the scope of every API route. Add new routes here too.
+var apiRouteScopes = map[string]string{
 	"GET /health":                       scopePublic,
 	"GET /api/v1/health":                scopePublic,
 	"GET /api/v1/runners":               store.ScopeRead,
@@ -31,6 +33,55 @@ var routeScopes = map[string]string{
 	"GET /api/v1/tokens":                store.ScopeAdmin,
 	"POST /api/v1/tokens":               store.ScopeAdmin,
 	"DELETE /api/v1/tokens/{id}":        store.ScopeAdmin,
+}
+
+// dashboardRouteScopes has the scope of every dashboard route. Add new routes
+// here too.
+var dashboardRouteScopes = map[string]string{
+	"GET /":                      store.ScopeRead,
+	"GET /runners":               store.ScopeRead,
+	"GET /runners/{id}":          store.ScopeRead,
+	"GET /runners/{id}/logs":     store.ScopeRead,
+	"GET /runners/{id}/delete":   store.ScopeWrite,
+	"POST /runners/{id}/delete":  store.ScopeWrite,
+	"GET /pools":                 store.ScopeRead,
+	"POST /pools/{name}/enable":  store.ScopeWrite,
+	"POST /pools/{name}/disable": store.ScopeWrite,
+	"GET /jobs":                  store.ScopeRead,
+	"GET /tokens":                store.ScopeAdmin,
+	"POST /tokens":               store.ScopeAdmin,
+	"GET /tokens/{id}/revoke":    store.ScopeAdmin,
+	"POST /tokens/{id}/revoke":   store.ScopeAdmin,
+	"GET /config":                store.ScopeRead,
+	"POST /config":               store.ScopeRead,
+	"GET /signin":                scopePublic,
+	"POST /signin":               scopePublic,
+	"POST /signout":              scopePublic,
+	"GET /static/":               scopePublic,
+}
+
+// routeScopesOf returns the method, path and scope of every route of srv.
+func routeScopesOf(t *testing.T, srv *Server) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	err := srv.router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		path, err := route.GetPathTemplate()
+		if err != nil {
+			return err
+		}
+		methods, err := route.GetMethods()
+		if err != nil {
+			t.Errorf("Route %s does not declare a method", path)
+		}
+		for _, method := range methods {
+			got[method+" "+path] = srv.scopes[route]
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func createToken(t *testing.T, s *store.Store, scopes ...string) (*store.Token, string) {
@@ -65,29 +116,13 @@ func checkError(t *testing.T, w *httptest.ResponseRecorder, status int) {
 }
 
 func TestRoutesDeclareScope(t *testing.T) {
-	srv, s := setupTestServer(t)
+	srv, s := setupTestServerWith(t, func(c *config.APIConfig) { c.Dashboard.Enabled = true })
 	defer s.Close()
 
-	got := map[string]string{}
-	err := srv.router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
-		path, err := route.GetPathTemplate()
-		if err != nil {
-			return err
-		}
-		methods, err := route.GetMethods()
-		if err != nil {
-			t.Errorf("Route %s does not declare a method", path)
-		}
-		for _, method := range methods {
-			got[method+" "+path] = srv.scopes[route]
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, routeScopes) {
-		t.Errorf("Expected route scopes %v, got %v", routeScopes, got)
+	want := maps.Clone(apiRouteScopes)
+	maps.Copy(want, dashboardRouteScopes)
+	if got := routeScopesOf(t, srv); !reflect.DeepEqual(got, want) {
+		t.Errorf("Expected route scopes %v, got %v", want, got)
 	}
 }
 
@@ -152,7 +187,7 @@ func TestAuth_Matrix(t *testing.T) {
 	for _, mode := range []string{"none", "optional", "required"} {
 		srv.cfg.Auth.Mode = mode
 		for _, tt := range tokens {
-			for route, scope := range routeScopes {
+			for route, scope := range apiRouteScopes {
 				t.Run(mode+"/"+tt.name+"/"+route, func(t *testing.T) {
 					method, path, _ := strings.Cut(route, " ")
 					path = strings.NewReplacer("{id}", "unknown", "{name}", "test-pool").Replace(path)

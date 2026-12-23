@@ -1,0 +1,55 @@
+{{define "masthead" -}}
+<nav class="navbar navbar-expand-md masthead" aria-label="Main">
+<div class="container-fluid app-container gap-3 flex-wrap">
+<a class="navbar-brand d-flex align-items-center gap-2 m-0" href="/">
+<svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 14c2 0 2-1.4 4-1.4S10 14 12 14s2-1.4 4-1.4S18 14 20 14v3c-2 0-2 1.4-4 1.4S14 17 12 17s-2 1.4-4 1.4S6 17 4 17zM7.5 5.5a2 2 0 1 1 3.2 2.4c1 .3 2 .3 3 0A2 2 0 1 1 17 5.4"/></svg>
+arvm
+</a>
+<ul class="navbar-nav flex-row flex-wrap gap-1 me-auto">
+{{template "navlink" (navItem .Nav "overview" "/" "Overview")}}
+{{template "navlink" (navItem .Nav "runners" "/runners" "Runners")}}
+{{template "navlink" (navItem .Nav "pools" "/pools" "Pools")}}
+{{template "navlink" (navItem .Nav "jobs" "/jobs" "Jobs")}}
+{{template "navlink" (navItem .Nav "tokens" "/tokens" "Tokens")}}
+{{template "navlink" (navItem .Nav "config" "/config" "Configuration check")}}
+</ul>
+<div class="d-flex align-items-center gap-2 flex-wrap">
+{{with .Token -}}
+<span class="masthead-account" data-testid="account">Token <strong>{{if .Name}}{{.Name}}{{else}}{{.ID}}{{end}}</strong> <span class="badge masthead-scope">{{join .Scopes ", "}}</span></span>
+<form method="post" action="/signout" class="m-0">
+<button type="submit" class="btn btn-sm masthead-btn">Sign out</button>
+</form>
+{{- else -}}
+<span class="masthead-account" data-testid="account">not signed in</span>
+<a class="btn btn-sm masthead-btn" href="/signin">Sign in</a>
+{{- end}}
+<button type="button" class="btn btn-sm masthead-btn" data-theme-switch hidden>Switch to dark mode</button>
+</div>
+</div>
+</nav>
+{{- end}}
+
+{{define "navlink" -}}
+<li class="nav-item"><a class="nav-link{{if .Active}} active{{end}}" href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a></li>
+{{- end}}
+
+{{define "flashes" -}}
+<div id="flashes" class="d-flex flex-column gap-2" aria-live="polite">
+{{range .Flashes -}}
+<div class="alert {{if eq .Kind "success"}}alert-success{{else}}alert-danger{{end}} m-0" role="{{if eq .Kind "success"}}status{{else}}alert{{end}}">{{.Message}}</div>
+{{- end}}
+</div>
+{{- end}}
+
+{{define "footer" -}}
+<footer class="tide-footer py-3">
+<div class="app-container d-flex flex-wrap justify-content-between gap-2">
+<span data-testid="version">{{.Version}}</span>
+<span>Health: <span class="badge tint-ok" data-testid="health">{{.Health}}</span></span>
+</div>
+</footer>
+{{- end}}
+
+{{define "state" -}}
+<span class="badge {{if eq . "idle"}}tint-ok{{else if eq . "busy"}}text-bg-primary{{else if eq . "failed"}}tint-danger{{else if eq . "terminating"}}tint-warn{{else}}tint-neutral{{end}}">{{.}}</span>
+{{- end}}

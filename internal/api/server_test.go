@@ -26,7 +26,14 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
+// setupTestServer returns a server in none mode, without the dashboard.
 func setupTestServer(t *testing.T) (*Server, *store.Store) {
+	return setupTestServerWith(t, nil)
+}
+
+// setupTestServerWith is setupTestServer, with change applied to the API
+// configuration before the server is created. change may be nil.
+func setupTestServerWith(t *testing.T, change func(*config.APIConfig)) (*Server, *store.Store) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.db")
 
@@ -38,6 +45,9 @@ func setupTestServer(t *testing.T) (*Server, *store.Store) {
 	cfg := config.APIConfig{
 		Listen: "127.0.0.1:0",
 		Auth:   config.AuthConfig{Mode: "none"},
+	}
+	if change != nil {
+		change(&cfg)
 	}
 
 	pools := []config.PoolConfig{

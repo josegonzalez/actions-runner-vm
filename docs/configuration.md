@@ -125,7 +125,7 @@ A pool name can never contain `/` or be `.` or `..`, since the [HTTP API](http-a
 
 ## API
 
-The [HTTP API](http-api.md) is how `arvmctl` reaches the server.
+The [HTTP API](http-api.md) is how `arvmctl` reaches the server. The same address can serve the [web dashboard](dashboard.md).
 
 ```yaml
 api:
@@ -136,6 +136,8 @@ api:
     enabled: true
     cert_file: /etc/arvm/server.crt
     key_file: /etc/arvm/server.key
+  dashboard:
+    enabled: true
 ```
 
 | Setting | Default | Description |
@@ -144,6 +146,7 @@ api:
 | `auth.mode` | `optional` | When requests need a token: `none`, `optional` or `required`. Only `required` [protects the API](http-api.md#authentication). Create a token before you use it. |
 | `tls.enabled` | `false` | Serve HTTPS. Without it, tokens can be read on the network. |
 | `tls.cert_file`, `tls.key_file` | None | Certificate and key, needed when TLS is enabled. |
+| `dashboard.enabled` | `false` | Serve the [web dashboard](dashboard.md) at `/`. It follows `auth.mode` and token scopes like the API. |
 
 ## Storage
 

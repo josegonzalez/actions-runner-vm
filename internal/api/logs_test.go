@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -20,7 +21,13 @@ import (
 // setupLogs returns a server with a started runner whose ID is r1.
 func setupLogs(t *testing.T) (*Server, *store.Store, *backendtest.Fake) {
 	t.Helper()
-	srv, s := setupTestServer(t)
+	return setupLogsWith(t, nil)
+}
+
+// setupLogsWith is setupLogs with a change to the API configuration.
+func setupLogsWith(t *testing.T, change func(*config.APIConfig)) (*Server, *store.Store, *backendtest.Fake) {
+	t.Helper()
+	srv, s := setupTestServerWith(t, change)
 	t.Cleanup(func() { s.Close() })
 
 	b := &backendtest.Fake{}
