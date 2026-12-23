@@ -105,7 +105,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | GET | `/api/v1/pools/{name}/status` | Count a pool's runners. |
 | POST | `/api/v1/pools/{name}/enable` | Allow new runners in a pool. |
 | POST | `/api/v1/pools/{name}/disable` | Stop creating runners in a pool. |
-| GET | `/api/v1/jobs` | List jobs. Filter with `pool`, and with `since` as a duration such as `24h`, the default. |
+| GET | `/api/v1/jobs` | List jobs. Filter with `pool`, and with `since` as a duration such as `24h`, the default, `7d` or `1d12h`. |
 | GET | `/api/v1/metrics` | Get the [metrics](#metrics) in the Prometheus format. |
 | POST | `/api/v1/tokens` | Create a token from a `name` and a list of `scopes`. Returns `201 Created` with the token, which is not shown again. |
 | DELETE | `/api/v1/tokens/{id}` | Revoke a token. |
@@ -114,7 +114,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 - Errors are JSON, such as `{"error":"Runner not found"}`. Unknown paths, unsupported methods and errors while collecting metrics return plain text.
 - `401 Unauthorized` means that the token is missing, unknown, revoked or expired. `403 Forbidden` means that it is valid, but does not have the [scope](#scopes) that the request needs.
 - Enabling or disabling a pool that does not exist also returns `204`.
-- An invalid `since` is ignored, and the default is used.
+- An invalid or negative `since` is ignored, and the default is used.
 
 ## Runner fields
 
