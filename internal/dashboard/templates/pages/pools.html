@@ -1,0 +1,37 @@
+{{define "content" -}}
+<h1 class="h4 m-0">Pools</h1>
+<div class="card" id="pools-table" hx-get="/pools" hx-trigger="every 5s" hx-select="#pools-table" hx-swap="outerHTML">
+{{if not .Data.Rows -}}
+<div class="card-body text-secondary">There are no pools.</div>
+{{- else -}}
+<div class="table-responsive">
+<table class="table align-middle m-0">
+<thead><tr><th scope="col">Name</th><th scope="col">Backend</th><th scope="col">Labels</th><th scope="col">Status</th><th scope="col" class="text-end">Max</th><th scope="col" class="text-end">Total</th><th scope="col" class="text-end">Idle</th><th scope="col" class="text-end">Busy</th><th scope="col" class="text-end">Pending</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+<tbody>
+{{range .Data.Rows}}{{template "pool-row" .}}{{end}}
+</tbody>
+</table>
+</div>
+{{- end}}
+</div>
+{{- end}}
+
+{{define "pool-row" -}}
+<tr data-pool="{{.Config.Config.Name}}">
+<td><a href="/runners?pool={{.Config.Config.Name}}">{{.Config.Config.Name}}</a></td>
+<td>{{.Config.Config.Backend}}</td>
+<td class="font-monospace small">{{join .Config.Config.Labels ", "}}</td>
+<td>{{if .Config.Enabled}}<span class="badge tint-ok">enabled</span>{{else}}<span class="badge tint-warn">disabled</span>{{end}}</td>
+<td class="text-end">{{.Config.Config.MaxRunners}}</td>
+{{with .Status}}<td class="text-end">{{.TotalRunners}}</td><td class="text-end">{{.IdleRunners}}</td><td class="text-end">{{.BusyRunners}}</td><td class="text-end">{{.PendingRunners}}</td>{{else}}<td></td><td></td><td></td><td></td>{{end}}
+<td class="text-end text-nowrap">
+{{- if .CanWrite}}
+{{- if .Config.Enabled}}
+<form method="post" action="/pools/{{.Config.Config.Name}}/disable" hx-post="/pools/{{.Config.Config.Name}}/disable" hx-target="closest tr" hx-swap="outerHTML" class="m-0"><button type="submit" class="btn btn-sm btn-secondary" data-action="disable">Disable</button></form>
+{{- else}}
+<form method="post" action="/pools/{{.Config.Config.Name}}/enable" hx-post="/pools/{{.Config.Config.Name}}/enable" hx-target="closest tr" hx-swap="outerHTML" class="m-0"><button type="submit" class="btn btn-sm btn-secondary" data-action="enable">Enable</button></form>
+{{- end}}
+{{- end}}
+</td>
+</tr>
+{{- end}}

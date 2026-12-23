@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/josegonzalez/actions-runner-vm/internal/dashboard"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
-	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -46,34 +46,25 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 	gauge := func(desc *prometheus.Desc, value int, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(value), labels...)
 	}
-	gauge(queueSizeDesc, c.dispatcher.GetQueueSize())
-	gauge(activeJobsDesc, c.dispatcher.GetActiveJobs())
+	sum, err := dashboard.Overview(c.dispatcher, c.poolMgr, c.store)
+	gauge(queueSizeDesc, sum.QueueSize)
+	gauge(activeJobsDesc, sum.ActiveJobs)
 
-	pools := c.poolMgr.Snapshot()
-	for _, p := range pools {
+	for _, p := range sum.Pools {
 		enabled := 0
 		if p.Enabled {
 			enabled = 1
 		}
-		gauge(poolEnabledDesc, enabled, p.Config.Name)
-		gauge(poolMaxRunnersDesc, p.Config.MaxRunners, p.Config.Name)
+		gauge(poolEnabledDesc, enabled, p.Name)
+		gauge(poolMaxRunnersDesc, p.MaxRunners, p.Name)
 	}
 
-	counts, err := c.store.CountRunners()
 	if err != nil {
 		ch <- prometheus.NewInvalidMetric(runnersDesc, err)
 		return
 	}
-	for _, p := range pools {
-		for _, state := range runner.States {
-			key := store.RunnerGroup{PoolID: p.Config.Name, State: string(state)}
-			if _, ok := counts[key]; !ok {
-				counts[key] = 0
-			}
-		}
-	}
 	// This includes runners of pools that were removed from the configuration
-	for key, count := range counts {
+	for key, count := range sum.Runners {
 		gauge(runnersDesc, count, key.PoolID, key.State)
 	}
 }
@@ -101,7 +92,7 @@ func (s *Server) recordRequests(next http.Handler) http.Handler {
 
 		s.metrics.APIRequest(r.Method, path, wrapped.status())
 		// Following logs takes as long as the client wants
-		if path != logsPath || !followsLogs(r) {
+		if !followPaths[path] || !followsLogs(r) {
 			s.metrics.APIRequestDuration(r.Method, path, duration)
 		}
 		s.log.Debug().

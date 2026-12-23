@@ -9,6 +9,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/dashboard"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -32,6 +33,11 @@ type Server struct {
 	handler    http.Handler
 	// scopes has the scope that each route needs
 	scopes map[*mux.Route]string
+	// dashboardRoutes has the dashboard's routes, which use its own
+	// authentication. The value is true for assets.
+	dashboardRoutes map[*mux.Route]bool
+	// dashboard is nil unless api.dashboard.enabled is set
+	dashboard *dashboard.Dashboard
 	// closing ends when the server shuts down
 	closing context.Context
 }
@@ -56,7 +62,13 @@ func NewServer(
 		metrics:    m,
 		log:        log,
 		scopes:     make(map[*mux.Route]string),
+
+		dashboardRoutes: make(map[*mux.Route]bool),
 	}
+
+	// The dashboard's routes need closing when they are added
+	closing, stop := context.WithCancel(context.Background())
+	srv.closing = closing
 
 	m.Registry().MustRegister(&stateCollector{store: s, poolMgr: poolMgr, dispatcher: d})
 	srv.setupRoutes()
@@ -68,8 +80,6 @@ func NewServer(
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
-	closing, stop := context.WithCancel(context.Background())
-	srv.closing = closing
 	srv.server.RegisterOnShutdown(stop)
 
 	return srv
@@ -108,6 +118,36 @@ func (s *Server) setupRoutes() {
 	s.handle(http.MethodGet, "/api/v1/tokens", store.ScopeAdmin, s.handleListTokens)
 	s.handle(http.MethodPost, "/api/v1/tokens", store.ScopeAdmin, s.handleCreateToken)
 	s.handle(http.MethodDelete, "/api/v1/tokens/{id}", store.ScopeAdmin, s.handleRevokeToken)
+
+	if s.cfg.Dashboard.Enabled {
+		s.setupDashboard()
+	}
+}
+
+// setupDashboard adds the dashboard's routes. Its templates are embedded, so
+// it can only fail to start because of a mistake in them.
+func (s *Server) setupDashboard() {
+	d, err := dashboard.New(dashboard.Deps{
+		PoolMgr:    s.poolMgr,
+		Store:      s.store,
+		Dispatcher: s.dispatcher,
+		Closing:    s.closing,
+		RunnerMgr:  func() *runner.Manager { return s.runnerMgr },
+		Mode:       func() string { return s.cfg.Auth.Mode },
+		TLS:        func() bool { return s.cfg.TLS.Enabled },
+		Log:        s.log,
+	})
+	if err != nil {
+		panic(err)
+	}
+	s.dashboard = d
+	for _, route := range d.Routes() {
+		if route.Prefix {
+			s.handleDashboardPrefix(route.Method, route.Path, route.Scope, route.Handler)
+		} else {
+			s.handleDashboard(route.Method, route.Path, route.Scope, route.Handler)
+		}
+	}
 }
 
 // ListenAndServe starts the HTTP server.

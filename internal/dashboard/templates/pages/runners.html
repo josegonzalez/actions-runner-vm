@@ -1,0 +1,50 @@
+{{define "content" -}}
+{{$view := .}}
+{{with .Data -}}
+<h1 class="h4 m-0">Runners</h1>
+<form method="get" action="/runners" class="row g-2 align-items-end">
+<div class="col-auto">
+<label class="form-label" for="pool">Pool</label>
+<select class="form-select" id="pool" name="pool">
+<option value="">All pools</option>
+{{range .Pools}}<option value="{{.}}"{{if eq . $.Data.Pool}} selected{{end}}>{{.}}</option>{{end}}
+</select>
+</div>
+<div class="col-auto">
+<label class="form-label" for="state">State</label>
+<select class="form-select" id="state" name="state">
+<option value="">All states</option>
+{{range .States}}<option value="{{.}}"{{if eq (print .) $.Data.State}} selected{{end}}>{{.}}</option>{{end}}
+</select>
+</div>
+<div class="col-auto"><button type="submit" class="btn btn-secondary">Filter</button></div>
+</form>
+<div class="card" id="runners-table" hx-get="/runners?pool={{.Pool}}&amp;state={{.State}}" hx-trigger="every 5s" hx-select="#runners-table" hx-swap="outerHTML">
+{{if not .Runners -}}
+<div class="card-body text-secondary">There are no runners.</div>
+{{- else -}}
+<div class="table-responsive">
+<table class="table align-middle m-0">
+<thead><tr><th scope="col">Name</th><th scope="col">Pool</th><th scope="col">Backend</th><th scope="col">State</th><th scope="col">Job</th><th scope="col">Created</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+<tbody>
+{{range .Runners -}}
+<tr data-runner="{{.ID}}">
+<td><a href="/runners/{{.ID}}">{{.Name}}</a></td>
+<td>{{.PoolID}}</td>
+<td>{{.BackendType}}</td>
+<td>{{template "state" (print .State)}}</td>
+<td>{{if .CurrentJobID}}{{.CurrentJobID}}{{end}}</td>
+<td class="text-nowrap">{{time .CreatedAt}}</td>
+<td class="text-end text-nowrap">
+<a class="btn btn-sm btn-secondary" href="/runners/{{.ID}}/logs">Logs</a>
+{{if $view.CanWrite}}<a class="btn btn-sm btn-outline-danger" href="/runners/{{.ID}}/delete" hx-post="/runners/{{.ID}}/delete" hx-confirm="Delete runner {{.Name}} and its instance?" hx-target="closest tr" hx-swap="outerHTML" data-action="delete">Delete</a>{{end}}
+</td>
+</tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- end}}
+</div>
+{{- end}}
+{{- end}}

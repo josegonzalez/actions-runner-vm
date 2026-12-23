@@ -1,0 +1,20 @@
+{{define "content" -}}
+{{with .Data -}}
+<h1 class="h4 m-0">Configuration check</h1>
+<p class="m-0 text-secondary">Paste a configuration to parse and validate it, like <code>arvmctl config validate</code>. It is not saved, and files it names are not read.</p>
+{{if .Checked}}{{if .Error}}<div class="alert alert-danger m-0" role="alert" data-testid="result">{{.Error}}</div>{{else}}<div class="alert alert-success m-0" role="status" data-testid="result">Configuration is valid</div>{{end}}{{else if .Error}}<div class="alert alert-danger m-0" role="alert" data-testid="result">{{.Error}}</div>{{end}}
+<form method="post" action="/config" class="card m-0"><div class="card-body d-flex flex-column gap-3">
+<div>
+<label class="form-label" for="format">Format</label>
+<select class="form-select w-auto" id="format" name="format">
+{{range .Formats}}<option value="{{.}}"{{if eq . $.Data.Format}} selected{{end}}>{{.}}</option>{{end}}
+</select>
+</div>
+<div>
+<label class="form-label" for="config">Configuration</label>
+<textarea class="form-control font-monospace config-input" id="config" name="config" rows="18" spellcheck="false">{{.Config}}</textarea>
+</div>
+<div><button type="submit" class="btn btn-primary">Check</button></div>
+</div></form>
+{{- end}}
+{{- end}}

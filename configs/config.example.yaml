@@ -137,6 +137,8 @@ api:
     enabled: false
     # cert_file: /etc/arvm/server.crt
     # key_file: /etc/arvm/server.key
+  dashboard:
+    enabled: false  # serve the web dashboard at /
 
 database:
   path: /var/lib/arvm/state.db

@@ -12,6 +12,8 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 )
 
 func scrape(t *testing.T, srv *Server, token string) metricstest.Series {
@@ -185,5 +187,36 @@ func TestResponseWriter_Status(t *testing.T) {
 		if w.status() != tt.want {
 			t.Errorf("%s: expected %d, got %d", name, tt.want, w.status())
 		}
+	}
+}
+
+// When the runners cannot be counted, the other state is still collected.
+func TestStateCollector_CountFails(t *testing.T) {
+	srv, s := setupTestServer(t)
+	defer s.Close()
+	if _, err := s.DB().Exec("ALTER TABLE runners RENAME TO hidden"); err != nil {
+		t.Fatal(err)
+	}
+
+	ch := make(chan prometheus.Metric, 100)
+	(&stateCollector{store: s, poolMgr: srv.poolMgr, dispatcher: srv.dispatcher}).Collect(ch)
+	close(ch)
+
+	valid := map[*prometheus.Desc]int{}
+	invalid := map[*prometheus.Desc]int{}
+	for m := range ch {
+		if err := m.Write(&dto.Metric{}); err != nil {
+			invalid[m.Desc()]++
+		} else {
+			valid[m.Desc()]++
+		}
+	}
+	for _, desc := range []*prometheus.Desc{queueSizeDesc, activeJobsDesc, poolEnabledDesc, poolMaxRunnersDesc} {
+		if valid[desc] != 1 {
+			t.Errorf("Expected %s once, got %d", desc, valid[desc])
+		}
+	}
+	if invalid[runnersDesc] != 1 || valid[runnersDesc] != 0 || len(invalid) != 1 {
+		t.Errorf("Expected only arvm_runners to be invalid, got %v valid and %v invalid", valid, invalid)
 	}
 }

@@ -1,0 +1,64 @@
+# Web dashboard
+
+The server can serve a web dashboard on the same address as the [HTTP API](http-api.md). It shows runners, pools, jobs and tokens, and can do everything that the API and [`arvmctl`](command-reference.md#arvmctl) can do:
+
+| Page | What it does |
+|------|--------------|
+| Overview | The queue size, the active jobs, and each pool's runners by state. These are the numbers of the [state metrics](http-api.md#state). |
+| Runners | List runners, filtered by pool and state. A runner's page shows why it failed, and its logs, which it can follow live. Delete runners. |
+| Pools | List pools with their runner counts. Enable and disable them. |
+| Jobs | List jobs, filtered by pool and by `since`, a duration such as `24h`, the default, `7d` or `1d12h`. |
+| Tokens | List, create and revoke [tokens](http-api.md#authentication). A new token is shown once. |
+| Configuration check | Paste a configuration in YAML, TOML or JSON to check it, like [`arvmctl config validate`](command-reference.md#configuration-files). It is not saved, and files that it names are not read. |
+
+The overview, runner, pool and job tables reload every 5 seconds while the page is visible. Every page shows the server's version and health at the bottom.
+
+## Turn it on
+
+The dashboard is off by default. Turn it on in the [configuration](configuration.md#api) and restart arvm:
+
+```yaml
+api:
+  listen: 127.0.0.1:8443
+  dashboard:
+    enabled: true
+```
+
+Then open `http://localhost:8443/` in a browser. The dashboard is served at `/`, and its styles and scripts under `/static/`. `/health` and the API under `/api/v1/` work as before.
+
+The pages work without JavaScript. With it, buttons act without reloading the page, and logs can be followed. The dashboard loads nothing from other sites.
+
+## Sign in
+
+The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scopes), as the API does. To sign in, paste an arvm API token on the sign-in page. Create one with [`arvm token create`](http-api.md#create-the-first-token) or `arvmctl token create`.
+
+| Mode | Without signing in | Signed in |
+|------|--------------------|-----------|
+| `none` | Every page except tokens. | Every page. The token pages need the `admin` scope. |
+| `optional` | Every page except tokens. | Limited to the token's scopes. |
+| `required` | Only the sign-in page. | Limited to the token's scopes. |
+
+- **Tokens:** the token pages need a token with the `admin` scope in every mode, as in the API.
+- **Buttons:** pages hide the buttons that the token cannot use. In `none` mode a token's scopes are ignored, except for the token pages, so every button is shown.
+- **Session:** the browser keeps the token in a cookie until it closes, or until you sign out. The cookie cannot be read by scripts, is only sent to this server, and is only sent over HTTPS when [TLS](configuration.md#api) is enabled.
+- **Revoked tokens:** the token is checked on every request, so revoking it ends the session on its next request. Logs that are being followed keep streaming until the page stops following them, as with the API.
+- **Last use:** dashboard requests update the token's `last_used_at`, at most once a minute.
+- **Other sites:** the dashboard rejects forms sent from other sites.
+
+The API itself still only reads the `Authorization` header. Signing in to the dashboard does not let other programs use the API without a token.
+
+## Remote access
+
+The advice for the [API](http-api.md#remote-access) applies, since the dashboard is on the same address. Over plain HTTP, anyone on the network path can read the token that the browser sends. Keep `listen` on localhost and use an SSH tunnel:
+
+```bash
+ssh -L 8443:localhost:8443 my-host
+```
+
+Then open `http://localhost:8443/`. To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS.
+
+## See also
+
+- [HTTP API](http-api.md) - the same operations for scripts, and what the authentication modes protect
+- [Configuration](configuration.md#api) - address, authentication mode, TLS and the dashboard
+- [Command reference](command-reference.md) - the same operations from the command line

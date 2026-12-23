@@ -1,0 +1,44 @@
+{{define "content" -}}
+<h1 class="h4 m-0">Overview</h1>
+<div id="overview" hx-get="/" hx-trigger="every 5s" hx-select="#overview" hx-swap="outerHTML" class="d-flex flex-column gap-3">
+{{with .Data -}}
+<div class="row g-3">
+<div class="col-sm-6 col-lg-3"><div class="card h-100"><div class="card-body">
+<div class="stat-label">Queue size</div>
+<div class="stat-value" id="queue-size">{{.Summary.QueueSize}}</div>
+<div class="small text-secondary">Jobs waiting for a runner</div>
+</div></div></div>
+<div class="col-sm-6 col-lg-3"><div class="card h-100"><div class="card-body">
+<div class="stat-label">Active jobs</div>
+<div class="stat-value" id="active-jobs">{{.Summary.ActiveJobs}}</div>
+<div class="small text-secondary">Jobs that are running</div>
+</div></div></div>
+</div>
+<div class="card">
+<div class="card-header">Runners by state</div>
+{{if .CountFail -}}
+<div class="card-body"><div class="alert alert-danger m-0" role="alert">The runners could not be counted.</div></div>
+{{- else if not .Rows -}}
+<div class="card-body text-secondary">There are no pools.</div>
+{{- else -}}
+<div class="table-responsive">
+<table class="table align-middle m-0">
+<thead><tr><th scope="col">Pool</th><th scope="col">Status</th><th scope="col">Max</th>{{range .States}}<th scope="col" class="text-end">{{.}}</th>{{end}}</tr></thead>
+<tbody>
+{{range .Rows -}}
+<tr>
+<th scope="row"><a href="/runners?pool={{.Name}}">{{.Name}}</a></th>
+<td>{{if not .InConfig}}<span class="badge tint-neutral">not in the configuration</span>{{else if .Enabled}}<span class="badge tint-ok">enabled</span>{{else}}<span class="badge tint-warn">disabled</span>{{end}}</td>
+<td>{{if .InConfig}}{{.MaxRunners}}{{end}}</td>
+{{- $pool := .Name}}
+{{range .Counts}}<td class="text-end" data-pool="{{$pool}}" data-state="{{.State}}">{{.Count}}</td>{{end}}
+</tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- end}}
+</div>
+{{- end}}
+</div>
+{{- end}}

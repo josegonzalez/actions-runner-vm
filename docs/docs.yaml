@@ -8,5 +8,6 @@ docs:
   - firecracker.md
   - systemd.md
   - http-api.md
+  - dashboard.md
   - architecture.md
   - development.md
