@@ -297,6 +297,7 @@ func (c *Client) DisablePool(ctx context.Context, name string) error {
 // ListJobs returns job history.
 func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string) ([]Job, error) {
 	params := url.Values{}
+	// Sent in hours, which servers without days in since also accept
 	params.Set("since", since.String())
 	if pool != "" {
 		params.Set("pool", pool)

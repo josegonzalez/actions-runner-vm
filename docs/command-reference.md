@@ -85,11 +85,11 @@ arvmctl pool disable linux-runners
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--since` | `24h` | How far back to look, as a Go duration such as `90m` or `168h`. Days such as `7d` are not accepted. |
+| `--since` | `24h` | How far back to look, as a Go duration such as `90m` or `24h`, or in days of 24 hours such as `7d`. Units can be combined, such as `1d12h`. |
 | `--pool`, `-p` | None | Only list jobs of this pool. |
 
 ```bash
-arvmctl job list --since 168h
+arvmctl job list --since 7d
 ```
 
 The output has the same [fields](http-api.md#job-fields) as the API.

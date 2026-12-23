@@ -278,6 +278,50 @@ func TestListJobs_WithPoolFilter(t *testing.T) {
 	}
 }
 
+func TestListJobs_Since(t *testing.T) {
+	srv, s := setupTestServer(t)
+	defer s.Close()
+
+	for _, age := range []time.Duration{time.Hour, 3 * 24 * time.Hour, 10 * 24 * time.Hour} {
+		if err := s.CreateJob(&store.Job{PoolID: "test-pool", Status: "completed", QueuedAt: time.Now().Add(-age)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		since string
+		want  int
+	}{
+		{"", 1},
+		{"30m", 0},
+		{"24h", 1},
+		{"7d", 2},
+		{"1d12h", 1},
+		{"3d1h", 2},
+		{"168h0m0s", 2},
+		{"30d", 3},
+		{"7x", 1},
+		{"-7d", 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.since, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/jobs?since="+tt.since, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("Expected 200, got %d", w.Code)
+			}
+			var jobs []jobResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &jobs); err != nil {
+				t.Fatal(err)
+			}
+			if len(jobs) != tt.want {
+				t.Errorf("Expected %d jobs, got %d", tt.want, len(jobs))
+			}
+		})
+	}
+}
+
 // getKeys returns the sorted JSON keys of each object in a response.
 func getKeys(t *testing.T, srv *Server, path string) [][]string {
 	t.Helper()

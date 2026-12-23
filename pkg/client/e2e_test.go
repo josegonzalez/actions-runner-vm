@@ -24,6 +24,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
@@ -211,8 +212,8 @@ func TestEndToEnd(t *testing.T) {
 	}
 	reader := client.New(server.URL, token.Token)
 
-	request := func(token string) *http.Response {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/metrics", nil)
+	request := func(path, token string) *http.Response {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +227,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	scrape := func() metricstest.Series {
 		t.Helper()
-		resp := request(token.Token)
+		resp := request("/api/v1/metrics", token.Token)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("Expected 200, got %d", resp.StatusCode)
 		}
@@ -323,6 +324,21 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 
+	// Look back in days, from the client and with since=7d
+	if err := s.CreateJob(&store.Job{PoolID: "linux", Status: "completed", QueuedAt: time.Now().Add(-3 * duration.Day)}); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := reader.ListJobs(ctx, 7*duration.Day, "linux"); err != nil || len(jobs) != 2 {
+		t.Errorf("Expected 2 jobs in the last 7 days, got %v, %v", jobs, err)
+	}
+	for since, want := range map[string]int{"7d": 2, "1d": 1} {
+		resp := request("/api/v1/jobs?pool=linux&since="+since, token.Token)
+		var jobs []client.Job
+		if err := json.NewDecoder(resp.Body).Decode(&jobs); err != nil || len(jobs) != want {
+			t.Errorf("Expected %d jobs since %s, got %v, %v", want, since, jobs, err)
+		}
+	}
+
 	// Fail to provision a runner
 	failed, err := runnerMgr.CreateRunner(ctx, "broken", nil)
 	if err != nil {
@@ -381,7 +397,7 @@ func TestEndToEnd(t *testing.T) {
 	if err := admin.RevokeToken(ctx, token.ID); err != nil {
 		t.Fatal(err)
 	}
-	if resp := request(token.Token); resp.StatusCode != http.StatusUnauthorized {
+	if resp := request("/api/v1/metrics", token.Token); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("Expected 401, got %d", resp.StatusCode)
 	}
 }

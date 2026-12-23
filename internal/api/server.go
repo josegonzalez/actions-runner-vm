@@ -10,6 +10,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
@@ -242,7 +243,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 
 	since := 24 * time.Hour
 	if sinceStr != "" {
-		d, err := time.ParseDuration(sinceStr)
+		d, err := duration.Parse(sinceStr)
 		if err == nil {
 			since = d
 		}
