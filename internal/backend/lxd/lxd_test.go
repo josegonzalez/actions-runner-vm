@@ -94,6 +94,19 @@ func TestLaunchArgs(t *testing.T) {
 	if want := "launch ubuntu:24.04 cluster:runner --vm -c limits.cpu=2 -c limits.memory=4096MiB -d root,size=20GiB"; got != want {
 		t.Errorf("Expected %q, got %q", want, got)
 	}
+
+	// Settings follow in key order, so they override the limits arvm sets
+	backend, _ = New(config.BackendConfig{
+		Name:     "test",
+		Remote:   "cluster",
+		Settings: map[string]string{"user.pool": "a=b", "limits.cpu": "4", "boot.autostart": "false"},
+	}, logging.New("debug"))
+	got = strings.Join(backend.launchArgs(spec), " ")
+	want := "launch ubuntu:24.04 cluster:runner --vm -c limits.cpu=2 -c limits.memory=4096MiB -d root,size=20GiB " +
+		"-c boot.autostart=false -c limits.cpu=4 -c user.pool=a=b"
+	if got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
 }
 
 func TestMain(m *testing.M) {

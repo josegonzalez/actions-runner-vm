@@ -127,3 +127,21 @@ func LaunchError(err error, output []byte, spec types.InstanceSpec) error {
 	}
 	return fmt.Errorf("failed to create instance%s: %w, output: %s", hint, err, string(output))
 }
+
+// SettingsArgs returns the launch arguments that pass a backend's settings
+// through as instance config, sorted by key for stable arguments. They go last,
+// since both CLIs keep the last value given for a key, so a setting overrides
+// the config that arvm sets itself.
+func SettingsArgs(settings map[string]string) []string {
+	keys := make([]string, 0, len(settings))
+	for k := range settings {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	args := make([]string, 0, 2*len(keys))
+	for _, k := range keys {
+		args = append(args, "-c", fmt.Sprintf("%s=%s", k, settings[k]))
+	}
+	return args
+}

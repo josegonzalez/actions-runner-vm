@@ -90,7 +90,7 @@ pools:
 ```
 
 - `image` is anything `incus launch` accepts, including the image server's name.
-- Each entry in `settings` is passed to `incus launch` as `-c key=value`.
+- Each entry in `settings` is passed to `incus launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb` and `security.nesting` from `nested`.
 - `remote` selects an Incus remote. See [Multiple hosts](multiple-hosts.md).
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
 
@@ -119,7 +119,7 @@ pools:
 
 - An image without a server name is taken from `images:`.
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
-- `settings` is ignored.
+- Each entry in `settings` is passed to `lxc launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus` and `limits.memory` from `memory_mb`.
 
 ## When an instance is ready
 
