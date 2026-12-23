@@ -77,6 +77,16 @@ ARVM_IT_DOCKER_KATA_IMAGE=arvm-kata-test \
 make test-integration INTEGRATION_BACKENDS=docker
 ```
 
+## Dashboard screenshots
+
+The screenshots in [the dashboard page](dashboard.md) are in `docs/images/dashboard`. To take them again after changing the dashboard, run:
+
+```bash
+scripts/dashboard-screenshots/run.sh
+```
+
+It starts the dashboard with sample data, which needs no backend or GitHub App, and takes the screenshots with a headless Chromium through [Playwright](https://playwright.dev/). It needs Node.js, and downloads Playwright and Chromium the first time. The sample data is in `scripts/dashboard-screenshots/main.go`, and the pages it visits are in `shots.mjs` there.
+
 ## Actions runner version
 
 arvm installs the version named in `internal/runner/version/Dockerfile`. That file is never built. It exists because Dependabot can update image tags, and checks this one every week.

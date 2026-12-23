@@ -13,6 +13,8 @@ The server can serve a web dashboard on the same address as the [HTTP API](http-
 
 The overview, runner, pool and job tables reload every 5 seconds while the page is visible. Every page shows the server's version and health at the bottom.
 
+![The overview, with each pool's runners by state](images/dashboard/overview.png)
+
 ## Turn it on
 
 The dashboard is off by default. Turn it on in the [configuration](configuration.md#api) and restart arvm:
@@ -32,6 +34,8 @@ The pages work without JavaScript. With it, buttons act without reloading the pa
 
 The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scopes), as the API does. To sign in, paste an arvm API token on the sign-in page. Create one with [`arvm token create`](http-api.md#create-the-first-token) or `arvmctl token create`.
 
+![The sign-in page](images/dashboard/signin.png)
+
 | Mode | Without signing in | Signed in |
 |------|--------------------|-----------|
 | `none` | Every page except tokens. | Every page. The token pages need the `admin` scope. |
@@ -46,6 +50,44 @@ The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scope
 - **Other sites:** the dashboard rejects forms sent from other sites.
 
 The API itself still only reads the `Authorization` header. Signing in to the dashboard does not let other programs use the API without a token.
+
+## Pages
+
+### Runners
+
+The runner list can be filtered by pool and state.
+
+![The runner list](images/dashboard/runners.png)
+
+A runner's page shows why it failed.
+
+![A failed runner](images/dashboard/runner.png)
+
+Its logs can be followed live.
+
+![A runner's logs, followed live](images/dashboard/logs.png)
+
+### Pools
+
+![The pool list, with enable and disable buttons](images/dashboard/pools.png)
+
+### Jobs
+
+![The job list for the last 7 days](images/dashboard/jobs.png)
+
+### Tokens
+
+![The token list and create form](images/dashboard/tokens.png)
+
+### Configuration check
+
+![A configuration that passed the check](images/dashboard/config.png)
+
+## Colour mode
+
+The dashboard has a light and a dark mode. It follows the system's setting until you pick one with the button in the top bar, and then remembers your choice in this browser. Without JavaScript it is always light.
+
+![The overview in dark mode](images/dashboard/overview-dark.png)
 
 ## Remote access
 
