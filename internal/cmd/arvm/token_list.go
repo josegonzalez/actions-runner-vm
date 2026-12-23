@@ -2,6 +2,7 @@ package arvm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -28,7 +29,7 @@ func init() {
 	tokenCmd.AddCommand(tokenListCmd)
 }
 
-func runTokenList(cmd *cobra.Command, args []string) error {
+func runTokenList(cmd *cobra.Command, args []string) (err error) {
 	// Only the database path is used, so the configuration is not validated.
 	cfg, err := config.Load(cfgFile)
 	if err != nil {
@@ -39,6 +40,17 @@ func runTokenList(cmd *cobra.Command, args []string) error {
 	if _, err := os.Stat(cfg.Database.Path); err != nil {
 		return fmt.Errorf("failed to open %s: %w", cfg.Database.Path, err)
 	}
+	// Opening it can still create -wal and -shm files.
+	files, err := databaseOwnership.prepare(cfg.Database.Path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if ferr := files.finish(); ferr != nil {
+			err = errors.Join(err, ferr)
+		}
+	}()
+
 	s, err := store.New(cfg.Database.Path)
 	if err != nil {
 		return fmt.Errorf("failed to open %s: %w", cfg.Database.Path, err)
