@@ -1,6 +1,7 @@
 package arvmctl
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
@@ -21,6 +22,16 @@ var tokenCreateCmd = &cobra.Command{
 	RunE:  runTokenCreate,
 }
 
+var tokenListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List API tokens",
+	Long: `List every API token, oldest first, with its ID, name, scopes, creation,
+last use, expiry and whether it is revoked. The tokens themselves are never
+shown.`,
+	Args: cobra.NoArgs,
+	RunE: runTokenList,
+}
+
 var tokenRevokeCmd = &cobra.Command{
 	Use:   "revoke <token-id>",
 	Short: "Revoke an API token",
@@ -36,6 +47,7 @@ var (
 func init() {
 	rootCmd.AddCommand(tokenCmd)
 	tokenCmd.AddCommand(tokenCreateCmd)
+	tokenCmd.AddCommand(tokenListCmd)
 	tokenCmd.AddCommand(tokenRevokeCmd)
 
 	tokenCreateCmd.Flags().StringVarP(&tokenName, "name", "n", "", "token name")
@@ -52,6 +64,21 @@ func runTokenCreate(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Token ID: %s\n", token.ID)
 	fmt.Printf("Token: %s\n", token.Token)
 	fmt.Println("Save this token - it will not be shown again.")
+	return nil
+}
+
+func runTokenList(cmd *cobra.Command, args []string) error {
+	c := client.New(serverURL, apiToken)
+	tokens, err := c.ListTokens(cmd.Context())
+	if err != nil {
+		return fmt.Errorf("failed to list tokens: %w", err)
+	}
+
+	output, err := json.MarshalIndent(tokens, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), string(output))
 	return nil
 }
 

@@ -45,6 +45,7 @@ type Token struct {
 	CreatedAt  time.Time
 	LastUsedAt sql.NullTime
 	ExpiresAt  sql.NullTime
+	Revoked    bool
 }
 
 // Allows reports whether the token has the scope, or a higher one.
@@ -112,6 +113,32 @@ func (s *Store) FindToken(secret string) (*Token, error) {
 	t.Name = name.String
 	t.Scopes = strings.Split(scopes.String, ",")
 	return t, nil
+}
+
+// ListTokens returns every token, revoked and expired ones included, oldest
+// first. Neither the tokens nor their hashes are read.
+func (s *Store) ListTokens() ([]*Token, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, scopes, created_at, last_used_at, expires_at, revoked
+		FROM api_tokens ORDER BY julianday(created_at), rowid
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var tokens []*Token
+	for rows.Next() {
+		t := &Token{}
+		var name, scopes sql.NullString
+		if err := rows.Scan(&t.ID, &name, &scopes, &t.CreatedAt, &t.LastUsedAt, &t.ExpiresAt, &t.Revoked); err != nil {
+			return nil, err
+		}
+		t.Name = name.String
+		t.Scopes = strings.Split(scopes.String, ",")
+		tokens = append(tokens, t)
+	}
+	return tokens, rows.Err()
 }
 
 // RecordTokenUse saves that the token was just used. It does nothing if the

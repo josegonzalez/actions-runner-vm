@@ -83,3 +83,33 @@ func newJobResponse(j *store.Job) jobResponse {
 		CompletedAt: j.CompletedAt.Time,
 	}
 }
+
+// TokenInfo is the JSON form of a listed token. It never has the token or its
+// hash. Fields without a value are left out. Keep it in sync with TokenInfo in
+// pkg/client.
+type TokenInfo struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name,omitempty"`
+	Scopes     []string  `json:"scopes"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at,omitzero"`
+	ExpiresAt  time.Time `json:"expires_at,omitzero"`
+	Revoked    bool      `json:"revoked"`
+}
+
+// NewTokenInfos returns the JSON form of tokens, which is never nil.
+func NewTokenInfos(tokens []*store.Token) []TokenInfo {
+	infos := make([]TokenInfo, 0, len(tokens))
+	for _, t := range tokens {
+		infos = append(infos, TokenInfo{
+			ID:         t.ID,
+			Name:       t.Name,
+			Scopes:     t.Scopes,
+			CreatedAt:  t.CreatedAt,
+			LastUsedAt: t.LastUsedAt.Time,
+			ExpiresAt:  t.ExpiresAt.Time,
+			Revoked:    t.Revoked,
+		})
+	}
+	return infos
+}

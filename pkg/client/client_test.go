@@ -367,6 +367,38 @@ func TestCreateToken(t *testing.T) {
 	}
 }
 
+func TestListTokens(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tokens" {
+			t.Errorf("Expected GET /api/v1/tokens, got %s %s", r.Method, r.URL.Path)
+		}
+		w.Write([]byte(`[{"id":"t1","name":"ci","scopes":["read","write"],"created_at":"2026-01-01T00:00:00Z","last_used_at":"2026-01-02T00:00:00Z","expires_at":"2026-02-01T00:00:00Z","revoked":true},{"id":"t2","scopes":["admin"],"created_at":"2026-01-03T00:00:00Z","revoked":false}]`))
+	}))
+	defer server.Close()
+
+	tokens, err := New(server.URL, "").ListTokens(context.Background())
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	day := func(d int) time.Time { return time.Date(2026, 1, d, 0, 0, 0, 0, time.UTC) }
+	want := []TokenInfo{
+		{ID: "t1", Name: "ci", Scopes: []string{"read", "write"}, CreatedAt: day(1), LastUsedAt: day(2), ExpiresAt: day(32), Revoked: true},
+		{ID: "t2", Scopes: []string{"admin"}, CreatedAt: day(3)},
+	}
+	if !reflect.DeepEqual(tokens, want) {
+		t.Errorf("Expected %+v, got %+v", want, tokens)
+	}
+
+	// Fields without a value are left out.
+	data, err := json.Marshal(tokens[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != `{"id":"t2","scopes":["admin"],"created_at":"2026-01-03T00:00:00Z","revoked":false}` {
+		t.Errorf("Unexpected JSON %s", got)
+	}
+}
+
 func TestTokenErrors(t *testing.T) {
 	tests := []struct {
 		body string
@@ -382,9 +414,10 @@ func TestTokenErrors(t *testing.T) {
 		}))
 		c := New(server.URL, "")
 		_, createErr := c.CreateToken(context.Background(), "ci", []string{"read"})
+		_, listErr := c.ListTokens(context.Background())
 		revokeErr := c.RevokeToken(context.Background(), "token-id")
 		server.Close()
-		for _, err := range []error{createErr, revokeErr} {
+		for _, err := range []error{createErr, listErr, revokeErr} {
 			if err == nil || err.Error() != tt.want {
 				t.Errorf("Expected %q, got %v", tt.want, err)
 			}

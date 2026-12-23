@@ -211,6 +211,17 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := client.New(server.URL, token.Token)
+	checkTokens := func(revoked bool) {
+		t.Helper()
+		tokens, err := admin.ListTokens(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tokens) != 2 || tokens[0].Name != "first" || tokens[0].Revoked || tokens[1].ID != token.ID || tokens[1].Name != "monitoring" || tokens[1].Revoked != revoked {
+			t.Errorf("Expected the first token and the monitoring token with revoked=%v, got %+v", revoked, tokens)
+		}
+	}
+	checkTokens(false)
 
 	request := func(path, token string) *http.Response {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+path, nil)
@@ -398,6 +409,7 @@ func TestEndToEnd(t *testing.T) {
 	if err := admin.RevokeToken(ctx, token.ID); err != nil {
 		t.Fatal(err)
 	}
+	checkTokens(true)
 	if resp := request("/api/v1/metrics", token.Token); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("Expected 401, got %d", resp.StatusCode)
 	}
