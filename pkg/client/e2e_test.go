@@ -294,15 +294,13 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("Expected the output of the setup, got %q", text.String())
 	}
 
+	// Collectors run at the same time, so wait for every series that is checked
 	var during metricstest.Series
 	eventually(t, "the demand", func() bool {
 		during = scrape()
-		return during["arvm_active_jobs"] == 1
+		return during["arvm_active_jobs"] == 1 && during["arvm_queue_size"] == 1 &&
+			during[`arvm_runners{pool="linux",state="busy"}`] == 1
 	})
-	during.Check(t, "arvm_queue_size", metricstest.Series{"arvm_queue_size": 1})
-	if got := during[`arvm_runners{pool="linux",state="busy"}`]; got != 1 {
-		t.Errorf("Expected 1 busy runner, got %v", got)
-	}
 
 	// Complete the job
 	gh.send(2, []string{"JobCompleted"}, name, 0, 0)
@@ -344,10 +342,13 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Collectors run at the same time, so a scrape can count the failure before
+	// it counts the failed runner
 	var after metricstest.Series
 	eventually(t, "the failure", func() bool {
 		after = scrape()
-		return after[`arvm_runner_provisioning_failures_total{backend="test-backend",pool="broken"}`] == 1
+		return after[`arvm_runner_provisioning_failures_total{backend="test-backend",pool="broken"}`] == 1 &&
+			after[`arvm_runners{pool="broken",state="failed"}`] == 1
 	})
 	if r, err := reader.GetRunner(ctx, failed); err != nil || !strings.Contains(r.ErrorMessage, "no such image") {
 		t.Errorf("Expected the reason of the failure, got %+v, %v", r, err)
