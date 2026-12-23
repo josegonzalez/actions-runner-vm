@@ -9,6 +9,8 @@ package lxd
 
 import (
 	"context"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +22,11 @@ import (
 
 func TestIntegrationVM(t *testing.T) {
 	image := backendtest.RequireEnv(t, "ARVM_IT_LXD_IMAGE")
-	b, err := New(config.BackendConfig{Name: "lxd-it", Type: "lxd"}, logging.New("debug"))
+	b, err := New(config.BackendConfig{
+		Name:     "lxd-it",
+		Type:     "lxd",
+		Settings: map[string]string{"user.arvm-it": "lxd"},
+	}, logging.New("debug"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +44,15 @@ func TestIntegrationVM(t *testing.T) {
 		ReadyTimeout: 5 * time.Minute,
 		CheckNetwork: true,
 		AfterReady: func(t *testing.T) {
+			// Settings become instance config
+			output, err := exec.Command("lxc", "config", "get", spec.Name, "user.arvm-it").Output()
+			if err != nil {
+				t.Fatalf("lxc config get: %v", err)
+			}
+			if got := strings.TrimSpace(string(output)); got != "lxd" {
+				t.Errorf("Expected user.arvm-it=lxd, got %q", got)
+			}
+
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 			backendtest.CheckRootFilesystem(t, b, spec)
 		},

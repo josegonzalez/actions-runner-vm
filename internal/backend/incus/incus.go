@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"sort"
 	"strings"
 	"time"
 
@@ -133,17 +132,8 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 		)
 	}
 
-	// Pass backend settings through as instance config, sorted for stable args
-	keys := make([]string, 0, len(b.cfg.Settings))
-	for k := range b.cfg.Settings {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		args = append(args, "-c", fmt.Sprintf("%s=%s", k, b.cfg.Settings[k]))
-	}
-
-	return args
+	// Pass backend settings through as instance config, overriding the above
+	return append(args, lxc.SettingsArgs(b.cfg.Settings)...)
 }
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {

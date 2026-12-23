@@ -105,7 +105,10 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	if spec.MemoryMB > 0 {
 		args = append(args, "-c", fmt.Sprintf("limits.memory=%dMiB", spec.MemoryMB))
 	}
-	return append(args, lxc.RootDiskArgs(spec)...)
+	args = append(args, lxc.RootDiskArgs(spec)...)
+
+	// Pass backend settings through as instance config, overriding the above
+	return append(args, lxc.SettingsArgs(b.cfg.Settings)...)
 }
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {

@@ -153,3 +153,14 @@ func TestLaunchError(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsArgs(t *testing.T) {
+	if got := SettingsArgs(nil); len(got) != 0 {
+		t.Errorf("Expected no arguments, got %q", got)
+	}
+
+	got := strings.Join(SettingsArgs(map[string]string{"user.b": "2", "user.a": "x=y", "boot.autostart": "false"}), " ")
+	if want := "-c boot.autostart=false -c user.a=x=y -c user.b=2"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
