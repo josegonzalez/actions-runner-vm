@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
@@ -283,7 +284,7 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 	}
 
 	runnerID := uuid.New().String()
-	runnerName := fmt.Sprintf("arvm-%s-%s", poolName, runnerID[:8])
+	runnerName := naming.RunnerName(poolName, runnerID)
 	now := time.Now()
 
 	if err := m.store.CreateRunner(&store.Runner{

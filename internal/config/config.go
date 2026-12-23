@@ -11,6 +11,9 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"gopkg.in/yaml.v3"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
 // Config represents the complete application configuration.
@@ -240,15 +243,15 @@ func (c *Config) Validate() error {
 	if len(c.Backends) == 0 {
 		return fmt.Errorf("at least one backend is required")
 	}
-	backendNames := make(map[string]bool)
+	backendTypes := make(map[string]string)
 	for _, b := range c.Backends {
 		if b.Name == "" {
 			return fmt.Errorf("backend name is required")
 		}
-		if backendNames[b.Name] {
+		if _, ok := backendTypes[b.Name]; ok {
 			return fmt.Errorf("duplicate backend name: %s", b.Name)
 		}
-		backendNames[b.Name] = true
+		backendTypes[b.Name] = b.Type
 		if b.Type == "" {
 			return fmt.Errorf("backend type is required for %s", b.Name)
 		}
@@ -269,8 +272,12 @@ func (c *Config) Validate() error {
 		if p.Backend == "" {
 			return fmt.Errorf("pool backend is required for %s", p.Name)
 		}
-		if !backendNames[p.Backend] {
+		backendType, ok := backendTypes[p.Backend]
+		if !ok {
 			return fmt.Errorf("pool %s references unknown backend: %s", p.Name, p.Backend)
+		}
+		if err := naming.CheckPoolName(types.BackendType(backendType), p.Name); err != nil {
+			return fmt.Errorf("pool %q cannot use backend %s: %w", p.Name, p.Backend, err)
 		}
 		if len(p.Labels) == 0 {
 			return fmt.Errorf("pool %s must have at least one label", p.Name)

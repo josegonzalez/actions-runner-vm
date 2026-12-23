@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +22,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -45,8 +45,6 @@ const (
 	blockSize       = 4096
 	gib             = int64(1) << 30
 )
-
-var nameRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 // Backend implements the Firecracker backend.
 type Backend struct {
@@ -903,7 +901,7 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 // validName reports whether an instance name is safe to use as a directory,
 // hostname and kernel argument.
 func validName(name string) bool {
-	return len(name) <= 63 && nameRe.MatchString(name)
+	return naming.ValidInstanceName(types.BackendFirecracker, name)
 }
 
 // isImagePath reports whether an image refers to an ext4 file on the host
