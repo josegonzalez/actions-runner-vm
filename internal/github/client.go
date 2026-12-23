@@ -57,6 +57,8 @@ func NewClient(cfg config.GitHubConfig, m *metrics.Metrics, log *logging.Logger)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create enterprise GitHub client: %w", err)
 		}
+		// Request installation tokens from the same API as the calls that use them
+		transport.BaseURL = ghClient.BaseURL.String()
 	} else {
 		ghClient = github.NewClient(httpClient)
 	}
