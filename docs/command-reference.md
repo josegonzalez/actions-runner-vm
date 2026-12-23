@@ -10,12 +10,13 @@ Run `arvm` on the machine that has access to your backends.
 |---------|-------------|
 | `arvm serve` | Start the server. It runs in the foreground until it receives `SIGINT` or `SIGTERM`. |
 | `arvm token create` | Create an API token directly in the server's database. Use it for the [first token](http-api.md#create-the-first-token), as the user that runs the server. |
+| `arvm token list` | List the API tokens in the server's database as JSON, with the same [fields](http-api.md#token-fields) as the API. The server can be running. It never shows the tokens themselves. |
 | `arvm version` | Print the version, commit, build date and Go version. |
 | `arvm completion <shell>` | Print a completion script for `bash`, `zsh`, `fish` or `powershell`. `arvmctl completion` does the same for `arvmctl`. |
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config`, `-c` | None | Path to the configuration file. `serve` and `token create` fail without it, because no location is searched by default. |
+| `--config`, `-c` | None | Path to the configuration file. `serve`, `token create` and `token list` fail without it, because no location is searched by default. |
 | `--name`, `-n` | None | Name of the token, for `token create`. |
 | `--scope` | `read` | What the token [allows](http-api.md#scopes), for `token create`: `read`, `write` or `admin`. |
 | `--version`, `-v` | | Same as `arvm version`. |
@@ -112,10 +113,11 @@ arvmctl config validate config.yaml
 
 ### Tokens
 
-Use these to give each person or program its own token, so that you can revoke one without affecting the others. Both need an admin token in `ARVM_TOKEN` or `--token`, in every authentication mode. Create the first one with [`arvm token create`](#arvm).
+Use these to give each person or program its own token, so that you can revoke one without affecting the others. They need an admin token in `ARVM_TOKEN` or `--token`, in every authentication mode. Create the first one with [`arvm token create`](#arvm).
 
 | Command | Description |
 |---------|-------------|
+| `arvmctl token list` | List every token, oldest first, including revoked ones. It never shows the tokens themselves. |
 | `arvmctl token create` | Create a token, and print it with its ID. It is not shown again. |
 | `arvmctl token revoke <token-id>` | Make a token unusable right away. |
 
@@ -128,7 +130,7 @@ Use these to give each person or program its own token, so that you can revoke o
 arvmctl token create --name monitoring --scope read
 ```
 
-Keep the token ID, since `token revoke` needs it and there is no command to list tokens.
+`token list` prints the same [fields](http-api.md#token-fields) as the API. Use it to find the ID that `token revoke` needs.
 
 ## See also
 

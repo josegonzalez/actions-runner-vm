@@ -82,6 +82,18 @@ type Token struct {
 	Token  string   `json:"token"`
 }
 
+// TokenInfo is a listed API token. It never has the token itself. Fields
+// without a value are left out of its JSON.
+type TokenInfo struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name,omitempty"`
+	Scopes     []string  `json:"scopes"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at,omitzero"`
+	ExpiresAt  time.Time `json:"expires_at,omitzero"`
+	Revoked    bool      `json:"revoked"`
+}
+
 // New creates a new API client.
 func New(baseURL, token string) *Client {
 	return &Client{
@@ -342,6 +354,26 @@ func (c *Client) CreateToken(ctx context.Context, name string, scopes []string) 
 		return nil, err
 	}
 	return &token, nil
+}
+
+// ListTokens returns every API token, oldest first, including revoked ones. It
+// needs a token with the admin scope.
+func (c *Client) ListTokens(ctx context.Context) ([]TokenInfo, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/tokens", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(resp)
+	}
+
+	var tokens []TokenInfo
+	if err := json.NewDecoder(resp.Body).Decode(&tokens); err != nil {
+		return nil, err
+	}
+	return tokens, nil
 }
 
 // statusError describes a failed request with the reason that the server gave,

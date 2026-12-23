@@ -28,6 +28,7 @@ var routeScopes = map[string]string{
 	"POST /api/v1/pools/{name}/disable": store.ScopeWrite,
 	"GET /api/v1/jobs":                  store.ScopeRead,
 	"GET /api/v1/metrics":               store.ScopeRead,
+	"GET /api/v1/tokens":                store.ScopeAdmin,
 	"POST /api/v1/tokens":               store.ScopeAdmin,
 	"DELETE /api/v1/tokens/{id}":        store.ScopeAdmin,
 }

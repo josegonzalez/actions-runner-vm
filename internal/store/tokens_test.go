@@ -204,3 +204,56 @@ func TestRecordTokenUse(t *testing.T) {
 		t.Errorf("Expected a write after a minute, got %s", third)
 	}
 }
+
+func TestListTokens(t *testing.T) {
+	s := setupTokenStore(t)
+	if tokens, err := s.ListTokens(); err != nil || len(tokens) != 0 {
+		t.Fatalf("Expected no tokens, got %v, %v", tokens, err)
+	}
+
+	first, firstSecret := createToken(t, s, ScopeAdmin)
+	second, _, err := s.CreateToken("", []string{ScopeRead, ScopeWrite})
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, _ := createToken(t, s, ScopeRead)
+
+	// The order must follow the time, whatever the time zone and the ID.
+	zone := time.FixedZone("test", -5*60*60)
+	created := time.Now().Add(-time.Hour).In(zone)
+	expires := time.Now().Add(time.Hour).In(zone)
+	if _, err := s.db.Exec("UPDATE api_tokens SET created_at = ?, expires_at = ? WHERE id = ?", created, expires, third.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokeToken(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	found, err := s.FindToken(firstSecret)
+	if err != nil || found == nil {
+		t.Fatalf("Expected to find the token, got %v, %v", found, err)
+	}
+	if err := s.RecordTokenUse(found); err != nil {
+		t.Fatal(err)
+	}
+
+	tokens, err := s.ListTokens()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tokens) != 3 {
+		t.Fatalf("Expected 3 tokens, got %d", len(tokens))
+	}
+	if tokens[0].ID != third.ID || tokens[1].ID != first.ID || tokens[2].ID != second.ID {
+		t.Errorf("Expected the oldest token first, got %s, %s, %s", tokens[0].ID, tokens[1].ID, tokens[2].ID)
+	}
+
+	if got := tokens[0]; !got.CreatedAt.Equal(created) || !got.ExpiresAt.Valid || !got.ExpiresAt.Time.Equal(expires) || got.LastUsedAt.Valid || got.Revoked {
+		t.Errorf("Unexpected token %+v", got)
+	}
+	if got := tokens[1]; got.Name != "ci" || !reflect.DeepEqual(got.Scopes, []string{ScopeAdmin}) || !got.LastUsedAt.Valid || got.ExpiresAt.Valid || got.Revoked || time.Since(got.CreatedAt) > time.Minute {
+		t.Errorf("Unexpected token %+v", got)
+	}
+	if got := tokens[2]; got.Name != "" || !reflect.DeepEqual(got.Scopes, []string{ScopeRead, ScopeWrite}) || !got.Revoked {
+		t.Errorf("Unexpected token %+v", got)
+	}
+}

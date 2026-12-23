@@ -34,7 +34,7 @@ Managing tokens needs a token with the `admin` scope in every mode, including `n
 |-------|--------|
 | `read` | Every `GET` request. |
 | `write` | Deleting runners, enabling and disabling pools, and everything in `read`. |
-| `admin` | Creating and revoking tokens, and everything in `write`. |
+| `admin` | Listing, creating and revoking tokens, and everything in `write`. |
 
 ### Create the first token
 
@@ -56,7 +56,7 @@ Save this token - it will not be shown again.
 - Do not run it as root if the server runs as another user. If the database does not exist yet, it would belong to root, and the server could not write to it.
 - A relative `data_dir` or `database.path` is relative to the current directory, so run the command from the directory where you start the server.
 
-arvm only stores a hash of each token, so a lost token cannot be shown again. Create a new one and revoke the old one by its ID.
+arvm only stores a hash of each token, so a lost token cannot be shown again. Create a new one and revoke the old one by its ID. To find the ID, list the tokens on the host with `arvm token list`, which takes the same `--config` and also works while the server runs, or with an admin token through [`arvmctl token list`](command-reference.md#tokens) or `GET /api/v1/tokens`. Neither shows the tokens themselves. See [Token fields](#token-fields).
 
 ### Use a token
 
@@ -110,6 +110,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | GET | `/api/v1/jobs` | List jobs. Filter with `pool`, and with `since` as a duration such as `24h`, the default, `7d` or `1d12h`. |
 | GET | `/api/v1/metrics` | Get the [metrics](#metrics) in the Prometheus format. |
 | POST | `/api/v1/tokens` | Create a token from a `name` and a list of `scopes`. Returns `201 Created` with the token, which is not shown again. |
+| GET | `/api/v1/tokens` | List [tokens](#token-fields), without the tokens themselves. |
 | DELETE | `/api/v1/tokens/{id}` | Revoke a token. |
 
 - Deleting a runner, changing a pool and revoking a token return `204 No Content`.
@@ -190,6 +191,33 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | `queued_at`, `assigned_at`, `started_at`, `completed_at` | When the job was queued, assigned to arvm, started and completed. |
 
 Every job has `id`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs.
+
+## Token fields
+
+`/api/v1/tokens` returns a list of every token, oldest first, including revoked ones. `arvm token list` prints the same list. Neither shows the token or its hash. Example token:
+
+```json
+{
+  "id": "c2d7a1f0-3b6e-4d58-9e1c-7f4a8b2d6e90",
+  "name": "monitoring",
+  "scopes": ["read"],
+  "created_at": "2026-12-18T23:08:10Z",
+  "last_used_at": "2026-12-19T08:00:00Z",
+  "revoked": false
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `id` | ID of the token, for revoking it. |
+| `name` | Name given when the token was created. |
+| `scopes` | What the token [allows](#scopes). |
+| `created_at` | When the token was created. |
+| `last_used_at` | When the token was last used, saved at most once a minute. |
+| `expires_at` | When the token stops working. Tokens that arvm creates do not expire. |
+| `revoked` | Whether the token was revoked. |
+
+Every token has `id`, `scopes`, `created_at` and `revoked`. The other fields are left out when they have no value, such as `last_used_at` for a token that was never used.
 
 ## Runner logs
 

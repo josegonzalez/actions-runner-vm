@@ -105,6 +105,7 @@ func (s *Server) setupRoutes() {
 	s.handle(http.MethodGet, "/api/v1/metrics", store.ScopeRead, s.metrics.Handler(metricsErrorLog{s.log}).ServeHTTP)
 
 	// Tokens
+	s.handle(http.MethodGet, "/api/v1/tokens", store.ScopeAdmin, s.handleListTokens)
 	s.handle(http.MethodPost, "/api/v1/tokens", store.ScopeAdmin, s.handleCreateToken)
 	s.handle(http.MethodDelete, "/api/v1/tokens/{id}", store.ScopeAdmin, s.handleRevokeToken)
 }

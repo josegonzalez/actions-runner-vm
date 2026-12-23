@@ -325,6 +325,9 @@ func TestAPI_Tokens(t *testing.T) {
 			if _, err := client.New(url, "").CreateToken(ctx, "ci", []string{"read"}); err == nil || !strings.Contains(err.Error(), "401") {
 				t.Errorf("Expected 401 without a token, got %v", err)
 			}
+			if _, err := client.New(url, "").ListTokens(ctx); err == nil || !strings.Contains(err.Error(), "401") {
+				t.Errorf("Expected 401 without a token, got %v", err)
+			}
 
 			// This is what arvm token create does.
 			_, secret, err := s.CreateToken("first", []string{"admin"})
@@ -358,9 +361,22 @@ func TestAPI_Tokens(t *testing.T) {
 			if err := reader.RevokeToken(ctx, token.ID); err == nil || !strings.Contains(err.Error(), "needs the admin scope") {
 				t.Errorf("Expected a read token not to manage tokens, got %v", err)
 			}
+			if _, err := reader.ListTokens(ctx); err == nil || !strings.Contains(err.Error(), "403") {
+				t.Errorf("Expected 403 for a read token, got %v", err)
+			}
+			tokens, err := admin.ListTokens(ctx)
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if len(tokens) != 2 || tokens[0].Name != "first" || tokens[1].ID != token.ID || tokens[1].Revoked {
+				t.Errorf("Expected the admin token and the new token, got %+v", tokens)
+			}
 
 			if err := admin.RevokeToken(ctx, token.ID); err != nil {
 				t.Fatalf("Unexpected error: %v", err)
+			}
+			if tokens, err := admin.ListTokens(ctx); err != nil || len(tokens) != 2 || !tokens[1].Revoked {
+				t.Errorf("Expected the token to be listed as revoked, got %+v, %v", tokens, err)
 			}
 			_, err = reader.ListPools(ctx)
 			if mode == "none" && err != nil {
