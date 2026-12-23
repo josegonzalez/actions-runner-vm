@@ -53,7 +53,7 @@ Save this token - it will not be shown again.
 ```
 
 - The server can be running or stopped, and does not need a restart.
-- Do not run it as root if the server runs as another user. If the database does not exist yet, it would belong to root, and the server could not write to it.
+- Prefer running it as the server's user. If you run it as root and the directory that holds the database belongs to another user, the database files it creates are given to that user and the directory's group, so the server can still write to them. Files that already existed keep their owner. That directory must already exist, since arvm cannot tell who should own it otherwise: create it with the right owner, or run the command as the server's user. `arvm token list` does the same for the files it creates.
 - A relative `data_dir` or `database.path` is relative to the current directory, so run the command from the directory where you start the server.
 
 arvm only stores a hash of each token, so a lost token cannot be shown again. Create a new one and revoke the old one by its ID. To find the ID, list the tokens on the host with `arvm token list`, which takes the same `--config` and also works while the server runs, or with an admin token through [`arvmctl token list`](command-reference.md#tokens) or `GET /api/v1/tokens`. Neither shows the tokens themselves. See [Token fields](#token-fields).

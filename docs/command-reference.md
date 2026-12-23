@@ -9,8 +9,8 @@ Run `arvm` on the machine that has access to your backends.
 | Command | Description |
 |---------|-------------|
 | `arvm serve` | Start the server. It runs in the foreground until it receives `SIGINT` or `SIGTERM`. |
-| `arvm token create` | Create an API token directly in the server's database. Use it for the [first token](http-api.md#create-the-first-token), as the user that runs the server. |
-| `arvm token list` | List the API tokens in the server's database as JSON, with the same [fields](http-api.md#token-fields) as the API. The server can be running. It never shows the tokens themselves. |
+| `arvm token create` | Create an API token directly in the server's database. Use it for the [first token](http-api.md#create-the-first-token), as the user that runs the server. Run as root, it gives the database files it creates to the owner of the directory that holds the database, which must already exist. |
+| `arvm token list` | List the API tokens in the server's database as JSON, with the same [fields](http-api.md#token-fields) as the API. The server can be running. It never shows the tokens themselves. Run as root, it handles the files it creates like `token create`. |
 | `arvm version` | Print the version, commit, build date and Go version. |
 | `arvm completion <shell>` | Print a completion script for `bash`, `zsh`, `fish` or `powershell`. `arvmctl completion` does the same for `arvmctl`. |
 

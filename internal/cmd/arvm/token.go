@@ -1,6 +1,7 @@
 package arvm
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -20,8 +21,9 @@ var tokenCreateCmd = &cobra.Command{
 	Long: `Create an API token in the database of the server, without using the API.
 Use it to create the first admin token. The server may be running.
 
-Run it as the user that runs the server. Otherwise it can create a database
-that the server cannot write to.`,
+Run it as the user that runs the server. When it runs as root, it gives the
+database files it creates to the owner of the directory that holds the
+database, and that directory must already exist.`,
 	Args: cobra.NoArgs,
 	RunE: runTokenCreate,
 }
@@ -39,12 +41,22 @@ func init() {
 	tokenCreateCmd.Flags().StringSliceVar(&tokenScopes, "scope", []string{store.ScopeRead}, "token scopes (read, write, admin)")
 }
 
-func runTokenCreate(cmd *cobra.Command, args []string) error {
+func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 	// Only the database path is used, so the configuration is not validated.
 	cfg, err := config.Load(cfgFile)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
+
+	files, err := databaseOwnership.prepare(cfg.Database.Path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if ferr := files.finish(); ferr != nil {
+			err = errors.Join(err, ferr)
+		}
+	}()
 
 	s, err := store.New(cfg.Database.Path)
 	if err != nil {
