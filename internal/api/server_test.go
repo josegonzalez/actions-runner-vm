@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -212,6 +213,33 @@ func TestDisablePool(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Errorf("Expected 204, got %d", w.Code)
 	}
+}
+
+// Pools are read while they are enabled and disabled; run with -race.
+func TestPoolsConcurrentEnable(t *testing.T) {
+	srv, s := setupTestServer(t)
+	defer s.Close()
+
+	var wg sync.WaitGroup
+	for _, path := range []string{"/api/v1/pools/test-pool/enable", "/api/v1/pools/test-pool/disable"} {
+		wg.Go(func() {
+			for range 50 {
+				if w := send(srv, http.MethodPost, path, "", ""); w.Code != http.StatusNoContent {
+					t.Errorf("POST %s: expected 204, got %d", path, w.Code)
+				}
+			}
+		})
+	}
+	for _, path := range []string{"/api/v1/pools", "/api/v1/pools/test-pool/status"} {
+		wg.Go(func() {
+			for range 50 {
+				if w := send(srv, http.MethodGet, path, "", ""); w.Code != http.StatusOK {
+					t.Errorf("GET %s: expected 200, got %d", path, w.Code)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestListJobs(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -91,6 +92,31 @@ func TestGet(t *testing.T) {
 	if p != nil {
 		t.Error("Expected nil for nonexistent pool")
 	}
+}
+
+// Pools are read while they are enabled and disabled; run with -race.
+func TestConcurrentEnableAndRead(t *testing.T) {
+	m, s := setupTest(t)
+	defer s.Close()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 100 {
+			_ = m.Enable("pool-1")
+			_ = m.Disable("pool-1")
+		}
+	})
+	wg.Go(func() {
+		for range 100 {
+			if p := m.Get("pool-1"); p != nil && p.Enabled {
+				_ = p.Config.Name
+			}
+			if _, err := m.GetStatus("pool-1"); err != nil {
+				t.Errorf("GetStatus: %v", err)
+			}
+		}
+	})
+	wg.Wait()
 }
 
 func TestEnableDisable(t *testing.T) {

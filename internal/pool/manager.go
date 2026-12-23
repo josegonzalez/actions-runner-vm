@@ -101,11 +101,16 @@ func (m *Manager) Stop() {
 	m.log.Info().Msg("Pool manager stopped")
 }
 
-// Get returns a pool by name.
+// Get returns a copy of a pool by name, or nil if there is none.
 func (m *Manager) Get(name string) *Pool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.pools[name]
+	p, ok := m.pools[name]
+	if !ok {
+		return nil
+	}
+	pool := *p
+	return &pool
 }
 
 // List returns all pool names.
@@ -268,11 +273,8 @@ func (m *Manager) ActiveRunners(name string) (int, error) {
 
 // GetStatus returns the status of a pool.
 func (m *Manager) GetStatus(name string) (*Status, error) {
-	m.mu.RLock()
-	pool, ok := m.pools[name]
-	m.mu.RUnlock()
-
-	if !ok {
+	pool := m.Get(name)
+	if pool == nil {
 		return nil, nil
 	}
 

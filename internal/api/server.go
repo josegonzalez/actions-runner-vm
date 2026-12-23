@@ -179,20 +179,17 @@ func (s *Server) handleDeleteRunner(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListPools(w http.ResponseWriter, r *http.Request) {
-	poolNames := s.poolMgr.List()
-	pools := make([]map[string]interface{}, 0, len(poolNames))
+	snapshot := s.poolMgr.Snapshot()
+	pools := make([]map[string]interface{}, 0, len(snapshot))
 
-	for _, name := range poolNames {
-		p := s.poolMgr.Get(name)
-		if p != nil {
-			pools = append(pools, map[string]interface{}{
-				"name":        p.Config.Name,
-				"backend":     p.Config.Backend,
-				"labels":      p.Config.Labels,
-				"max_runners": p.Config.MaxRunners,
-				"enabled":     p.Enabled,
-			})
-		}
+	for _, p := range snapshot {
+		pools = append(pools, map[string]interface{}{
+			"name":        p.Config.Name,
+			"backend":     p.Config.Backend,
+			"labels":      p.Config.Labels,
+			"max_runners": p.Config.MaxRunners,
+			"enabled":     p.Enabled,
+		})
 	}
 
 	s.writeJSON(w, http.StatusOK, pools)
