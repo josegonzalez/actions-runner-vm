@@ -95,7 +95,7 @@ pools:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `name` | Required | Unique name. It becomes part of instance names, so use lowercase letters, digits and `-`. |
+| `name` | Required | Unique name. It becomes part of runner and instance names, so its backend limits it. See [Pool names](#pool-names). |
 | `backend` | Required | Name of the backend to use. |
 | `labels` | Required | Labels that jobs can ask for. Pools with the same labels [share jobs](multiple-hosts.md). |
 | `max_runners` | `10` | Maximum runners in the pool. |
@@ -109,6 +109,19 @@ pools:
 | `instance.nested` | `false` | Install Docker in the instance. See [Nested containers](nested-containers.md). |
 
 arvm logs a warning at startup for each pool that sets an instance setting its backend ignores.
+
+### Pool names
+
+Each runner is named `arvm-<pool>-<id>`, where `<id>` is 8 characters, and its instance and hostname take the same name. A pool name therefore adds 14 characters to reach the instance name limit of its backend. arvm refuses to start when a pool name breaks the rule of its backend, and names the pool, the backend and the rule in the error.
+
+| Backend type | Allowed characters | Longest pool name |
+|--------------|--------------------|-------------------|
+| `incus-vm`, `incus-container`, `lxd` | Letters, digits and `-` | 49 |
+| `docker` | Letters, digits, `_`, `.` and `-` | 50 |
+| `orbstack` | Letters, digits, `.` and `-` | 49 |
+| `firecracker` | Lowercase letters, digits and `-` | 49 |
+
+A pool name can never contain `/` or be `.` or `..`, since the [HTTP API](http-api.md) takes pool names in its paths. Since runner names start with `arvm-` and end with the id, a pool name may start with a digit or `-` and end with `-`.
 
 ## API
 

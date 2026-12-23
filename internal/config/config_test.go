@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -765,5 +766,35 @@ func TestValidateRunnerOptions(t *testing.T) {
 	c.Pools[0].MinRunners = 11
 	if err := c.Validate(); err == nil {
 		t.Error("Expected an error for min_runners above max_runners")
+	}
+}
+
+func TestValidate_PoolName(t *testing.T) {
+	base := func(backendType, pool string) *Config {
+		c := &Config{
+			GitHub:   GitHubConfig{AppID: 1, InstallationID: 1, PrivateKey: "k", Scope: ScopeConfig{Type: "organization", Name: "o"}},
+			Backends: []BackendConfig{{Name: "b", Type: backendType}},
+			Pools:    []PoolConfig{{Name: pool, Backend: "b", Labels: []string{"linux"}}},
+		}
+		c.setDefaults()
+		return c
+	}
+
+	for _, backendType := range []string{"incus-vm", "incus-container", "lxd", "docker", "orbstack", "firecracker"} {
+		if err := base(backendType, "linux-arm64").Validate(); err != nil {
+			t.Errorf("%s: unexpected error: %v", backendType, err)
+		}
+		err := base(backendType, "team/linux").Validate()
+		if err == nil || !strings.Contains(err.Error(), `pool "team/linux" cannot use backend b`) {
+			t.Errorf("%s: expected an error naming the pool and backend, got %v", backendType, err)
+		}
+	}
+
+	err := base("firecracker", "Linux").Validate()
+	if err == nil || !strings.Contains(err.Error(), "firecracker pool names may contain only lowercase letters, digits and hyphens") {
+		t.Errorf("Expected the firecracker rule in the error, got %v", err)
+	}
+	if err := base("docker", "Linux_arm").Validate(); err != nil {
+		t.Errorf("Unexpected error for a docker pool name with an underscore: %v", err)
 	}
 }
