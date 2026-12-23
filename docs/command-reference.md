@@ -31,10 +31,18 @@ arvm serve --config config.yaml
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--server`, `-s` | `http://localhost:8443` | Address of the server. Use `https://` if [TLS](configuration.md#api) is enabled. |
-| `--token`, `-t` | None | [Token](http-api.md#authentication) to send to the server. Needed when `api.auth.mode` is `required`, and to manage tokens. |
+| `--server`, `-s` | `ARVM_SERVER`, or `http://localhost:8443` | Address of the server. Use `https://` if [TLS](configuration.md#api) is enabled. |
+| `--token`, `-t` | `ARVM_TOKEN`, or none | [Token](http-api.md#authentication) to send to the server. Needed when `api.auth.mode` is `required`, and to manage tokens. |
 | `--version`, `-v` | | Print the version. `arvmctl version` does the same. |
 | `--help`, `-h` | | Show help for any command. |
+
+When `--server` or `--token` is not given, arvmctl reads the `ARVM_SERVER` or `ARVM_TOKEN` environment variable instead. A flag always wins, even when it is empty, so `--token=""` sends no token. An empty variable counts as unset. Prefer `ARVM_TOKEN` over `--token`, since a token given as a flag ends up in your shell history and in the process list where other users can see it:
+
+```bash
+export ARVM_SERVER=https://arvm.example.com:8443
+export ARVM_TOKEN=arvm_<64 hexadecimal digits>
+arvmctl pool list
+```
 
 Commands that read data print JSON.
 
@@ -104,7 +112,7 @@ arvmctl config validate config.yaml
 
 ### Tokens
 
-Use these to give each person or program its own token, so that you can revoke one without affecting the others. Both need `--token` with an admin token, in every authentication mode. Create the first one with [`arvm token create`](#arvm).
+Use these to give each person or program its own token, so that you can revoke one without affecting the others. Both need an admin token in `ARVM_TOKEN` or `--token`, in every authentication mode. Create the first one with [`arvm token create`](#arvm).
 
 | Command | Description |
 |---------|-------------|
@@ -117,7 +125,7 @@ Use these to give each person or program its own token, so that you can revoke o
 | `--scope` | `token create` | `read` | What the token [allows](http-api.md#scopes): `read`, `write` or `admin`. |
 
 ```bash
-arvmctl --token "$ARVM_TOKEN" token create --name monitoring --scope read
+arvmctl token create --name monitoring --scope read
 ```
 
 Keep the token ID, since `token revoke` needs it and there is no command to list tokens.
