@@ -13,6 +13,7 @@ import (
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
@@ -331,12 +332,12 @@ func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	}
 
 	for _, job := range msg.JobStartedMessages {
-		if err := s.jobs.JobStarted(jobEvent(job.JobMessageBase, job.RunnerName, "")); err != nil {
+		if err := s.jobs.JobStarted(jobEvent(job.JobMessageBase, job.RunnerID, job.RunnerName, "")); err != nil {
 			return err
 		}
 	}
 	for _, job := range msg.JobCompletedMessages {
-		if err := s.jobs.JobCompleted(s.runnerCtx, jobEvent(job.JobMessageBase, job.RunnerName, job.Result)); err != nil {
+		if err := s.jobs.JobCompleted(s.runnerCtx, jobEvent(job.JobMessageBase, job.RunnerID, job.RunnerName, job.Result)); err != nil {
 			return err
 		}
 	}
@@ -388,10 +389,12 @@ func (s *scaler) converge() {
 	s.setMax(capacity)
 }
 
-func jobEvent(job scaleset.JobMessageBase, runnerName, result string) types.JobEvent {
+func jobEvent(job scaleset.JobMessageBase, runnerID int, runnerName, result string) types.JobEvent {
 	return types.JobEvent{
+		Provider:    config.ProviderGitHub,
 		RequestID:   job.RunnerRequestID,
 		RunID:       job.WorkflowRunID,
+		RunnerID:    int64(runnerID),
 		RunnerName:  runnerName,
 		Labels:      job.RequestLabels,
 		Repository:  job.OwnerName + "/" + job.RepositoryName,

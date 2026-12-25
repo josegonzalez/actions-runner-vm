@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -708,6 +710,233 @@ func TestNew_ExtendsOldRunnerLogs(t *testing.T) {
 			t.Errorf("Unexpected logs: %+v", logs)
 		}
 		s.Close()
+	}
+}
+
+// oldSchema has the tables of runners and jobs from before they had a provider.
+const oldSchema = `
+	CREATE TABLE runners (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL UNIQUE,
+		pool_id TEXT NOT NULL,
+		backend_type TEXT NOT NULL,
+		instance_id TEXT,
+		github_runner_id INTEGER,
+		jit_config TEXT,
+		state TEXT NOT NULL DEFAULT 'pending',
+		current_job_id INTEGER,
+		error_message TEXT,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		started_at DATETIME,
+		registered_at DATETIME,
+		busy_at DATETIME,
+		completed_at DATETIME
+	);
+	CREATE TABLE jobs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		github_job_id INTEGER NOT NULL,
+		github_run_id INTEGER,
+		runner_id TEXT,
+		pool_id TEXT NOT NULL,
+		repository TEXT,
+		workflow_name TEXT,
+		job_name TEXT,
+		labels TEXT,
+		status TEXT NOT NULL DEFAULT 'queued',
+		queued_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		assigned_at DATETIME,
+		started_at DATETIME,
+		completed_at DATETIME,
+		result TEXT,
+		FOREIGN KEY (runner_id) REFERENCES runners(id)
+	);
+	INSERT INTO runners (id, name, pool_id, backend_type, instance_id, github_runner_id, state, current_job_id)
+		VALUES ('r1', 'runner-1', 'p', 'b', 'i1', 42, 'busy', 7);
+	INSERT INTO jobs (github_job_id, github_run_id, runner_id, pool_id, repository, job_name, status)
+		VALUES (7, 8, 'r1', 'p', 'o/r', 'build', 'in_progress');
+`
+
+func createOldDatabase(t *testing.T, path string) {
+	t.Helper()
+	// With the options that older versions used, since the journal mode is saved
+	db, err := sql.Open("sqlite", path+dsnOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(oldSchema); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func closeStore(t *testing.T, s *Store) {
+	t.Helper()
+	if err := s.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNew_AddsProviderToOldRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	createOldDatabase(t, path)
+
+	// The second start finds the columns, and must not change rows again
+	for i := range 2 {
+		s, err := New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err := s.CreateRunner(&Runner{ID: "r2", Name: "runner-2", Provider: "gitea"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.CreateJob(&Job{Provider: "gitea", GitHubJobID: 7}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		r, err := s.GetRunner("r1")
+		if err != nil || r == nil {
+			t.Fatalf("Expected the old runner, got %v, %v", r, err)
+		}
+		if r.Provider != "github" || r.Name != "runner-1" || r.PoolID != "p" || r.BackendType != "b" || r.InstanceID.String != "i1" ||
+			r.GitHubRunnerID.Int64 != 42 || r.State != "busy" || r.CurrentJobID.Int64 != 7 {
+			t.Errorf("Unexpected old runner: %+v", r)
+		}
+		j, err := s.GetJobByProviderID("github", 7)
+		if err != nil || j == nil {
+			t.Fatalf("Expected the old job, got %v, %v", j, err)
+		}
+		if j.Provider != "github" || j.GitHubRunID.Int64 != 8 || j.RunnerID.String != "r1" || j.PoolID != "p" ||
+			j.Repository.String != "o/r" || j.JobName.String != "build" || j.Status != "in_progress" {
+			t.Errorf("Unexpected old job: %+v", j)
+		}
+
+		if r, err := s.GetRunner("r2"); err != nil || r == nil || r.Provider != "gitea" {
+			t.Errorf("Expected a Gitea runner, got %+v, %v", r, err)
+		}
+		if j, err := s.GetJobByProviderID("gitea", 7); err != nil || j == nil || j.Provider != "gitea" {
+			t.Errorf("Expected a Gitea job, got %+v, %v", j, err)
+		}
+		closeStore(t, s)
+	}
+}
+
+func TestJobsByProvider(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+
+	// The IDs of two providers, and of one that was reinstalled, can be the same
+	add := func(provider, name string, completed bool) {
+		t.Helper()
+		j := &Job{Provider: provider, GitHubJobID: 7, JobName: sql.NullString{String: name, Valid: true}, QueuedAt: time.Now()}
+		if err := s.CreateJob(j); err != nil {
+			t.Fatal(err)
+		}
+		j.CompletedAt = sql.NullTime{Time: time.Now(), Valid: completed}
+		if err := s.UpdateJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("gitea", "gitea-1", false)
+	add("gitea", "gitea-2", true)
+	add("gitea", "gitea-3", false)
+	add("", "github-1", false)
+
+	for provider, want := range map[string]string{"gitea": "gitea-3", "github": "github-1", "": "github-1"} {
+		j, err := s.GetJobByProviderID(provider, 7)
+		if err != nil || j == nil {
+			t.Fatalf("Expected a job of %q, got %v, %v", provider, j, err)
+		}
+		if j.JobName.String != want {
+			t.Errorf("Expected job %s of %q, got %s", want, provider, j.JobName.String)
+		}
+	}
+	if j, err := s.GetJobByProviderID("gitea", 8); j != nil || err != nil {
+		t.Errorf("Expected no job, got %+v, %v", j, err)
+	}
+
+	for provider, want := range map[string][]string{"gitea": {"gitea-3", "gitea-1"}, "github": {"github-1"}, "": {"github-1"}} {
+		jobs, err := s.ListUnfinishedJobs(provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, j := range jobs {
+			got = append(got, j.JobName.String)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Expected unfinished jobs %v of %q, got %v", want, provider, got)
+		}
+	}
+}
+
+func TestGetRunnerByProviderID(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+
+	now := time.Now()
+	for _, r := range []*Runner{
+		{ID: "gitea-new", Provider: "gitea", CreatedAt: now},
+		{ID: "gitea-old", Provider: "gitea", CreatedAt: now.Add(-time.Hour)},
+		{ID: "gitea-newest", Provider: "gitea", CreatedAt: now}, // Created at the same time, but added later
+		{ID: "github", CreatedAt: now.Add(-2 * time.Hour)},
+	} {
+		r.Name = r.ID
+		if err := s.CreateRunner(r); err != nil {
+			t.Fatal(err)
+		}
+		r.GitHubRunnerID = sql.NullInt64{Int64: 42, Valid: true}
+		if err := s.UpdateRunner(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for provider, want := range map[string]string{"gitea": "gitea-newest", "github": "github", "": "github"} {
+		r, err := s.GetRunnerByProviderID(provider, 42)
+		if err != nil || r == nil || r.ID != want {
+			t.Errorf("Expected runner %s of %q, got %+v, %v", want, provider, r, err)
+		}
+	}
+	if r, err := s.GetRunnerByProviderID("gitea", 43); r != nil || err != nil {
+		t.Errorf("Expected no runner, got %+v, %v", r, err)
+	}
+}
+
+// The server and a command such as arvm token list can open an old database at
+// the same time.
+func TestNew_ConcurrentUpgrades(t *testing.T) {
+	for i := range 10 {
+		path := filepath.Join(t.TempDir(), "test.db")
+		createOldDatabase(t, path)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				<-start
+				s, err := New(path)
+				if err != nil {
+					t.Errorf("Upgrade %d: %v", i, err)
+					return
+				}
+				closeStore(t, s)
+			})
+		}
+		close(start)
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
 	}
 }
 

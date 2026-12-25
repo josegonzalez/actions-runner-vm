@@ -131,6 +131,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
   "name": "arvm-linux-runners-1f0c6f5e",
   "pool_id": "linux-runners",
   "backend_type": "orbstack",
+  "provider": "github",
   "instance_id": "arvm-linux-runners-1f0c6f5e",
   "github_runner_id": 42,
   "state": "busy",
@@ -143,15 +144,18 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | Field | Description |
 |-------|-------------|
 | `id` | ID of the runner in arvm, used in the paths above. |
-| `name` | Name of the runner on GitHub. |
+| `name` | Name of the runner, also at its provider. |
 | `pool_id` | Name of its pool. |
 | `backend_type` | Name of the backend that its instance runs on. |
+| `provider` | Where the runner is registered: `github` or `gitea`. |
 | `instance_id` | Name of its instance in the backend. Left out until arvm starts to create it. |
-| `github_runner_id` | ID of the runner on GitHub. Left out until it is registered. |
+| `github_runner_id` | ID that the provider gave the runner. Left out until it is registered. |
 | `state` | One of the [runner states](architecture.md#runner-states). |
 | `current_job_id` | The `github_job_id` of its job. Left out until it gets one. |
 | `error_message` | Why the runner failed. Left out if it did not. |
 | `created_at`, `updated_at` | When the runner was created and last changed. |
+
+`github_runner_id` holds the ID of the runner's provider, whichever it is. It keeps its name so that existing scripts work.
 
 ## Job fields
 
@@ -160,6 +164,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 ```json
 {
   "id": 7,
+  "provider": "github",
   "github_job_id": 1001,
   "github_run_id": 2002,
   "runner_id": "1f0c6f5e-7a53-4c0e-9b2e-3d1f4a5b6c7d",
@@ -180,8 +185,9 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | Field | Description |
 |-------|-------------|
 | `id` | ID of the job in arvm. |
-| `github_job_id` | ID that GitHub gave the job when it assigned it to arvm. |
-| `github_run_id` | ID of the workflow run. |
+| `provider` | Where the job comes from: `github` or `gitea`. |
+| `github_job_id` | ID that the provider gave the job. On GitHub, it is given when the job is assigned to arvm. |
+| `github_run_id` | ID that the provider gave the workflow run. |
 | `runner_id` | The `id` of the runner that ran the job. |
 | `pool_id` | Name of the runner's pool. |
 | `repository` | Repository of the workflow, as `owner/name`. |
@@ -189,10 +195,12 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | `job_name` | Name of the job. |
 | `labels` | Labels that the job asked for. |
 | `status` | `in_progress` or `completed`. |
-| `result` | Result that GitHub reported, such as `succeeded`. Left out until the job completes. |
+| `result` | Result that the provider reported, such as `succeeded`. Left out until the job completes. |
 | `queued_at`, `assigned_at`, `started_at`, `completed_at` | When the job was queued, assigned to arvm, started and completed. |
 
-Every job has `id`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs.
+Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs.
+
+`github_job_id` and `github_run_id` hold the IDs of the job's provider, whichever it is. Two providers can give different jobs the same ID, so use them together with `provider`.
 
 ## Token fields
 

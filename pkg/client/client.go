@@ -20,13 +20,15 @@ type Client struct {
 	httpClient *http.Client
 }
 
-// Runner represents a runner instance. Fields without a value are left out of
-// its JSON.
+// Runner represents a runner instance. Provider is github or gitea, or empty if
+// the server is too old to send it, and GitHubRunnerID the runner's ID there.
+// Fields without a value are left out of its JSON.
 type Runner struct {
 	ID             string    `json:"id"`
 	Name           string    `json:"name"`
 	PoolID         string    `json:"pool_id"`
 	BackendType    string    `json:"backend_type"`
+	Provider       string    `json:"provider"`
 	InstanceID     string    `json:"instance_id,omitempty"`
 	GitHubRunnerID int64     `json:"github_runner_id,omitempty"`
 	State          string    `json:"state"`
@@ -55,9 +57,12 @@ type PoolStatus struct {
 	PendingRunners int    `json:"pending_runners"`
 }
 
-// Job represents a job record. Fields without a value are left out of its JSON.
+// Job represents a job record. Provider is github or gitea, or empty if the
+// server is too old to send it, and GitHubJobID and GitHubRunID are the IDs
+// there. Fields without a value are left out of its JSON.
 type Job struct {
 	ID          int64     `json:"id"`
+	Provider    string    `json:"provider"`
 	GitHubJobID int64     `json:"github_job_id"`
 	GitHubRunID int64     `json:"github_run_id,omitempty"`
 	RunnerID    string    `json:"runner_id,omitempty"`
