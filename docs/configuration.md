@@ -135,14 +135,39 @@ github:
 | `installation_id` | Required | The ID of the app's installation on your organization or repository. |
 | `private_key_path` | | Path to the app's private key in PEM format. Either this or `private_key` is required. |
 | `private_key` | | The key itself. It takes precedence over `private_key_path`, and makes the whole file a secret. |
-| `scope.type` | Required | `organization` or `repository`. |
+| `scope.type` | Required | `organization` or `repository`. Read [Changing the server](#changing-the-server) before you change the scope. |
 | `scope.name` | Required | The organization's name, or `owner/repo`. |
-| `api_url` | github.com | API address of a GitHub Enterprise Server, such as `https://github.mycompany.com/api/v3`. |
+| `api_url` | github.com | API address of a GitHub Enterprise Server, such as `https://github.mycompany.com/api/v3`. See [Changing the server](#changing-the-server). |
 | `scale_set_prefix` | `arvm` | Start of the names of the [scale sets](architecture.md#scale-sets) arvm creates. |
 
 **Several arvm servers:** give each server in the same scope its own `scale_set_prefix`. With the same prefix and labels they use the same scale set, which only accepts one connection, and all but one server receive no jobs.
 
 **GitHub Enterprise Server:** pools with more than one label need version 3.18 or later. Versions 3.18 to 3.20 also need a [feature flag](https://github.com/actions/scaleset#github-enterprise-server).
+
+### Changing the server
+
+A runner belongs to the server that it registered with. arvm remembers that server in its database, and refuses to start with another one while it still has runners of the old one:
+
+```
+github.api_url changed from github.com to github.example.com, but 2 runners still belong to github.com. Start arvm with the old address and wait until they are gone
+```
+
+Nothing is deleted then, and arvm starts again with the old address. Only the host and the port count, so another spelling of the same address is no change. A server with a new host name is another one for arvm, even if it knows the runners.
+
+To change the server without losing jobs:
+
+1. With the old address, disable every pool with [`arvmctl pool disable`](command-reference.md#pools), so that arvm creates no more runners.
+2. Wait until `arvmctl runner list` shows only idle runners. The others are still being set up, have a job or are being deleted.
+3. Check in GitHub's list of runners that the idle ones have no job, and delete each with `arvmctl runner delete <runner-id>`. Deleting a runner stops its job.
+4. When `arvmctl runner list` shows no runners, stop arvm. Change `api_url`, the credentials and the scope, and start it again. That also enables the pools, except those with `enabled: false`.
+
+If arvm restarts before the last step, the pools are enabled again. Set `enabled: false` for them to prevent that, and remove it in the last step.
+
+**If the old server is gone,** arvm never learns that a job ended. Start arvm with the old address, disable the pools, and delete the runners with `arvmctl runner delete` once their jobs may end. This also works if the old credentials are gone. `private_key_path` then only has to name a valid private key, such as the one of the new app. The old server refuses it, and arvm keeps the runners after such an error.
+
+**Changing the scope:** follow the same steps before you change `github.scope`. arvm does not notice that change. It deletes the runners of the old scope, also those that have a job.
+
+**After a downgrade,** do not change the server. Versions of arvm without this check do not update the remembered server, so the error would later name the wrong one.
 
 ## Backends
 

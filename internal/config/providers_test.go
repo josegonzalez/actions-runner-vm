@@ -303,3 +303,34 @@ func TestParse_TOMLErrorHidesValues(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubServer(t *testing.T) {
+	for api, want := range map[string]string{
+		"":                                       "github.com",
+		"https://api.github.com":                 "github.com",
+		"https://API.github.com:443/":            "github.com",
+		"http://api.github.com":                  "github.com",
+		"https://GitHub.example.com/api/v3":      "github.example.com",
+		"http://github.example.com:80":           "github.example.com",
+		"https://github.example.com:":            "github.example.com",
+		"https://github.example.com:8443/api":    "github.example.com:8443",
+		"https://github.example.com:80":          "github.example.com:80",
+		"http://github.example.com:443":          "github.example.com:443",
+		"https://api.example.com/api/v3":         "api.example.com",
+		"https://api.tenant.ghe.com":             "tenant.ghe.com",
+		"https://API.Tenant.GHE.com:443/":        "tenant.ghe.com",
+		"https://user:s3cret@github.example.com": "github.example.com",
+		"https://[2001:DB8::1]/api/v3":           "[2001:db8::1]",
+		"https://[2001:db8::1]:8443":             "[2001:db8::1]:8443",
+	} {
+		if got, err := (GitHubConfig{APIURL: api}).Server(); got != want || err != nil {
+			t.Errorf("Expected %q for %q, got %q and %v", want, api, got, err)
+		}
+	}
+	for _, api := range []string{"not a url", "github.example.com", "https://", "https://:443", "https://user:s3cret@", "https://user:s3cret@host:port"} {
+		got, err := GitHubConfig{APIURL: api}.Server()
+		if err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("Expected an error without the value for %q, got %q and %v", api, got, err)
+		}
+	}
+}

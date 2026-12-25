@@ -245,3 +245,26 @@ func TestNewClientGitHubCom(t *testing.T) {
 		t.Errorf("Expected requests %v, got %v", want, urls)
 	}
 }
+
+// The REST client adds /api/v3 to the path unless it recognizes api.github.com.
+func TestNewClient_RESTAddress(t *testing.T) {
+	key := testPrivateKey(t)
+	for api, want := range map[string]string{
+		"":                                  "https://api.github.com/",
+		"https://api.github.com":            "https://api.github.com/",
+		"https://API.github.com:443/":       "https://api.github.com:443/",
+		"https://GitHub.example.com/api/v3": "https://github.example.com/api/v3/",
+		"https://API.tenant.ghe.com":        "https://api.tenant.ghe.com/",
+	} {
+		c, err := NewClient(config.GitHubConfig{
+			AppID: 1, InstallationID: 2, PrivateKey: key, APIURL: api,
+			Scope: config.ScopeConfig{Type: "organization", Name: "o"},
+		}, metrics.New(), logging.New("error"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.client.BaseURL.String(); got != want {
+			t.Errorf("Expected %s for %q, got %s", want, api, got)
+		}
+	}
+}

@@ -84,7 +84,12 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 
 	var ghClient *github.Client
 	if cfg.APIURL != "" {
-		ghClient, err = github.NewClient(httpClient).WithEnterpriseURLs(cfg.APIURL, cfg.APIURL)
+		// The client only recognizes api.github.com in lowercase
+		apiURL, err := cfg.ParseAPIURL()
+		if err != nil {
+			return nil, err
+		}
+		ghClient, err = github.NewClient(httpClient).WithEnterpriseURLs(apiURL.String(), apiURL.String())
 		if err != nil {
 			return nil, fmt.Errorf("failed to create enterprise GitHub client: %w", err)
 		}
@@ -326,22 +331,17 @@ func markUnavailable(err error) error {
 // configURL returns the address of the organization or repository that runners
 // are registered to.
 func configURL(cfg config.GitHubConfig) (string, error) {
-	if cfg.APIURL == "" {
-		return "https://github.com/" + cfg.Scope.Name, nil
-	}
-
-	u, err := url.Parse(cfg.APIURL)
+	server, err := cfg.Server()
 	if err != nil {
-		return "", fmt.Errorf("failed to parse github.api_url: %w", err)
+		return "", err
 	}
-	if u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("github.api_url must be a full URL, got %q", cfg.APIURL)
+	scheme := "https"
+	if cfg.APIURL != "" {
+		u, err := cfg.ParseAPIURL()
+		if err != nil {
+			return "", err
+		}
+		scheme = u.Scheme
 	}
-
-	// Only GitHub Enterprise Server uses the same host for its API
-	host := u.Host
-	if host == "api.github.com" || strings.HasSuffix(host, ".ghe.com") {
-		host = strings.TrimPrefix(host, "api.")
-	}
-	return u.Scheme + "://" + host + "/" + cfg.Scope.Name, nil
+	return scheme + "://" + server + "/" + cfg.Scope.Name, nil
 }

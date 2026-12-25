@@ -99,6 +99,10 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 
 Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. An instance that is still being created is deleted once that has ended.
 
+### After a change of the GitHub server
+
+Another GitHub server does not know the existing runners. arvm would take them for done, and delete them during their jobs. It therefore remembers the server that its runners belong to. If `github.api_url` names another one, arvm exits at startup, before it changes anything, until the runners are gone. `failed` runners whose instance is deleted do not count. See [Changing the server](configuration.md#changing-the-server) for the steps.
+
 ### Runners that may have a job
 
 Setting up a runner can fail after it was started, for example if the connection to its host breaks. The runner may have a job in spite of that. arvm therefore asks GitHub to remove a registered runner before it deletes the instance, which GitHub refuses while the runner has a job:
