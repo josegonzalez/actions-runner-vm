@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -154,9 +155,10 @@ func (d *Dashboard) handleRunners(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Dashboard) handleRunner(w http.ResponseWriter, r *http.Request) {
-	rn := d.deps.RunnerMgr().Get(mux.Vars(r)["id"])
+	id := mux.Vars(r)["id"]
+	rn := d.deps.RunnerMgr().Get(id)
 	if rn == nil {
-		d.notFound(w, r, "Runner not found")
+		d.notFound(w, r, "Runner "+id+" not found")
 		return
 	}
 	d.render(w, r, http.StatusOK, "runner", "Runner "+rn.Name, "runners", rn)
@@ -178,10 +180,10 @@ func (d *Dashboard) handleRunnerLogs(w http.ResponseWriter, r *http.Request) {
 			},
 			func(w http.ResponseWriter, err error) {
 				if errors.Is(err, runner.ErrNotFound) {
-					http.Error(w, "Runner not found", http.StatusNotFound)
+					http.Error(w, "Runner "+id+" not found", http.StatusNotFound)
 					return
 				}
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				http.Error(w, "Failed to read the logs of runner "+id+": "+err.Error(), http.StatusInternalServerError)
 			},
 			&logging.Logger{Logger: d.deps.Log.With().Str("runner", id).Logger()},
 		)
@@ -190,11 +192,11 @@ func (d *Dashboard) handleRunnerLogs(w http.ResponseWriter, r *http.Request) {
 
 	logs, err := runnerMgr.GetLogs(r.Context(), id)
 	if errors.Is(err, runner.ErrNotFound) {
-		d.notFound(w, r, "Runner not found")
+		d.notFound(w, r, "Runner "+id+" not found")
 		return
 	}
 	if err != nil {
-		d.serverError(w, r, err.Error())
+		d.serverError(w, r, "Failed to read the logs of runner "+id+": "+err.Error())
 		return
 	}
 	d.render(w, r, http.StatusOK, "logs", "Logs of "+id, "runners", logsPage{ID: id, Logs: logs})
@@ -216,9 +218,10 @@ type confirmPage struct {
 }
 
 func (d *Dashboard) handleDeleteRunnerConfirm(w http.ResponseWriter, r *http.Request) {
-	rn := d.deps.RunnerMgr().Get(mux.Vars(r)["id"])
+	id := mux.Vars(r)["id"]
+	rn := d.deps.RunnerMgr().Get(id)
 	if rn == nil {
-		d.notFound(w, r, "Runner not found")
+		d.notFound(w, r, "Runner "+id+" not found")
 		return
 	}
 	d.render(w, r, http.StatusOK, "confirm", "Delete runner", "runners", confirmPage{
@@ -248,11 +251,20 @@ func (d *Dashboard) handleDeleteRunner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		if isHTMX(r) {
-			d.serverError(w, r, err.Error())
-			return
+		message := "Failed to delete runner " + id + ": " + err.Error()
+		rn, getErr := d.deps.Store.GetRunner(id)
+		found := rn != nil || getErr != nil
+		if !found {
+			message = "Runner " + id + " not found"
 		}
-		d.redirect(w, r, "/runners", FlashError, err.Error())
+		switch {
+		case !isHTMX(r):
+			d.redirect(w, r, "/runners", FlashError, message)
+		case found:
+			d.serverError(w, r, message)
+		default:
+			d.notFound(w, r, message)
+		}
 		return
 	}
 	if isHTMX(r) {
@@ -276,7 +288,7 @@ type poolsPage struct {
 func (d *Dashboard) poolRow(r *http.Request, p pool.Pool) (poolRow, error) {
 	status, err := d.deps.PoolMgr.GetStatus(p.Config.Name)
 	if err != nil {
-		return poolRow{}, err
+		return poolRow{}, fmt.Errorf("failed to count the runners of pool %s: %w", p.Config.Name, err)
 	}
 	return poolRow{Config: p, Status: status, CanWrite: d.can(r, store.ScopeWrite)}, nil
 }
@@ -295,44 +307,43 @@ func (d *Dashboard) handlePools(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Dashboard) handleEnablePool(w http.ResponseWriter, r *http.Request) {
-	d.setPool(w, r, true)
+	d.setPool(w, r, d.deps.PoolMgr.Enable, "enable")
 }
 
 func (d *Dashboard) handleDisablePool(w http.ResponseWriter, r *http.Request) {
-	d.setPool(w, r, false)
+	d.setPool(w, r, d.deps.PoolMgr.Disable, "disable")
 }
 
-func (d *Dashboard) setPool(w http.ResponseWriter, r *http.Request, enable bool) {
+// setPool enables or disables a pool with change. verb names that in messages.
+func (d *Dashboard) setPool(w http.ResponseWriter, r *http.Request, change func(name string) error, verb string) {
 	name := mux.Vars(r)["name"]
+	notFound := "Pool " + name + " not found"
 	if d.deps.PoolMgr.Get(name) == nil {
 		if isHTMX(r) {
-			d.notFound(w, r, "Pool not found")
+			d.notFound(w, r, notFound)
 			return
 		}
-		d.redirect(w, r, "/pools", FlashError, "Pool "+name+" not found")
+		d.redirect(w, r, "/pools", FlashError, notFound)
 		return
 	}
 
-	change, done := d.deps.PoolMgr.Disable, "disabled"
-	if enable {
-		change, done = d.deps.PoolMgr.Enable, "enabled"
-	}
 	if err := change(name); err != nil {
+		message := "Failed to " + verb + " pool " + name + ": " + err.Error()
 		if isHTMX(r) {
-			d.serverError(w, r, err.Error())
+			d.serverError(w, r, message)
 			return
 		}
-		d.redirect(w, r, "/pools", FlashError, err.Error())
+		d.redirect(w, r, "/pools", FlashError, message)
 		return
 	}
 
 	if !isHTMX(r) {
-		d.redirect(w, r, "/pools", FlashSuccess, "Pool "+name+" "+done)
+		d.redirect(w, r, "/pools", FlashSuccess, "Pool "+name+" "+verb+"d")
 		return
 	}
 	p := d.deps.PoolMgr.Get(name)
 	if p == nil {
-		d.notFound(w, r, "Pool not found")
+		d.notFound(w, r, notFound)
 		return
 	}
 	row, err := d.poolRow(r, *p)
@@ -426,7 +437,7 @@ func (d *Dashboard) handleRevokeTokenConfirm(w http.ResponseWriter, r *http.Requ
 	}
 	i := slices.IndexFunc(tokens, func(t *store.Token) bool { return t.ID == id })
 	if i < 0 {
-		d.notFound(w, r, "Token not found")
+		d.notFound(w, r, "Token "+id+" not found")
 		return
 	}
 	label := tokens[i].ID
@@ -444,15 +455,17 @@ func (d *Dashboard) handleRevokeTokenConfirm(w http.ResponseWriter, r *http.Requ
 func (d *Dashboard) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
 	found, err := d.deps.Store.RevokeToken(id)
+	message := "Token " + id + " not found"
+	if err != nil {
+		message = "Failed to revoke token " + id + ": " + err.Error()
+	}
 	switch {
 	case err != nil && isHTMX(r):
-		d.serverError(w, r, err.Error())
-	case err != nil:
-		d.redirect(w, r, "/tokens", FlashError, err.Error())
+		d.serverError(w, r, message)
 	case !found && isHTMX(r):
-		d.notFound(w, r, "Token not found")
-	case !found:
-		d.redirect(w, r, "/tokens", FlashError, "Token not found")
+		d.notFound(w, r, message)
+	case err != nil, !found:
+		d.redirect(w, r, "/tokens", FlashError, message)
 	case isHTMX(r):
 		d.emptyOK(w)
 	default:

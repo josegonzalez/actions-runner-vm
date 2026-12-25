@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -174,8 +173,7 @@ func (d *Dashboard) hostError(w http.ResponseWriter, r *http.Request, message st
 
 // setSuccessTrigger is like setFlashTrigger, for a message that is not an error.
 func setSuccessTrigger(w http.ResponseWriter, message string) {
-	b, _ := json.Marshal(map[string]Flash{"arvm-flash": {Kind: FlashSuccess, Message: message}})
-	w.Header().Set("HX-Trigger", string(b))
+	setTrigger(w, Flash{Kind: FlashSuccess, Message: message})
 }
 
 // serverError answers 500: a page, or for htmx a flash message.

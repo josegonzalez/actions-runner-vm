@@ -3,20 +3,25 @@
 (function () {
   "use strict";
 
-  // flash shows a message, unless it is already shown: a table's refresh can
-  // fail with the same one every 5 seconds.
-  function flash(message, kind) {
+  // flash shows a message. If it is already shown, it is replaced by a new one
+  // at the end after an action of the user, so that the page changes and screen
+  // readers announce it again. Otherwise it stays as it is: a table's refresh
+  // can fail with the same message every 5 seconds.
+  function flash(message, kind, fromUser) {
     var area = document.getElementById("flashes");
     if (!area) {
       return;
     }
     var color = kind === "success" ? "alert-success" : "alert-danger";
-    var shown = Array.prototype.some.call(area.children, function (alert) {
+    var shown = Array.prototype.filter.call(area.children, function (alert) {
       return alert.textContent === message && alert.classList.contains(color);
     });
-    if (shown) {
+    if (shown.length > 0 && !fromUser) {
       return;
     }
+    shown.forEach(function (alert) {
+      alert.remove();
+    });
     var div = document.createElement("div");
     div.className = "alert m-0 " + color;
     div.setAttribute("role", kind === "success" ? "status" : "alert");
@@ -27,7 +32,7 @@
   // Shows the message of an answer. htmx also fires an event for it, but on the
   // element that sent the request. If the refresh of a table replaced that
   // meanwhile, the event does not reach the page.
-  function flashAnswer(xhr) {
+  function flashAnswer(xhr, fromUser) {
     var header = xhr.getResponseHeader("HX-Trigger");
     var message = header ? JSON.parse(header)["arvm-flash"] : undefined;
     if (message === undefined) {
@@ -35,9 +40,9 @@
     }
     // A plain message is an error. Others have their kind, as in cookies.
     if (message.m !== undefined) {
-      flash(message.m, message.k);
+      flash(message.m, message.k, fromUser);
     } else {
-      flash(message, "error");
+      flash(message, "error", fromUser);
     }
   }
 
@@ -49,8 +54,10 @@
       return;
     }
     var xhr = evt.detail.xhr;
+    // The refresh of a table is started by a timer, without an event
+    var fromUser = Boolean(evt.detail.requestConfig.triggeringEvent);
     xhr.addEventListener("load", function () {
-      flashAnswer(xhr);
+      flashAnswer(xhr, fromUser);
     });
   });
 
@@ -88,7 +95,7 @@
       }
       if (!resp.ok || !resp.body) {
         return resp.text().then(function (text) {
-          flash(text.trim() || "Could not follow the logs", "error");
+          flash(text.trim() || "Could not follow the logs", "error", true);
           done();
         });
       }
@@ -118,7 +125,7 @@
       return read();
     }).catch(function (err) {
       if (err && err.name !== "AbortError") {
-        flash("Stopped following the logs", "error");
+        flash("Stopped following the logs", "error", true);
       }
       done();
     });
