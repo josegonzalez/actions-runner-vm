@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
 // registerPath is Gitea's runner service, which accepts plain JSON.
@@ -40,6 +42,18 @@ type runnerFile struct {
 	Address   string   `json:"address"`
 	Labels    []string `json:"labels"`
 	Ephemeral bool     `json:"ephemeral"`
+}
+
+// JITConfigurer returns what registers the runners of pools with these labels. Only
+// the credentials of the new runner are passed on.
+func (c *Client) JITConfigurer(labels []string) types.JITConfigurer {
+	return func(ctx context.Context, name string) (*types.JITConfig, error) {
+		runner, err := c.Register(ctx, name, labels)
+		if err != nil {
+			return nil, err
+		}
+		return &types.JITConfig{RunnerID: runner.ID, Encoded: string(runner.File), Secrets: []string{runner.Token}}, nil
+	}
 }
 
 // Register registers a runner that takes one job with one of the labels and

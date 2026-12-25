@@ -145,7 +145,7 @@ func main() {
 
 	log := logging.New("warn")
 	poolMgr := pool.NewManager(pools, s, log)
-	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
+	runnerMgr := runner.NewManager(s, nil, runner.Providers{}, poolMgr, runner.Options{}, log)
 	disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 	cfg := config.APIConfig{Listen: listen, Auth: config.AuthConfig{Mode: "optional"}}
 	cfg.Dashboard.Enabled = true

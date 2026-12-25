@@ -3,6 +3,7 @@ package types
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -24,15 +25,22 @@ type JobEvent struct {
 	FinishedAt  time.Time
 }
 
-// JITConfig is a just-in-time configuration that registers a single runner.
-// Encoded is a secret until the runner has used it.
+// JITConfig is what a single runner needs to connect to its provider. Encoded is
+// a secret until the runner has used it. Do not store it in other types: fmt does
+// not use Format for unexported fields, and %s and %q follow pointers there.
 type JITConfig struct {
-	RunnerID int64 // ID that the provider gave the runner
-	Encoded  string
+	RunnerID int64  // ID that the provider gave the runner
+	Encoded  string `json:"-"` // The start script reads it from its input
 	// Secrets are parts of Encoded that are secret by themselves, such as the
 	// runner's own token. GitHub's configuration has none.
-	Secrets []string
+	Secrets []string `json:"-"`
 }
 
-// JITConfigurer creates the just-in-time configuration for a named runner.
+// Format prints the configuration without its secrets.
+func (c JITConfig) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "{%d}", c.RunnerID)
+}
+
+// JITConfigurer registers a named runner. If ctx ends once the runner may exist at
+// its provider, it must still return the runner or remove it.
 type JITConfigurer func(ctx context.Context, runnerName string) (*JITConfig, error)

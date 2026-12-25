@@ -49,7 +49,7 @@ func serveAPI(t *testing.T, mode string) (string, *store.Store) {
 
 	log := logging.New("error")
 	poolMgr := pool.NewManager(pools, s, log)
-	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
+	runnerMgr := runner.NewManager(s, nil, runner.Providers{}, poolMgr, runner.Options{}, log)
 	disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 
 	server := httptest.NewServer(api.NewServer(cfg, s, runnerMgr, poolMgr, disp, metrics.New(), log).Handler())

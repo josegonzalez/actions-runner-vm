@@ -53,6 +53,7 @@ type backends interface {
 // runnerManager is the part of runner.Manager that the server controls.
 type runnerManager interface {
 	Start(ctx context.Context) error
+	RemoveMoved(ctx context.Context)
 	Stop()
 }
 
@@ -133,7 +134,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	}
 
 	// Initialize runner manager
-	runnerMgr := runner.NewManager(s, coord, ghClient, poolMgr, runner.Options{
+	runnerMgr := runner.NewManager(s, coord, runner.Providers{GitHub: ghClient}, poolMgr, runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
 		BaseMaxAges:          baseMaxAges,
@@ -149,7 +150,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	)
 
 	// Initialize GitHub listener
-	listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.Groups(), disp, runnerMgr, log.WithComponent("listener"))
+	listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.GroupsOf(config.ProviderGitHub), disp, runnerMgr, log.WithComponent("listener"))
 
 	var watchRunnerVersion func(ctx context.Context)
 	if cfg.GitHub.Configured() {
@@ -201,6 +202,9 @@ const changingServerDocs = "https://github.com/josegonzalez/actions-runner-vm/bl
 // would delete them during their jobs. It does not change the stored server, since
 // the start can still fail, and the old address must work then.
 func checkGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
+	if !cfg.Configured() {
+		return nil // Its runners are kept as they are
+	}
 	server, err := cfg.Server()
 	if err != nil {
 		return err
@@ -227,8 +231,13 @@ func checkGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 }
 
 // saveGitHubServer saves the configured GitHub server, unless it is stored
-// already. This must happen before runners are created or checked.
+// already. This must happen before runners are created or checked. Without a github
+// section, the stored server stays, since the runners in the database still belong to
+// it.
 func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
+	if !cfg.Configured() {
+		return nil
+	}
 	server, err := cfg.Server()
 	if err != nil {
 		return err
@@ -339,6 +348,9 @@ func (s *Server) start(ctx context.Context) error {
 	if err := s.runnerMgr.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start runner manager: %w", err)
 	}
+
+	// Make room for the runners of pools that now have another provider
+	s.runnerMgr.RemoveMoved(ctx)
 
 	// Start listening for jobs (long-poll)
 	if err := s.listener.Start(ctx); err != nil {

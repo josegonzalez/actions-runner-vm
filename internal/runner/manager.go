@@ -60,17 +60,6 @@ type Runner struct {
 	UpdatedAt      time.Time
 }
 
-// GitHubClient is an interface for GitHub operations.
-type GitHubClient interface {
-	// RemoveUnlessBusy removes a runner that has no job. The provider must refuse
-	// to remove one that has a job. If its name has another ID there, it is
-	// unknown. It limits how long it takes. With an error, the runner may have a
-	// job.
-	RemoveUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error)
-	// RunnerExists reports whether GitHub still has a runner with this name.
-	RunnerExists(ctx context.Context, name string) (bool, error)
-}
-
 // Backends looks up backends by name.
 type Backends interface {
 	// Get returns an error that wraps types.ErrBackendNotFound if the backend is
@@ -82,6 +71,8 @@ type Backends interface {
 type Options struct {
 	// RunnerVersion is the Actions runner version to install.
 	RunnerVersion string
+	// GiteaRunnerVersion is the gitea-runner version to install.
+	GiteaRunnerVersion string
 	// ProvisionConcurrency limits how many runners are provisioned at once.
 	ProvisionConcurrency int
 	// LogTimeout limits how long reading logs from an instance may take.
@@ -111,18 +102,21 @@ type limits struct {
 // Manager manages runner lifecycle. The store holds the state of runners, so
 // that they can be managed after a restart.
 type Manager struct {
-	store         *store.Store
-	backends      Backends
-	ghClient      GitHubClient
-	poolMgr       *pool.Manager
-	metrics       *metrics.Metrics
-	log           *logging.Logger
-	runnerVersion string
-	provisionSem  chan struct{}
-	logTimeout    time.Duration
-	followEvery   time.Duration
-	deleteTimeout time.Duration // Limits deletions that a shutdown does not cancel
-	limits        limits
+	store    *store.Store
+	backends Backends
+	// ghClient and gitea are nil unless they are configured
+	ghClient           GitHubClient
+	gitea              *giteaProvider
+	poolMgr            *pool.Manager
+	metrics            *metrics.Metrics
+	log                *logging.Logger
+	runnerVersion      string
+	giteaRunnerVersion string
+	provisionSem       chan struct{}
+	logTimeout         time.Duration
+	followEvery        time.Duration
+	deleteTimeout      time.Duration // Limits deletions that a shutdown does not cancel
+	limits             limits
 	// earlyDeleteInterval is the time between attempts to delete an instance whose
 	// creation has not ended.
 	earlyDeleteInterval time.Duration
@@ -130,7 +124,7 @@ type Manager struct {
 	requestTimeout time.Duration
 	now            func() time.Time
 	bases          *bases
-	jitConfigs     sync.Map // JIT configs by runner ID, to keep them out of logs
+	jitConfigs     sync.Map // func() []string by runner ID, with the secrets to keep out of logs
 	stopCh         chan struct{}
 	wg             sync.WaitGroup
 
@@ -147,6 +141,7 @@ type Manager struct {
 	settingUp   map[string]bool      // True once the runner got a job
 	interrupted map[string]bool      // Registered, but not ready when arvm stopped
 	warned      map[string]time.Time // Last warning that the instance is kept
+	offline     map[string]bool      // Idle, but not connected at the last check
 	// lastFailed has the runner whose request ended the last round of checks
 	// early, by provider.
 	lastFailed map[string]string
@@ -156,13 +151,16 @@ type Manager struct {
 func NewManager(
 	s *store.Store,
 	backends Backends,
-	ghClient GitHubClient,
+	providers Providers,
 	poolMgr *pool.Manager,
 	opts Options,
 	log *logging.Logger,
 ) *Manager {
 	if opts.RunnerVersion == "" {
 		opts.RunnerVersion = version.Default
+	}
+	if opts.GiteaRunnerVersion == "" {
+		opts.GiteaRunnerVersion = version.Gitea
 	}
 	if opts.LogTimeout <= 0 {
 		opts.LogTimeout = 10 * time.Second
@@ -180,17 +178,18 @@ func NewManager(
 		opts.Metrics.AddCloning(backend)
 	}
 	m := &Manager{
-		store:         s,
-		backends:      backends,
-		ghClient:      ghClient,
-		poolMgr:       poolMgr,
-		metrics:       opts.Metrics,
-		log:           log,
-		runnerVersion: opts.RunnerVersion,
-		provisionSem:  make(chan struct{}, max(1, opts.ProvisionConcurrency)),
-		logTimeout:    opts.LogTimeout,
-		followEvery:   opts.FollowInterval,
-		deleteTimeout: 30 * time.Second,
+		store:              s,
+		backends:           backends,
+		ghClient:           providers.GitHub,
+		poolMgr:            poolMgr,
+		metrics:            opts.Metrics,
+		log:                log,
+		runnerVersion:      opts.RunnerVersion,
+		giteaRunnerVersion: opts.GiteaRunnerVersion,
+		provisionSem:       make(chan struct{}, max(1, opts.ProvisionConcurrency)),
+		logTimeout:         opts.LogTimeout,
+		followEvery:        opts.FollowInterval,
+		deleteTimeout:      30 * time.Second,
 		limits: limits{
 			create:  30 * time.Minute,
 			ready:   5 * time.Minute,
@@ -214,6 +213,10 @@ func NewManager(
 		lastFailed:     make(map[string]string),
 		interrupted:    make(map[string]bool),
 		warned:         make(map[string]time.Time),
+		offline:        make(map[string]bool),
+	}
+	if providers.Gitea != nil {
+		m.gitea = newGiteaProvider(providers.Gitea, s, log)
 	}
 	m.bases = newBases(m, opts.BaseMaxAges)
 	return m
@@ -373,7 +376,7 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 // reports whether the setup worked anyway, because the runner is kept or got a
 // job. Otherwise the runner failed or was deleted, or arvm stops.
 func (m *Manager) setupFailed(ctx context.Context, id string, cause error) bool {
-	message := cleanOutput(cause.Error(), m.jitConfig(id))
+	message := cleanOutput(cause.Error(), m.secrets(id)...)
 	if ctx.Err() != nil {
 		m.log.Info().Str("error", message).Str("runner", id).Msg("Setting up a runner was interrupted")
 		return false
@@ -526,12 +529,13 @@ func (m *Manager) instanceCreated(id string, err error) error {
 // limitError returns the error to report for a step that failed with err. The step
 // ran with limited, which is ctx with a time limit. If it reached the limit, the
 // error says so, since a command that was stopped does not. The log keeps err, which
-// can say more about what took so long.
-func (m *Manager) limitError(ctx, limited context.Context, limit time.Duration, id string, err error) error {
+// can say more about what took so long, but without secrets, which are needed if the
+// runner may have been deleted since.
+func (m *Manager) limitError(ctx, limited context.Context, limit time.Duration, id string, err error, secrets ...string) error {
 	if err == nil || ctx.Err() != nil || !errors.Is(limited.Err(), context.DeadlineExceeded) {
 		return err
 	}
-	m.log.Warn().Str("error", cleanOutput(err.Error(), m.jitConfig(id))).Str("runner", id).Stringer("limit", limit).
+	m.log.Warn().Str("error", cleanOutput(err.Error(), append(m.secrets(id), secrets...)...)).Str("runner", id).Stringer("limit", limit).
 		Msg("Stopped a step at its time limit")
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("took longer than %s", limit)
@@ -557,7 +561,7 @@ func instanceSpec(name string, p config.PoolConfig) types.InstanceSpec {
 func (m *Manager) createInstance(ctx context.Context, b types.Backend, id, name string, created time.Time, p config.PoolConfig) (*types.Instance, error) {
 	spec := instanceSpec(name, p)
 	if m.bases.enabled(p.Backend) {
-		instance, err := m.bases.create(ctx, b, p.Backend, id, created, spec)
+		instance, err := m.bases.create(ctx, b, p.Backend, id, created, baseSpec{spec, p.Provider})
 		if err != nil {
 			return nil, fmt.Errorf("failed to create instance: %w", err)
 		}
@@ -616,19 +620,60 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	defer cancel()
 	limit := func(err error) error { return m.limitError(ctx, limited, m.limits.install, id, err) }
 	logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
-	if err := m.installRunner(limited, b, instance.ID, p.Instance.Nested, false, logOutput); err != nil {
+	sw := m.software(p.Provider)
+	if err := m.installRunner(limited, b, instance.ID, sw, p.Instance.Nested, false, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", limit(err))
 	}
 
 	// Register last, since GitHub expects the runner to connect soon after
-	// The client can wait for another request without looking at the context
-	jitConfig, err := bounded(limited, m.limits.install, func(ctx context.Context) (*types.JITConfig, error) { return jit(ctx, name) })
+	register := func(ctx context.Context) (*types.JITConfig, error) { return jit(ctx, name) }
+	var jitConfig *types.JITConfig
+	if p.Provider == config.ProviderGitea {
+		// It limits itself. A registration that nobody waits for would stay in Gitea
+		jitConfig, err = register(limited)
+	} else {
+		// The client can wait for another request without looking at the context
+		jitConfig, err = bounded(limited, m.limits.install, register)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to register runner: %w", limit(err))
 	}
-	m.jitConfigs.Store(id, jitConfig.Encoded)
+	secrets := append([]string{jitConfig.Encoded}, jitConfig.Secrets...)
+	m.jitConfigs.Store(id, func() []string { return secrets })
+	err = m.saveRegistration(id, jitConfig.RunnerID)
+	if p.Provider == config.ProviderGitea {
+		if err == nil && limited.Err() != nil {
+			err = fmt.Errorf("failed to start runner: %w", limit(limited.Err()))
+		}
+		if err != nil {
+			// Gitea never removes a runner that had no job
+			m.discardRegistration(ctx, id, name, jitConfig.RunnerID)
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded); err != nil {
+		// Its output can contain the JIT config, which is forgotten if the runner
+		// has been deleted since
+		err = m.limitError(ctx, limited, m.limits.install, id, err, secrets...)
+		return errors.New("failed to start runner: " + cleanOutput(err.Error(), secrets...))
+	}
+
+	if err := m.runnerStarted(id); err != nil {
+		return err
+	}
+	m.log.Info().Str("runner", id).Msg("Runner ready")
+	return nil
+}
+
+// saveRegistration saves the ID that a new runner has at its provider. It returns
+// errRunnerDeleted if the runner was deleted meanwhile.
+func (m *Manager) saveRegistration(id string, providerID int64) error {
+	deleted := false
 	if err := m.update(id, func(r *store.Runner) bool {
-		r.GitHubRunnerID = sql.NullInt64{Int64: jitConfig.RunnerID, Valid: true}
+		r.GitHubRunnerID = sql.NullInt64{Int64: providerID, Valid: true}
 		if r.State == string(StateProvisioning) {
 			r.State = string(StateRegistering)
 		}
@@ -640,18 +685,40 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	if deleted {
 		return errRunnerDeleted
 	}
-
-	if err := m.startRunner(limited, b, instance.ID, jitConfig.Encoded); err != nil {
-		// Its output can contain the JIT config, which is forgotten if the runner
-		// has been deleted since
-		return errors.New("failed to start runner: " + cleanOutput(limit(err).Error(), jitConfig.Encoded))
-	}
-
-	if err := m.runnerStarted(id); err != nil {
-		return err
-	}
-	m.log.Info().Str("runner", id).Msg("Runner ready")
 	return nil
+}
+
+// discardRegistration removes the registration of a Gitea runner that is not going
+// to be started, also while arvm stops. It only logs errors. If the runner still has
+// a record with its ID then, the registration is removed with that later.
+func (m *Manager) discardRegistration(ctx context.Context, id, name string, providerID int64) {
+	p := m.provider(config.ProviderGitea)
+	if p == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.deleteTimeout)
+	defer cancel()
+	if _, err := p.Deregister(ctx, name, providerID); err != nil {
+		m.log.Error().Err(err).Str("runner", id).Str("name", name).Int64("gitea_id", providerID).
+			Msg("Failed to deregister a runner that was not started, so it may be left in Gitea")
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		m.log.Error().Err(err).Str("runner", id).Msg("Failed to load runner")
+	}
+	if r == nil || r.GitHubRunnerID.Int64 != providerID {
+		return
+	}
+	// It cannot have a job, so nobody has to ask
+	r.GitHubRunnerID = sql.NullInt64{}
+	if r.State == string(StateRegistering) {
+		r.State = string(StateProvisioning)
+	}
+	m.save(r)
 }
 
 // runnerStarted marks a runner as idle, unless it already got a job. That may even
@@ -710,7 +777,7 @@ tar xzf "./${RUNNER_TARBALL}"
 // installRunner installs what a runner needs in an instance. logOutput gets the
 // output of each script. strict is for bases, whose clones would all lack the
 // packages that could not be installed.
-func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, nested, strict bool, logOutput func(output string)) error {
+func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, sw software, nested, strict bool, logOutput func(output string)) error {
 	// Install Docker for nested containers
 	if nested {
 		if err := m.runSetup(ctx, b, instanceID, "docker install script", []string{"bash", "-c", dockerInstallScript}, logOutput); err != nil {
@@ -719,7 +786,7 @@ func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID
 	}
 
 	// Download and install runner
-	cmd := []string{"bash", "-c", installScript, "install", m.runnerVersion}
+	cmd := []string{"bash", "-c", sw.install, "install", sw.version}
 	if strict {
 		cmd = append(cmd, "strict")
 	}
@@ -742,7 +809,8 @@ func (m *Manager) runSetup(ctx context.Context, b types.Backend, instanceID, nam
 	return nil
 }
 
-// runnerLogPath is the file in an instance that has the runner's output.
+// runnerLogPath is the file in an instance that has the runner's output, whichever
+// provider it is for.
 const runnerLogPath = "/var/log/arvm-runner.log"
 
 // startScript starts the runner in the background. It reads the JIT config from
@@ -760,8 +828,8 @@ cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
 nohup ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
-func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID, jitConfig string) error {
-	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", startScript}, strings.NewReader(jitConfig+"\n"))
+func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig string) error {
+	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", sw.start}, strings.NewReader(strings.TrimSuffix(jitConfig, "\n")+"\n"))
 	if err != nil {
 		return fmt.Errorf("start script failed: %w", err)
 	}
@@ -839,12 +907,39 @@ func (m *Manager) List(poolID, state string) ([]*Runner, error) {
 	return result, nil
 }
 
-// runnerOf returns the runner that an event names, or nil if there is none. A
-// runner of another provider can only have the same name by chance.
+// runnerOf returns the runner of an event, or nil if there is none. A runner of
+// another provider can only have the same name by chance.
 func (m *Manager) runnerOf(event types.JobEvent) (*store.Runner, error) {
+	if event.Provider == config.ProviderGitea {
+		return m.giteaRunnerOf(event)
+	}
 	r, err := m.store.GetRunnerByName(event.RunnerName)
 	if err != nil || r == nil || r.Provider != cmp.Or(event.Provider, config.ProviderGitHub) {
 		return nil, err
+	}
+	return r, nil
+}
+
+// giteaRunnerOf looks up the runner by its ID, since Gitea forgets the name once the
+// job is over. IDs start again after Gitea was installed again, so the newest runner
+// counts, and only if nothing says that it is another one.
+func (m *Manager) giteaRunnerOf(event types.JobEvent) (*store.Runner, error) {
+	if event.RunnerID == 0 {
+		return nil, nil
+	}
+	r, err := m.store.GetRunnerByProviderID(event.Provider, event.RunnerID)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	if event.RunnerName != "" {
+		if r.Name != event.RunnerName {
+			return nil, nil
+		}
+		return r, nil
+	}
+	if r.CurrentJobID.Valid && r.CurrentJobID.Int64 != event.RequestID {
+		// It only gets one job, so this one ran on an earlier runner
+		return nil, nil
 	}
 	return r, nil
 }
@@ -860,7 +955,7 @@ func (m *Manager) JobStarted(event types.JobEvent) error {
 		return fmt.Errorf("failed to load runner %s: %w", event.RunnerName, err)
 	}
 	if r == nil {
-		m.log.Warn().Str("name", event.RunnerName).Msg("Job started on an unknown runner")
+		m.log.Warn().Str("name", event.RunnerName).Int64("provider_id", event.RunnerID).Msg("Job started on an unknown runner")
 		return nil
 	}
 
@@ -902,9 +997,22 @@ func (m *Manager) gotJob(id string) {
 	}
 }
 
+// storedJob returns the record of an event's job, or nil if there is none. r is its
+// runner, or nil. The IDs of Gitea's jobs start again as those of its runners, so
+// they only stand for one job together with the runner.
+func (m *Manager) storedJob(r *store.Runner, event types.JobEvent) (*store.Job, error) {
+	switch {
+	case event.Provider != config.ProviderGitea:
+		return m.store.GetJobByProviderID(event.Provider, event.RequestID)
+	case r != nil:
+		return m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
+	}
+	return m.store.GetUnfinishedJob(event.Provider, event.RequestID)
+}
+
 // saveJob returns the record of a job, creating it if needed.
 func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, error) {
-	job, err := m.store.GetJobByProviderID(event.Provider, event.RequestID)
+	job, err := m.storedJob(r, event)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
 	}
@@ -944,7 +1052,7 @@ func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, er
 // since a runner only runs one job. The deletion does not end with the context.
 // It can be called more than once for the same job.
 func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
-	if event.RunnerName == "" {
+	if event.RunnerName == "" && event.Provider != config.ProviderGitea {
 		// Canceled or reassigned before a runner picked it up
 		return nil
 	}
@@ -963,7 +1071,7 @@ func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 		job, err = m.saveJob(r, event)
 		m.gotJob(r.ID)
 	} else {
-		job, err = m.store.GetJobByProviderID(event.Provider, event.RequestID)
+		job, err = m.storedJob(nil, event)
 	}
 	if err != nil {
 		return err

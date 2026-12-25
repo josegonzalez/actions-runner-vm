@@ -63,6 +63,13 @@ type baseState struct {
 	failedAt time.Time
 }
 
+// baseSpec is an instance and the provider whose runner it has. The runners of two
+// providers never share a base.
+type baseSpec struct {
+	types.InstanceSpec
+	provider string
+}
+
 // baseBuild is a build that runners can wait for.
 type baseBuild struct {
 	done chan struct{} // Closed when the build has ended
@@ -94,7 +101,7 @@ func (s *bases) enabled(backend string) bool {
 
 // create creates the instance of a runner by cloning a base, which it builds
 // first if there is none. created is when the runner was.
-func (s *bases) create(ctx context.Context, b types.Backend, backend, runnerID string, created time.Time, spec types.InstanceSpec) (*types.Instance, error) {
+func (s *bases) create(ctx context.Context, b types.Backend, backend, runnerID string, created time.Time, spec baseSpec) (*types.Instance, error) {
 	hash, err := s.hash(b, spec)
 	if err != nil {
 		return nil, err
@@ -129,7 +136,7 @@ func (s *bases) create(ctx context.Context, b types.Backend, backend, runnerID s
 // cloneNewest clones the newest base with a hash. It returns the name of that
 // base, which is empty if nothing was cloned because there is none or because
 // of an error. If the base is too old, a new one is built in the background.
-func (s *bases) cloneNewest(ctx context.Context, b types.Backend, backend, hash, runnerID string, spec types.InstanceSpec) (string, *types.Instance, error) {
+func (s *bases) cloneNewest(ctx context.Context, b types.Backend, backend, hash, runnerID string, spec baseSpec) (string, *types.Instance, error) {
 	cloner, err := asCloner(b)
 	if err != nil {
 		return "", nil, err
@@ -156,7 +163,7 @@ func (s *bases) cloneNewest(ctx context.Context, b types.Backend, backend, hash,
 		s.rebuild(ctx, b, backend, hash, spec)
 	}
 
-	instance, err := cloner.Clone(creating, base, spec)
+	instance, err := cloner.Clone(creating, base, spec.InstanceSpec)
 	if err != nil {
 		return base, nil, fmt.Errorf("failed to clone %s: %w", base, err)
 	}
@@ -181,7 +188,7 @@ func (s *bases) state(hash string) *baseState {
 // wait waits until a base is built, and starts the build unless there is one.
 // It returns the error of a build that failed after the runner was created.
 // built is the number of builds before the caller looked for a base.
-func (s *bases) wait(ctx context.Context, b types.Backend, backend, hash, runnerID string, created time.Time, built int, spec types.InstanceSpec) error {
+func (s *bases) wait(ctx context.Context, b types.Backend, backend, hash, runnerID string, created time.Time, built int, spec baseSpec) error {
 	build, started, err := s.join(ctx, b, backend, hash, runnerID, created, built, spec)
 	if err != nil || build == nil {
 		return err
@@ -199,7 +206,7 @@ func (s *bases) wait(ctx context.Context, b types.Backend, backend, hash, runner
 
 // join returns the build that a runner has to wait for, and whether it started
 // it. The build is nil if one succeeded since the caller looked for a base.
-func (s *bases) join(ctx context.Context, b types.Backend, backend, hash, runnerID string, created time.Time, built int, spec types.InstanceSpec) (build *baseBuild, started bool, err error) {
+func (s *bases) join(ctx context.Context, b types.Backend, backend, hash, runnerID string, created time.Time, built int, spec baseSpec) (build *baseBuild, started bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -219,7 +226,7 @@ func (s *bases) join(ctx context.Context, b types.Backend, backend, hash, runner
 
 // rebuild builds a new base in the background, unless one is being built or a
 // build failed recently.
-func (s *bases) rebuild(ctx context.Context, b types.Backend, backend, hash string, spec types.InstanceSpec) {
+func (s *bases) rebuild(ctx context.Context, b types.Backend, backend, hash string, spec baseSpec) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -228,7 +235,7 @@ func (s *bases) rebuild(ctx context.Context, b types.Backend, backend, hash stri
 		return
 	}
 	s.start(ctx, b, backend, hash, spec, func(output string) {
-		if output = strings.TrimSpace(cleanOutput(output, "")); output != "" {
+		if output = strings.TrimSpace(cleanOutput(output)); output != "" {
 			s.m.log.Info().Str("base", hash).Str("output", output).Msg("Output of the base's build")
 		}
 	})
@@ -237,7 +244,7 @@ func (s *bases) rebuild(ctx context.Context, b types.Backend, backend, hash stri
 // start starts a build. ctx must be the server's context, since the build does
 // not end with the runner that needed it. The caller holds the mutex, and is
 // itself tracked by the manager's wait group.
-func (s *bases) start(ctx context.Context, b types.Backend, backend, hash string, spec types.InstanceSpec, logOutput func(output string)) *baseBuild {
+func (s *bases) start(ctx context.Context, b types.Backend, backend, hash string, spec baseSpec, logOutput func(output string)) *baseBuild {
 	build := &baseBuild{done: make(chan struct{})}
 	s.state(hash).running = build
 
@@ -286,7 +293,7 @@ func (s *bases) finish(ctx context.Context, backend, hash string, build *baseBui
 
 // build builds a base under a temporary name, so that an interrupted build is
 // never cloned. Limits are left to the clones, which can share a base then.
-func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec types.InstanceSpec, logOutput func(output string)) (err error) {
+func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec baseSpec, logOutput func(output string)) (err error) {
 	cloner, err := asCloner(b)
 	if err != nil {
 		return err
@@ -310,7 +317,7 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ty
 		}
 	}()
 
-	instance, err := b.Create(buildCtx, spec)
+	instance, err := b.Create(buildCtx, spec.InstanceSpec)
 	if err != nil {
 		return fmt.Errorf("failed to create instance: %w", err)
 	}
@@ -323,7 +330,7 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ty
 	if err := s.waitForReady(buildCtx, b, instance.ID); err != nil {
 		return err
 	}
-	if err := s.m.installRunner(buildCtx, b, instance.ID, spec.Nested, true, logOutput); err != nil {
+	if err := s.m.installRunner(buildCtx, b, instance.ID, s.m.software(spec.provider), spec.Nested, true, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", err)
 	}
 	if spec.Nested {
@@ -502,22 +509,27 @@ func (s *bases) poolHash(p config.PoolConfig) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.hash(b, instanceSpec("", p))
+	return s.hash(b, baseSpec{instanceSpec("", p), p.Provider})
 }
 
 // hash identifies the bases that instances with a spec can be cloned from. It
 // covers everything that a base contains, but not the limits, which are set on
 // each clone.
-func (s *bases) hash(b types.Backend, spec types.InstanceSpec) (string, error) {
+func (s *bases) hash(b types.Backend, spec baseSpec) (string, error) {
 	cloner, err := asCloner(b)
 	if err != nil {
 		return "", err
 	}
-	key, err := cloner.BaseKey(spec)
+	key, err := cloner.BaseKey(spec.InstanceSpec)
 	if err != nil {
 		return "", err
 	}
-	data, err := json.Marshal([]any{key, spec.Nested, s.m.runnerVersion})
+	content := []any{key, spec.Nested, s.m.software(spec.provider).version}
+	if spec.provider == config.ProviderGitea {
+		// Not for GitHub, whose bases would all be built again otherwise
+		content = append(content, spec.provider)
+	}
+	data, err := json.Marshal(content)
 	if err != nil {
 		return "", err
 	}

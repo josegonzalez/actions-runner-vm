@@ -126,6 +126,8 @@ func TestNew_GitHubServerChange(t *testing.T) {
 
 	failedWithoutInstance := aRunner("r1", "failed")
 	failedWithoutInstance.InstanceID = sql.NullString{}
+	terminatingWithoutInstance := failedWithoutInstance
+	terminatingWithoutInstance.State = "terminating" // Only its registration is left
 	giteaRunner := aRunner("r1", "busy")
 	giteaRunner.Provider = config.ProviderGitea
 
@@ -172,6 +174,7 @@ func TestNew_GitHubServerChange(t *testing.T) {
 			{api: serverB, fails: "key", stored: "github.com"}, {api: serverB, fails: "port", stored: "github.com"},
 			{api: serverB, fails: "backends", stored: "github.com", add: []store.Runner{aRunner("r1", "busy")}}, refused(one), add()}},
 		{name: "failed without an instance", starts: []start{add(failedWithoutInstance), allowed}},
+		{name: "terminating without an instance", starts: []start{add(terminatingWithoutInstance), allowed}},
 		{name: "failed with an instance", starts: []start{add(aRunner("r1", "failed")), refused(one)}},
 		{name: "a runner of Gitea", starts: []start{add(giteaRunner), allowed}},
 		{name: "other key", starts: []start{add(aRunner("r1", "busy")), {api: serverA, otherKey: true, stored: "github.com"}}},
@@ -280,12 +283,33 @@ func TestGitHubServer_StoreFails(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkGitHubServer(config.GitHubConfig{}, s); err == nil {
+	if err := checkGitHubServer(config.GitHubConfig{AppID: 1}, s); err == nil {
 		t.Error("Expected an error from the check")
 	}
-	if err := saveGitHubServer(config.GitHubConfig{}, s); err == nil {
+	if err := saveGitHubServer(config.GitHubConfig{AppID: 1}, s); err == nil {
 		t.Error("Expected an error from saving")
 	}
+}
+
+// Without a github section, the runners in the database still belong to their server.
+func TestGitHubServer_NotConfigured(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	addRunners(t, s, []store.Runner{aRunner("r1", "busy")})
+	if err := saveGitHubServer(config.GitHubConfig{AppID: 1, APIURL: serverB}, s); err != nil {
+		t.Fatal(err)
+	}
+	none := config.GitHubConfig{ScaleSetPrefix: "arvm"}
+	if err := checkGitHubServer(none, s); err != nil {
+		t.Error(err)
+	}
+	if err := saveGitHubServer(none, s); err != nil {
+		t.Error(err)
+	}
+	checkStoredServer(t, s, "github.example.com")
 }
 
 func TestRun_CannotSaveGitHubServer(t *testing.T) {

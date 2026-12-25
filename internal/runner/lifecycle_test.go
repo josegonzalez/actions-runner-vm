@@ -278,11 +278,14 @@ func TestJobsOfProvidersAreSeparate(t *testing.T) {
 	ctx := context.Background()
 	addStored(t, s, "on-github", StateIdle, 0)
 	addGitea(t, s, "on-gitea", StateIdle)
+	if _, err := s.DB().Exec("UPDATE runners SET github_runner_id = 42 WHERE id = 'on-gitea'"); err != nil {
+		t.Fatal(err)
+	}
 
 	// Both providers can give a job the same ID
 	events := []types.JobEvent{
 		{RequestID: 7, RunnerName: "on-github", Result: "succeeded"},
-		{Provider: "gitea", RequestID: 7, RunnerName: "on-gitea", Result: "failed"},
+		{Provider: "gitea", RequestID: 7, RunnerID: 42, RunnerName: "on-gitea", Result: "failed"},
 	}
 	for _, event := range events {
 		if err := m.JobStarted(event); err != nil {
@@ -437,7 +440,7 @@ func TestDeleteAfterRestart(t *testing.T) {
 	r := create(t, m)
 	gh.known[r.Name] = true
 
-	restarted := NewManager(s, b, gh, m.poolMgr, Options{}, m.log)
+	restarted := NewManager(s, b, Providers{GitHub: gh}, m.poolMgr, Options{}, m.log)
 	if err := restarted.Delete(context.Background(), r.ID); err != nil {
 		t.Fatal(err)
 	}

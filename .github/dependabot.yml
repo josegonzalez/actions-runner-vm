@@ -25,3 +25,9 @@ updates:
     directory: /internal/runner/version
     schedule:
       interval: weekly
+
+  # Default gitea-runner version
+  - package-ecosystem: docker
+    directory: /internal/runner/version/gitea
+    schedule:
+      interval: weekly

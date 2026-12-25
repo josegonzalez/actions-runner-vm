@@ -666,3 +666,181 @@ func TestHasOutput(t *testing.T) {
 		t.Error("Expected output once the runner is registered")
 	}
 }
+
+func TestGiteaStartScript(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	writeScript(t, filepath.Join(dir, "gitea-runner"), `echo "args $*"; cat .runner; umask; echo err >&2; touch started; sleep 5`)
+	// Like one that was left behind with other permissions
+	if err := os.WriteFile(filepath.Join(dir, ".runner"), []byte("old content that is longer than the new one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer(runnerLogPath, log, "/home/runner/gitea-runner", dir).Replace(giteaStartScript)
+	cmd := exec.Command("bash", "-c", "umask 022\n"+script)
+	cmd.Stdin = strings.NewReader("{\n  \"id\": 42\n}\n")
+	start := time.Now()
+	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
+		t.Fatalf("Unexpected result: %v, %q", err, output)
+	}
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Errorf("Expected the script not to wait for the runner, took %s", elapsed)
+	}
+	info, err := os.Stat(filepath.Join(dir, ".runner"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("Expected mode 0600, got %v, %v", info, err)
+	}
+	waitFor(t, func() bool { _, err := os.Stat(filepath.Join(dir, "started")); return err == nil })
+	// The runner's own files have the usual permissions
+	if data, _ := os.ReadFile(log); string(data) != "args daemon\n{\n  \"id\": 42\n}\n0022\nerr\n" {
+		t.Errorf("Unexpected log: %q", data)
+	}
+}
+
+func TestCleanOutput_Gitea(t *testing.T) {
+	const commit = "3f786850e387550fdab836ed7e6dc881de23001b"
+	stars := strings.Repeat("*", 40)
+	file := giteaFile(42, "r")
+	maskedFile := strings.Map(func(r rune) rune {
+		if r == '\n' {
+			return r
+		}
+		return '*'
+	}, file)
+	secrets := []string{file, giteaToken}
+	for _, tt := range []struct {
+		name, text string
+		secrets    []string
+		want       string
+	}{
+		{"token", "a " + giteaToken + " b", secrets, "a " + stars + " b"},
+		{"file", "a " + file + " b", secrets, "a " + maskedFile + " b"},
+		{"file after a restart", file, nil, strings.Replace(file, giteaToken, stars, 1)},
+		{"compact file after a restart", `{"token":"` + giteaToken + `"}`, nil, `{"token":"` + stars + `"}`},
+		{"quoted file after a restart", `"{\"token\": \"` + giteaToken + `\"}"`, nil, `"{\"token\": \"` + stars + `\"}"`},
+		{"cut token", "a " + giteaToken[:20], secrets, "a " + stars[:20]},
+		{"cut token without the closing quote", `"token": "` + giteaToken, nil, `"token": "` + stars},
+		{"cut field after a restart", `"token": "` + giteaToken[:3], nil, `"token": "***`},
+		{"cut field", `"token": "` + giteaToken[:3], secrets, `"token": "***`},
+		{"short value that is not cut", `"token": "abc", "x": 1`, nil, `"token": "abc", "x": 1`},
+		{"commit", "HEAD is now at " + commit, secrets, "HEAD is now at " + commit},
+		{"commit after a restart", commit, nil, commit},
+		{"twice", giteaToken + giteaToken, secrets, stars + stars},
+		// Masking the first one must not hide the start of the second
+		{"token in a secret that is cut", "x" + giteaToken[:39], []string{"x" + giteaToken[:20], giteaToken}, strings.Repeat("*", 40)},
+		{"empty secret", "text", []string{""}, "text"},
+		{"empty text", "", secrets, ""},
+	} {
+		got := cleanOutput(tt.text, tt.secrets...)
+		if got != tt.want {
+			t.Errorf("%s: expected %q, got %q", tt.name, tt.want, got)
+		}
+		if len(got) != len(tt.text) {
+			t.Errorf("%s: expected the same length", tt.name)
+		}
+	}
+	// Wherever the output ends, the rest of the file has no part of the token
+	for n := range file {
+		for _, secrets := range [][]string{secrets, nil} {
+			got := cleanOutput(file[:n], secrets...)
+			if len(got) != n || strings.Contains(got, giteaToken[:1]+giteaToken[1:2]) {
+				t.Fatalf("Found a part of the token in %q", got)
+			}
+		}
+	}
+}
+
+// Nothing that arvm logs, stores or returns has the credentials of a Gitea runner.
+func TestGiteaCredentialsAreNeverShown(t *testing.T) {
+	for _, exitCode := range []int{0, 1} {
+		t.Run(fmt.Sprintf("exit code %d", exitCode), func(t *testing.T) {
+			gt := newGiteaTest(t)
+			output := "file " + giteaFile(42, "r") + "token " + giteaToken + "\nnext line\n"
+			gt.b.results = map[string]*types.ExecResult{giteaStartScript: {Stderr: output, ExitCode: exitCode}}
+			gt.b.instance.SetConsole(output)
+			gt.b.instance.Append(output + "cut " + giteaToken[:30])
+			id := gt.startGitea(context.Background())
+			gt.m.wg.Wait()
+
+			check := func(where, text string) {
+				t.Helper()
+				if strings.Contains(text, giteaToken[:16]) || strings.Contains(text, giteaToken[24:]) {
+					t.Errorf("Found the token in %s: %s", where, text)
+				}
+			}
+			check("the error message", gt.m.Get(id).ErrorMessage)
+			check("live logs", getLogs(t, gt.m, id))
+			check("the manager", fmt.Sprintf("%v %+v", gt.m, gt.m))
+			_ = gt.m.Delete(context.Background(), id)
+			logs := getLogs(t, gt.m, id)
+			check("saved logs", logs)
+			if !strings.Contains(logs, "next line") {
+				t.Errorf("Expected the other lines to be kept, got %q", logs)
+			}
+			check("arvm's log", gt.log.String())
+			if _, ok := gt.m.jitConfigs.Load(id); ok {
+				t.Error("Expected the credentials to be forgotten")
+			}
+			var path string
+			if err := gt.s.DB().QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{path, path + "-wal"} {
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(data), giteaToken[:16]) {
+					t.Errorf("Found the token in %s", filepath.Base(file))
+				}
+			}
+		})
+	}
+}
+
+// The runner can be deleted while its start hangs, so its secrets are forgotten.
+func TestGiteaCredentialsAreNotInLimitLogs(t *testing.T) {
+	gt := newGiteaTest(t)
+	gt.m.limits.install = 100 * time.Millisecond
+	gt.b.onExec = func(ctx context.Context, script string) error {
+		if script != giteaStartScript {
+			return nil
+		}
+		runners, err := gt.s.ListRunners("", "")
+		if err != nil || len(runners) != 1 {
+			return errTest
+		}
+		gt.m.jitConfigs.Delete(runners[0].ID)
+		<-ctx.Done()
+		return errors.New("killed: " + giteaToken)
+	}
+	id := gt.startGitea(context.Background())
+	gt.m.wg.Wait()
+	if !strings.Contains(gt.log.String(), "Stopped a step at its time limit") {
+		t.Error("Expected a message about the limit")
+	}
+	if strings.Contains(gt.log.String(), giteaToken) || strings.Contains(gt.m.Get(id).ErrorMessage, giteaToken) {
+		t.Error("Found the token")
+	}
+}
+
+// At its limit, a registration is not dropped, since Gitea would keep it.
+func TestGitea_RegistrationAtLimit(t *testing.T) {
+	gt := newGiteaTest(t)
+	gt.m.limits.install = 50 * time.Millisecond
+	registered := make(chan struct{})
+	id, err := gt.m.CreateRunner(context.Background(), "test-pool", func(ctx context.Context, name string) (*types.JITConfig, error) {
+		defer close(registered)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		return gt.g.jit(ctx, name)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gt.m.wg.Wait()
+	<-registered
+	gt.want(id, StateFailed, false)
+	if gt.g.has(42) || len(gt.b.execs) != 1 {
+		t.Error("Expected the runner to be removed from Gitea without being started")
+	}
+}

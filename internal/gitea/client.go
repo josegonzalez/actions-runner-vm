@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 )
 
@@ -202,6 +203,29 @@ func (c *Client) GetRunner(ctx context.Context, id int64) (*Runner, error) {
 	return &runner, nil
 }
 
+// DisableRunner makes Gitea give a runner no more jobs. One that it has goes on,
+// and Gitea may still be choosing one for a moment. The error is ErrNotFound as for
+// GetRunner.
+func (c *Client) DisableRunner(ctx context.Context, id int64) error {
+	var runner struct {
+		ID       int64 `json:"id"`
+		Disabled bool  `json:"disabled"`
+	}
+	header := http.Header{"Authorization": {"token " + c.token}, "Content-Type": {"application/json"}}
+	err := c.send(ctx, http.MethodPatch, "/api/v1"+c.runnerPath(id), header, []byte(`{"disabled":true}`), http.StatusOK,
+		decodeInto(&runner, maxAnswerSize), c.token)
+	if isMissing(err) {
+		err = c.confirmGone(ctx, c.scopePath+"/runners", "runners")
+	}
+	if err == nil && (runner.ID != id || !runner.Disabled) {
+		err = errInvalidResponse
+	}
+	if err != nil {
+		return fmt.Errorf("failed to disable Gitea runner %d: %w", id, err)
+	}
+	return nil
+}
+
 // DeleteRunner deletes a runner of the scope, if it exists.
 func (c *Client) DeleteRunner(ctx context.Context, id int64) error {
 	return c.deleteRunner(ctx, id)
@@ -253,7 +277,8 @@ func (c *Client) api(ctx context.Context, method, path string, want int, decode 
 
 // send sends a request and passes the body of the response to decode. Any
 // status other than want is an error. Errors never contain the secrets, but
-// decode must not return any that quote the response.
+// decode must not return any that quote the response. They match
+// types.ErrProviderUnavailable if other requests would fail too.
 func (c *Client) send(ctx context.Context, method, path string, header http.Header, body []byte, want int, decode func(*answerReader) error, secrets ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -268,7 +293,7 @@ func (c *Client) send(ctx context.Context, method, path string, header http.Head
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return redact(err, secrets)
+		return fmt.Errorf("%w: %w", types.ErrProviderUnavailable, redact(err, secrets))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -287,7 +312,7 @@ func (c *Client) send(ctx context.Context, method, path string, header http.Head
 			return ctx.Err()
 		}
 		if answer.err != nil && !errors.Is(answer.err, errTooLarge) {
-			return redact(answer.err, secrets)
+			return fmt.Errorf("%w: %w", types.ErrProviderUnavailable, redact(answer.err, secrets))
 		}
 		return err
 	}
@@ -342,10 +367,16 @@ type statusError struct {
 	// refused is set if the runner service itself answered, which means that it
 	// is done with the request
 	refused bool
-	text    string
+	// unavailable is set if other requests would get the same answer
+	unavailable bool
+	text        string
 }
 
 func (e *statusError) Error() string { return e.text }
+
+func (e *statusError) Is(target error) bool {
+	return e.unavailable && target == types.ErrProviderUnavailable
+}
 
 // isMissing reports whether err is a 404 from Gitea itself.
 func isMissing(err error) bool {
@@ -379,7 +410,16 @@ func newStatusError(status int, content []byte, secrets []string) error {
 	if missing {
 		text += ", check gitea.scope and what the token has access to"
 	}
-	return &statusError{missing: missing, refused: body.Message != "" && body.Code != "", text: text}
+	unavailable := false
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests,
+		http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		unavailable = true
+	case http.StatusNotFound:
+		// Not from Gitea itself, so a proxy cannot reach it
+		unavailable = !missing
+	}
+	return &statusError{missing: missing, refused: body.Message != "" && body.Code != "", unavailable: unavailable, text: text}
 }
 
 // redactedError is an error without secrets. It can be compared with errors.Is,

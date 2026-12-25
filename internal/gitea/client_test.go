@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
 const (
@@ -193,6 +194,12 @@ func TestScopes(t *testing.T) {
 				"POST " + tt.path + "/runners/registration-token": respond(http.StatusOK, `{"token":"`+testRegistrationToken+`"}`),
 				"GET " + tt.path + "/runners/42":                  respond(http.StatusOK, `{"id":42,"name":"r","status":"online","busy":true}`),
 				"DELETE " + tt.path + "/runners/42":               respond(http.StatusNoContent, ""),
+				"PATCH " + tt.path + "/runners/42": func(w http.ResponseWriter, r *http.Request) {
+					if body, _ := io.ReadAll(r.Body); string(body) != `{"disabled":true}` || r.Header.Get("Content-Type") != "application/json" {
+						t.Errorf("Unexpected request %q with %v", body, r.Header)
+					}
+					respond(http.StatusOK, `{"id":42,"name":"r","disabled":true}`)(w, r)
+				},
 			})
 			cfg := testConfig(f.URL)
 			cfg.Scope = tt.scope
@@ -214,10 +221,56 @@ func TestScopes(t *testing.T) {
 			if *runner != (Runner{ID: 42, Name: "r", Status: "online", Busy: true}) || !runner.Online() {
 				t.Errorf("Unexpected runner %+v", runner)
 			}
+			if err := c.DisableRunner(t.Context(), 42); err != nil {
+				t.Error(err)
+			}
 			if err := c.DeleteRunner(t.Context(), 42); err != nil {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// TestDisableRunnerIgnored checks that an answer which does not confirm the change is
+// an error, as from a server that is too old.
+func TestDisableRunnerIgnored(t *testing.T) {
+	for _, body := range []string{`{"id":42,"name":"r"}`, `{"id":41,"disabled":true}`, `{}`, `<html>`} {
+		f := newFakeGitea(t, map[string]http.HandlerFunc{"PATCH /api/v1/orgs/org1/actions/runners/42": respond(http.StatusOK, body)})
+		if err := testClient(t, f.URL).DisableRunner(t.Context(), 42); err == nil || errors.Is(err, ErrNotFound) {
+			t.Errorf("Expected an error for %s, got %v", body, err)
+		}
+	}
+}
+
+// TestUnavailable checks which errors mean that other requests would fail too.
+func TestUnavailable(t *testing.T) {
+	const giteaError = `{"message":"m","url":"http://gitea.example.com/api/swagger"}`
+	for _, tt := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{http.StatusUnauthorized, giteaError, true},
+		{http.StatusForbidden, giteaError, true},
+		{http.StatusTooManyRequests, "", true},
+		{http.StatusBadGateway, "", true},
+		{http.StatusServiceUnavailable, "", true},
+		{http.StatusGatewayTimeout, "", true},
+		{http.StatusNotFound, "404 page not found", true},
+		{http.StatusInternalServerError, giteaError, false},
+		{http.StatusOK, "<html>", false},
+	} {
+		f := newFakeGitea(t, map[string]http.HandlerFunc{"GET /api/v1/orgs/org1/actions/runners/42": respond(tt.status, tt.body)})
+		if _, err := testClient(t, f.URL).GetRunner(t.Context(), 42); err == nil || errors.Is(err, types.ErrProviderUnavailable) != tt.want {
+			t.Errorf("%d %s: expected unavailable to be %v, got %v", tt.status, tt.body, tt.want, err)
+		}
+	}
+
+	f := newFakeGitea(t, nil)
+	c := testClient(t, f.URL)
+	f.Close()
+	if _, err := c.GetRunner(t.Context(), 42); !errors.Is(err, types.ErrProviderUnavailable) {
+		t.Errorf("Expected a closed port to be unavailable, got %v", err)
 	}
 }
 
@@ -254,7 +307,7 @@ func TestNotFound(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			answer := respond(http.StatusNotFound, tt.body)
 			f := newFakeGitea(t, map[string]http.HandlerFunc{
-				"GET " + runners + "/42": answer, "DELETE " + runners + "/42": answer, "GET " + jobs + "/7": answer,
+				"GET " + runners + "/42": answer, "DELETE " + runners + "/42": answer, "PATCH " + runners + "/42": answer, "GET " + jobs + "/7": answer,
 				"GET " + runners: tt.list, "GET " + jobs: tt.list,
 			})
 			c := testClient(t, f.URL)
@@ -265,6 +318,9 @@ func TestNotFound(t *testing.T) {
 			_, err := c.GetJob(t.Context(), "org1/repo1", 7)
 			if err == nil || errors.Is(err, ErrNotFound) != tt.gone || errors.Is(err, ErrRepositoryNotFound) != tt.noAccess {
 				t.Errorf("GetJob: expected not found to be %v and no access to be %v, got %v", tt.gone, tt.noAccess, err)
+			}
+			if err := c.DisableRunner(t.Context(), 42); err == nil || errors.Is(err, ErrNotFound) != tt.gone {
+				t.Errorf("DisableRunner: expected not found to be %v, got %v", tt.gone, err)
 			}
 			if err := c.DeleteRunner(t.Context(), 42); (err == nil) != tt.gone {
 				t.Errorf("DeleteRunner: expected success to be %v, got %v", tt.gone, err)
