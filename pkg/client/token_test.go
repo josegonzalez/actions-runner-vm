@@ -59,6 +59,7 @@ func TestCreateToken_FailedAnswer(t *testing.T) {
 		{"proxy without a server", 502, "<html>", true},
 		{"proxy with a reason", 502, `{"error":"x"}`, true},
 		{"proxy that lost the server", 503, "upstream connect error", true},
+		{"proxy that lost the server, with a reason", 503, `{"error":"x"}`, true},
 		{"proxy that stopped waiting", 504, "", true},
 		{"proxy that stopped waiting, with a reason", 504, `{"error":"x"}`, true},
 	} {
@@ -189,6 +190,43 @@ func TestCreateToken_RedirectToList(t *testing.T) {
 	}))
 	defer server.Close()
 	checkTokenError(t, createTokenAt(server.URL), false)
+}
+
+// A server that redirects a request did not create a token.
+func TestCreateToken_FailsAfterRedirect(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		status   int
+		to       string
+		mayExist bool
+	}{
+		{"list fails", 301, "/fails", false},
+		{"list breaks off", 302, "/breaks", false},
+		{"list after a 303", 303, "/breaks", false},
+		{"invalid address", 307, "http://a b/", false},
+		{"unknown scheme", 307, "other://arvm.example/", false},
+		{"loop", 307, "/api/v1/tokens", false},
+		{"list loop", 302, "/api/v1/tokens", false},
+		// The request itself is sent again
+		{"request fails", 307, "/fails", true},
+		{"request breaks off", 308, "/breaks", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/fails":
+					w.WriteHeader(http.StatusBadGateway)
+				case "/breaks":
+					panic(http.ErrAbortHandler)
+				default:
+					w.Header().Set("Location", tt.to)
+					w.WriteHeader(tt.status)
+				}
+			}))
+			defer server.Close()
+			checkTokenError(t, createTokenAt(server.URL), tt.mayExist)
+		})
+	}
 }
 
 // Errors of decoding an answer can quote it.

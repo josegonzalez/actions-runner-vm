@@ -406,57 +406,74 @@ func (c *Client) CreateToken(ctx context.Context, name string, scopes []string, 
 		return nil, err
 	}
 
-	// Whether the last connection was made. A redirect needs another one, which
-	// the server that sent it did not create a token for.
-	var connected atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GetConn: func(string) { connected.Store(false) },
-		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
-	})
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/tokens", nil, bytes.NewReader(body))
+	transport := &tokenTransport{next: c.httpClient.Transport}
+	httpClient := *c.httpClient
+	httpClient.Transport = transport
+	token, refused, err := c.createToken(ctx, &httpClient, body)
+	if err != nil && !refused && transport.reached.Load() {
+		err = fmt.Errorf("%w: %w", err, ErrTokenMayExist)
+	}
+	return token, err
+}
+
+// createToken also reports whether an error means that the server refused.
+func (c *Client) createToken(ctx context.Context, httpClient *http.Client, body []byte) (token *Token, refused bool, err error) {
+	resp, err := c.doRequestWith(ctx, httpClient, http.MethodPost, "/api/v1/tokens", nil, bytes.NewReader(body))
 	if err != nil {
-		if connected.Load() {
-			err = tokenMayExist(err)
-		}
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated {
 		reason := errorReason(resp)
-		err := newStatusError(resp, reason)
-		if !refusedToken(resp, reason) {
-			err = tokenMayExist(err)
-		}
-		return nil, err
+		return nil, refusedToken(resp.StatusCode, reason), newStatusError(resp, reason)
 	}
 
-	var token Token
-	if err := decode(resp, &token); err != nil {
-		return nil, tokenMayExist(err)
+	token = &Token{}
+	if err := decode(resp, token); err != nil {
+		return nil, false, err
 	}
 	if token.ID == "" || token.Token == "" {
-		return nil, tokenMayExist(errors.New("the server sent no ID or no token"))
+		return nil, false, errors.New("the server sent no ID or no token")
 	}
-	return &token, nil
+	return token, false, nil
 }
 
-func tokenMayExist(err error) error { return fmt.Errorf("%w: %w", err, ErrTokenMayExist) }
-
-// refusedToken reports whether an answer other than 201 means that there is no
-// new token. A proxy can also answer after the server created one, but not with
-// the reason that the server gives for its own errors.
-func refusedToken(resp *http.Response, reason string) bool {
-	switch {
-	case resp.StatusCode < 300:
-		// Some redirects turn the request into one that creates nothing
-		return resp.Request.Method != http.MethodPost
-	case resp.StatusCode < 500:
-		return true
-	case resp.StatusCode == http.StatusBadGateway, resp.StatusCode == http.StatusGatewayTimeout:
+// refusedToken reports whether a status means that there is no new token. A proxy
+// can also answer after the server created one, but usually not with a reason
+// like the server gives for its own errors.
+func refusedToken(status int, reason string) bool {
+	switch status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return false // The server never sends these
 	}
-	return reason != ""
+	return status >= 400 && status < 500 || status >= 500 && reason != ""
+}
+
+// tokenTransport notes whether the last request can have reached a server that
+// created a token.
+type tokenTransport struct {
+	next    http.RoundTripper
+	reached atomic.Bool
+}
+
+func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	// Some redirects turn the request into one that creates nothing
+	if r.Method != http.MethodPost {
+		return next.RoundTrip(r)
+	}
+	ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { t.reached.Store(true) },
+	})
+	resp, err := next.RoundTrip(r.WithContext(ctx))
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		t.reached.Store(false) // The server sent the request elsewhere instead
+	}
+	return resp, err
 }
 
 // ListTokens returns every API token, oldest first, including revoked ones. It
