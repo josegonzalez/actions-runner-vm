@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +27,7 @@ type fakeScaleSets struct {
 	inSession  map[int]*numbers // The same while a session is open
 	openErrs   map[int]error
 	closeErrs  map[int]error
+	initial    map[int]*numbers // Numbers of a new session
 	readErrs   map[int]error
 	deleteErrs map[int]error
 	renamed    map[int]string // Other names when a scale set is read by its ID
@@ -72,7 +75,7 @@ type fakeSession struct {
 }
 
 func (s fakeSession) Session() scaleset.RunnerScaleSetSession {
-	return scaleset.RunnerScaleSetSession{}
+	return scaleset.RunnerScaleSetSession{Statistics: s.api.initial[s.id]}
 }
 
 func (s fakeSession) Close(ctx context.Context) error {
@@ -179,6 +182,14 @@ func TestScaleSetPrune(t *testing.T) {
 		{name: "more waiting jobs", api: &fakeScaleSets{sets: two, later: map[int]*numbers{2: {TotalAssignedJobs: 1}}}, answer: "y\n", opened: []int{3}, deleted: []int{3}, want: []string{"Kept " + b + ": more jobs wait for it"}},
 		{name: "more waiting jobs with --yes", api: &fakeScaleSets{sets: two, inSession: map[int]*numbers{2: {TotalAssignedJobs: 1}}}, yes: true, opened: []int{2, 3}, deleted: []int{3}, want: []string{"Kept " + b}},
 
+		{name: "more running than assigned jobs", api: &fakeScaleSets{sets: one(&numbers{TotalAvailableJobs: 2, TotalAssignedJobs: 1, TotalRunningJobs: 3})}, yes: true,
+			want: []string{"2026-01-02  2  ", "no, it has running jobs"}},
+		{name: "invalid numbers next to waiting jobs", api: &fakeScaleSets{sets: []scaleset.RunnerScaleSet{used, testSet(2, b, &numbers{TotalAvailableJobs: -3}), testSet(3, c, &numbers{TotalAvailableJobs: 3})}},
+			answer: "y\n", opened: []int{3}, deleted: []int{3}, want: []string{"unknown", "Delete 1 scale set in my-org? 3 waiting jobs may", "Deleted " + c}, without: []string{"Deleted " + b}},
+		{name: "invalid numbers in the meantime", api: &fakeScaleSets{sets: two, later: map[int]*numbers{2: {TotalAvailableJobs: -1}}}, yes: true, opened: []int{3}, deleted: []int{3}, want: []string{"Kept " + b}},
+		{name: "invalid numbers in the session", api: &fakeScaleSets{sets: two, inSession: map[int]*numbers{2: {TotalAvailableJobs: -1}}, initial: map[int]*numbers{2: {}}}, yes: true, opened: []int{2, 3}, deleted: []int{3}, want: []string{"Kept " + b}},
+		{name: "invalid numbers of the session", api: &fakeScaleSets{sets: two, initial: map[int]*numbers{2: {TotalAvailableJobs: -1}}}, yes: true, opened: []int{2, 3}, deleted: []int{3}, want: []string{"Kept " + b}},
+
 		{name: "list fails", api: &fakeScaleSets{listErr: failure}, yes: true, fails: true},
 		{name: "numbers fail", api: &fakeScaleSets{sets: two, noNumbers: true, readErrs: first(failure)}, yes: true, fails: true},
 	} {
@@ -205,6 +216,38 @@ func TestScaleSetPrune(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestScaleSetPrune_InvalidNumbers(t *testing.T) {
+	for name, tt := range map[string]struct {
+		n     numbers
+		valid bool
+	}{
+		"available":          {n: numbers{TotalAvailableJobs: -1}},
+		"acquired":           {n: numbers{TotalAcquiredJobs: -1}},
+		"assigned":           {n: numbers{TotalAssignedJobs: -1}},
+		"running":            {n: numbers{TotalRunningJobs: -1}},
+		"registered":         {n: numbers{TotalRegisteredRunners: -1}},
+		"busy":               {n: numbers{TotalBusyRunners: -1}},
+		"idle":               {n: numbers{TotalIdleRunners: -1}},
+		"sum over the limit": {n: numbers{TotalAvailableJobs: math.MaxInt, TotalAcquiredJobs: 1}},
+		"too high":           {n: numbers{TotalAvailableJobs: 1_000_001}},
+		"highest":            {n: numbers{TotalAvailableJobs: 1_000_000}, valid: true},
+	} {
+		for _, noNumbers := range []bool{false, true} { // Whether they are only there by ID
+			t.Run(fmt.Sprintf("%s, only by ID: %t", name, noNumbers), func(t *testing.T) {
+				api := &fakeScaleSets{sets: []scaleset.RunnerScaleSet{testSet(2, "arvm-bbbbbbbbbbbb", &tt.n)}, noNumbers: noNumbers}
+				var out bytes.Buffer
+				if err := (pruner{api: api, in: strings.NewReader(""), out: &out, yes: true}).run(context.Background(), pruneConfig); err != nil {
+					t.Fatal(err)
+				}
+				unknown := strings.Contains(out.String(), "2026-01-02  unknown       unknown  no, GitHub does not say")
+				if unknown == tt.valid || (len(api.deleted) == 1) != tt.valid || (len(api.opened) == 1) != tt.valid {
+					t.Errorf("Expected valid numbers: %t, got %v deleted and %s", tt.valid, api.deleted, out.String())
+				}
+			})
+		}
 	}
 }
 
