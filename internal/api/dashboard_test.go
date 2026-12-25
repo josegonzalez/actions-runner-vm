@@ -827,6 +827,19 @@ func TestDashboard_Filters(t *testing.T) {
 	}
 }
 
+func TestDashboard_JobStatus(t *testing.T) {
+	srv, s := setupDashboard(t, "none")
+	for _, status := range []string{"in_progress", "completed", "unknown"} {
+		if err := s.CreateJob(&store.Job{PoolID: "test-pool", Status: status, QueuedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkBody(t, visit(srv, http.MethodGet, "/jobs", "", ""),
+		`<span class="badge text-bg-primary">in_progress</span>`,
+		`<span class="badge tint-neutral">completed</span>`,
+		`<span class="badge tint-warn">unknown</span>`)
+}
+
 func TestDashboard_JobsSince(t *testing.T) {
 	srv, s := setupDashboard(t, "none")
 	for _, age := range []time.Duration{time.Hour, 3 * 24 * time.Hour} {

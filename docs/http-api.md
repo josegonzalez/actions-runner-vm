@@ -232,11 +232,11 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | `workflow` | Path and Git ref of the workflow file. |
 | `job_name` | Name of the job. |
 | `labels` | Labels that the job asked for. |
-| `status` | `in_progress` or `completed`. |
+| `status` | `in_progress`, `completed`, or `unknown` if the runner is gone but arvm [got no message that the job is over](architecture.md#jobs-without-an-end). |
 | `result` | Result that the provider reported, such as `succeeded`. Left out until the job completes. |
 | `queued_at`, `assigned_at`, `started_at`, `completed_at` | When the job was queued, assigned to arvm, started and completed. |
 
-Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs.
+Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs. Jobs with the status `unknown` have no `result` and no `completed_at` either.
 
 `github_job_id` and `github_run_id` hold the IDs of the job's provider, whichever it is. Two providers can give different jobs the same ID, so use them together with `provider`.
 

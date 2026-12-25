@@ -274,7 +274,7 @@ func (m *Manager) endDeletion(id string, d *deletion, err error) {
 }
 
 // forget deletes a runner's record and what is known about it in memory. The
-// caller holds the mutex.
+// caller holds the mutex, so that no job can be saved for a runner that is gone.
 func (m *Manager) forget(id string) error {
 	if err := m.store.DeleteRunner(id); err != nil {
 		return fmt.Errorf("failed to delete runner record: %w", err)

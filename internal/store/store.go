@@ -49,6 +49,15 @@ func New(path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to run migrations: %w", err)
 	}
 
+	// Older versions deleted runners without changing their jobs
+	if _, err := db.Exec(`
+		UPDATE jobs SET status = ? WHERE status = 'in_progress' AND completed_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM runners WHERE runners.id = jobs.runner_id)
+	`, JobUnknown); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to update jobs without a runner: %w", err)
+	}
+
 	return s, nil
 }
 
@@ -331,11 +340,27 @@ func (s *Store) ListRunners(poolID, state string) ([]*Runner, error) {
 	return runners, rows.Err()
 }
 
-// DeleteRunner removes a runner record.
+// DeleteRunner removes a runner record. If its job has not completed, the job
+// becomes JobUnknown.
 func (s *Store) DeleteRunner(id string) error {
-	_, err := s.db.Exec("DELETE FROM runners WHERE id = ?", id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec("UPDATE jobs SET status = ? WHERE runner_id = ? AND completed_at IS NULL", JobUnknown, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM runners WHERE id = ?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
+
+// JobUnknown is the status of a job whose runner is gone, but that no message said
+// was over. It has no result and no end, unless a late message still says so.
+const JobUnknown = "unknown"
 
 // Job represents a job in the database.
 type Job struct {
