@@ -1458,3 +1458,57 @@ func TestBase_OtherTimeLimits(t *testing.T) {
 		}
 	})
 }
+
+// Deleting a runner marks it as terminating before it deletes its record.
+// Provisioning that starts in between must not undo that.
+func TestRunnerDeletedBeforeProvisioning(t *testing.T) {
+	for _, cloning := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cloning=%v", cloning), func(t *testing.T) {
+			opts := baseOptions{concurrency: 1}
+			if !cloning {
+				opts.maxAges = map[string]time.Duration{}
+			}
+			bt := newBaseTest(t, opts)
+			bt.b.add(bt.base(0))
+
+			// Keep the runner waiting for a slot until it is terminating
+			bt.m.provisionSem <- struct{}{}
+			id := bt.start(context.Background(), "p1")
+			if err := removals["terminating"](bt.s, bt.m.Get(id).Name); err != nil {
+				t.Fatal(err)
+			}
+			<-bt.m.provisionSem
+			bt.m.wg.Wait()
+
+			bt.wantState(id, StateTerminating, "")
+			bt.want([]string{"create", "clone", "register"})
+		})
+	}
+}
+
+func TestBase_RunnerDeletedWhileChoosing(t *testing.T) {
+	bt := newBaseTest(t, baseOptions{})
+	bt.b.add(bt.base(0))
+	bt.b.onList = func(context.Context) error {
+		runners, err := bt.s.ListRunners("", "")
+		if err != nil {
+			return err
+		}
+		return removals["terminating"](bt.s, runners[0].Name)
+	}
+	bt.wantState(bt.run("p1").ID, StateTerminating, "")
+	bt.wantCount("list", 1)
+	bt.want([]string{"clone", "delete", "register"})
+}
+
+func TestBase_RebuildKeepsOtherBases(t *testing.T) {
+	bt := newBaseTest(t, baseOptions{})
+	const other = "arvm.base.000000000000.202612250000"
+	old := bt.base(8 * day)
+	bt.b.add(old, other)
+	bt.wantState(bt.run("p1").ID, StateIdle, "")
+	bt.want([]string{"delete"}, "delete "+old)
+	if !bt.b.has(other) || !bt.b.has(bt.base(0)) {
+		t.Error("Expected the new base and that of another pool to be kept")
+	}
+}

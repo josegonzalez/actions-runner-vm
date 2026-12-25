@@ -451,7 +451,12 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	// Instances are identified by name. Save it first so that the instance is
 	// cleaned up even if creating it is interrupted. A clone claims its name
 	// later, since it may first have to wait for a base for a long time.
+	deleted := false
 	if err := m.update(id, func(r *store.Runner) bool {
+		if r.State != string(StatePending) {
+			deleted = true
+			return false
+		}
 		r.State = string(StateProvisioning)
 		if !m.bases.enabled(p.Backend) {
 			r.InstanceID = sql.NullString{String: name, Valid: true}
@@ -459,6 +464,9 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return true
 	}); err != nil {
 		return err
+	}
+	if deleted {
+		return errRunnerDeleted
 	}
 
 	instance, err := m.createInstance(ctx, b, id, name, created, p)
@@ -476,7 +484,6 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return fmt.Errorf("failed to register runner: %w", err)
 	}
 	m.jitConfigs.Store(id, jitConfig.Encoded)
-	deleted := false
 	if err := m.update(id, func(r *store.Runner) bool {
 		r.GitHubRunnerID = sql.NullInt64{Int64: jitConfig.RunnerID, Valid: true}
 		if r.State == string(StateProvisioning) {
