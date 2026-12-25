@@ -27,7 +27,8 @@ type InstanceSpec struct {
 	CPUs     int
 	MemoryMB int
 	DiskGB   int
-	Nested   bool // Allow nested containers, only used by backends that need it
+	UserData string // Path of a cloud-init file, only used by backends that support it
+	Nested   bool   // Allow nested containers, only used by backends that need it
 	Labels   map[string]string
 	Env      map[string]string
 }
@@ -42,6 +43,7 @@ const (
 	SettingCPUs     InstanceSetting = "instance.cpus"
 	SettingMemoryMB InstanceSetting = "instance.memory_mb"
 	SettingDiskGB   InstanceSetting = "instance.disk_gb"
+	SettingUserData InstanceSetting = "instance.user_data"
 )
 
 // InstanceStatus represents the status of an instance.

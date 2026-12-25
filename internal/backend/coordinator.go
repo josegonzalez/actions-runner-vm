@@ -139,6 +139,7 @@ func ignoredSettings(supported []types.InstanceSetting, instance config.Instance
 		{types.SettingCPUs, instance.CPUs > 0},
 		{types.SettingMemoryMB, instance.MemoryMB > 0},
 		{types.SettingDiskGB, instance.DiskGB > 0},
+		{types.SettingUserData, instance.UserData != ""},
 	} {
 		if s.set && !slices.Contains(supported, s.name) {
 			ignored = append(ignored, s.name)

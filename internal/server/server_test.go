@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -353,5 +354,25 @@ func TestCleanup_StopsWithContext(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("Expected the cleanup to stop")
+	}
+}
+
+func TestCheckUserData(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "user-data.yaml")
+	if err := os.WriteFile(file, []byte("#cloud-config\n"), 0o600); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	pool := func(path string) []config.PoolConfig {
+		return []config.PoolConfig{{Name: "p1", Instance: config.InstanceConfig{UserData: path}}}
+	}
+
+	for _, path := range []string{"", file} {
+		if err := checkUserData(pool(path)); err != nil {
+			t.Errorf("Unexpected error for %q: %v", path, err)
+		}
+	}
+	err := checkUserData(pool(file + ".missing"))
+	if err == nil || !strings.Contains(err.Error(), "instance.user_data of pool p1") {
+		t.Errorf("Expected an error that names the pool, got %v", err)
 	}
 }

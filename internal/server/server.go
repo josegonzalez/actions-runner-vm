@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -42,6 +43,10 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	s, err := store.New(cfg.Database.Path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize store: %w", err)
+	}
+
+	if err := checkUserData(cfg.Pools); err != nil {
+		return nil, err
 	}
 
 	m := metrics.New()
@@ -101,6 +106,20 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 		listener:   listener,
 		apiServer:  apiServer,
 	}, nil
+}
+
+// checkUserData returns an error if the user data file of a pool cannot be
+// read. Otherwise every runner of the pool would fail.
+func checkUserData(pools []config.PoolConfig) error {
+	for _, p := range pools {
+		if p.Instance.UserData == "" {
+			continue
+		}
+		if _, err := os.ReadFile(p.Instance.UserData); err != nil {
+			return fmt.Errorf("failed to read instance.user_data of pool %s: %w", p.Name, err)
+		}
+	}
+	return nil
 }
 
 // Run starts the server and blocks until context is cancelled.

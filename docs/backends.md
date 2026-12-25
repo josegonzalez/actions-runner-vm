@@ -81,14 +81,46 @@ backends:
 
 | Setting | Default | Effect when `true` |
 |---------|---------|--------------------|
-| `isolated` | `true` | Runners cannot access files on your Mac, run commands on it or connect to it. |
-| `isolate_network` | Same as `isolated` | Runners also cannot connect to other Orbstack machines or host IPs. They keep internet access. Needs `isolated`. |
+| `isolated` | `true` | Runners cannot access files on your Mac or run commands on it. |
+| `isolate_network` | Same as `isolated` | Runners also cannot connect to servers on your Mac or to other Orbstack machines. They keep internet access. Needs `isolated`. |
 
 Backend settings are strings, so TOML and JSON configuration files need quotes around the value: `"false"`. YAML does not.
 
 Docker still works inside isolated runners, with [`nested: true`](nested-containers.md).
 
 All Orbstack machines share one Linux kernel, even isolated ones, so a kernel exploit in a job can still escape. Do not use this backend for code you do not trust. See [Orbstack's security model](https://docs.orbstack.dev/machines/isolated).
+
+### Installing packages with cloud-init
+
+The Ubuntu machines that Orbstack creates are minimal. They have no `git`, `make` or C compiler, for example, which GitHub's own runners do. Set a pool's `instance.user_data` to the path of a [cloud-init](https://cloudinit.readthedocs.io/) file to install what its jobs need:
+
+```yaml
+pools:
+  - name: linux-x64
+    backend: orbstack-local
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: ubuntu:24.04
+      user_data: /etc/arvm/user-data.yaml
+    max_runners: 4
+    ephemeral: true
+```
+
+For example, this file installs a few packages:
+
+```yaml
+#cloud-config
+package_update: true
+packages:
+  - build-essential
+  - git
+  - jq
+```
+
+- cloud-init runs for every runner, before the runner is registered, so each package adds to the startup time. [`min_runners`](configuration.md#pools) hides that delay.
+- If cloud-init fails, so does the runner, and the error is in its logs.
+- arvm refuses to start if it cannot read the file, and reads it again for each runner.
+- Only Orbstack supports it. arvm logs a warning at startup for pools with other backends.
 
 ## Incus
 
