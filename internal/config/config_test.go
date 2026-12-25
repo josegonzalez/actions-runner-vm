@@ -77,7 +77,7 @@ database:
 	if len(cfg.Pools) != 1 {
 		t.Errorf("Expected 1 pool, got %d", len(cfg.Pools))
 	}
-	if cfg.Pools[0].Enabled != true {
+	if !cfg.Pools[0].IsEnabled() {
 		t.Error("Expected pool to be enabled by default")
 	}
 }

@@ -57,7 +57,6 @@ func setupTestServerWith(t *testing.T, change func(*config.APIConfig)) (*Server,
 			Backend:    "test-backend",
 			Labels:     []string{"self-hosted", "linux"},
 			MaxRunners: 10,
-			Enabled:    true,
 		},
 	}
 

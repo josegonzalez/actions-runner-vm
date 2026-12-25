@@ -152,9 +152,15 @@ type PoolConfig struct {
 	// Has no effect other than a warning at startup unless it is true. Runners
 	// are always deleted after one job
 	Ephemeral bool `yaml:"ephemeral" toml:"ephemeral" json:"ephemeral" jsonschema:"default=false"`
-	// Has no effect. Every pool is enabled when arvm starts, and can be disabled
-	// with arvmctl pool disable
-	Enabled bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=true"`
+	// Whether arvm creates runners in the pool. arvmctl pool enable and disable
+	// change that until arvm restarts
+	Enabled *bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=true"`
+}
+
+// IsEnabled reports whether the pool is enabled when arvm starts. A pool
+// without the setting is.
+func (p PoolConfig) IsEnabled() bool {
+	return p.Enabled == nil || *p.Enabled
 }
 
 // InstanceConfig defines instance specifications.
@@ -324,7 +330,6 @@ func (c *Config) setDefaults() {
 		if c.Pools[i].MaxRunners == 0 {
 			c.Pools[i].MaxRunners = 10
 		}
-		c.Pools[i].Enabled = true
 	}
 	for i := range c.Backends {
 		b := &c.Backends[i]

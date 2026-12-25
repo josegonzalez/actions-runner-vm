@@ -43,7 +43,6 @@ func setup(t *testing.T, maxRunners int, pools ...config.PoolConfig) (*Dispatche
 
 	for i := range pools {
 		pools[i].Labels = labels
-		pools[i].Enabled = true
 	}
 	log := logging.New("error")
 	poolMgr := pool.NewManager(pools, s, log)
@@ -95,8 +94,8 @@ func TestConvergeKeepsProvidersApart(t *testing.T) {
 	})
 	log := logging.New("error")
 	poolMgr := pool.NewManager([]config.PoolConfig{
-		{Name: "on-github", Provider: "github", Labels: []string{"gitea:linux"}, MaxRunners: 10, Enabled: true},
-		{Name: "on-gitea", Provider: "gitea", Labels: []string{"linux"}, MaxRunners: 10, Enabled: true},
+		{Name: "on-github", Provider: "github", Labels: []string{"gitea:linux"}, MaxRunners: 10},
+		{Name: "on-gitea", Provider: "gitea", Labels: []string{"linux"}, MaxRunners: 10},
 	}, s, log)
 	f := &fakeCreator{store: s}
 	d := New(100, f, poolMgr, log)

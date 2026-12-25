@@ -43,9 +43,9 @@ func main() {
 	must(err)
 
 	pools := []config.PoolConfig{
-		{Name: "linux-large", Backend: "orbstack-local", Labels: []string{"self-hosted", "linux", "x64", "large"}, MaxRunners: 10, Enabled: true},
-		{Name: "linux-small", Backend: "orbstack-local", Labels: []string{"self-hosted", "linux", "x64", "small"}, MaxRunners: 20, Enabled: true},
-		{Name: "pi-arm64", Backend: "pi1", Labels: []string{"self-hosted", "linux", "arm64"}, MaxRunners: 2, Enabled: false},
+		{Name: "linux-large", Backend: "orbstack-local", Labels: []string{"self-hosted", "linux", "x64", "large"}, MaxRunners: 10},
+		{Name: "linux-small", Backend: "orbstack-local", Labels: []string{"self-hosted", "linux", "x64", "small"}, MaxRunners: 20},
+		{Name: "pi-arm64", Backend: "pi1", Labels: []string{"self-hosted", "linux", "arm64"}, MaxRunners: 2, Enabled: new(false)},
 	}
 
 	now := time.Now()

@@ -258,7 +258,7 @@ type baseOptions struct {
 
 func clonePool(name, backend string) config.PoolConfig {
 	return config.PoolConfig{
-		Name: name, Backend: backend, Labels: []string{"linux"}, MaxRunners: 10, Enabled: true,
+		Name: name, Backend: backend, Labels: []string{"linux"}, MaxRunners: 10,
 		Instance: config.InstanceConfig{Image: "ubuntu:24.04", CPUs: 2, MemoryMB: 4096, DiskGB: 10},
 	}
 }

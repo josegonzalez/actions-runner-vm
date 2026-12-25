@@ -110,6 +110,7 @@ pools:
     max_runners: 20
     min_runners: 0
     ephemeral: true
+    # enabled: false  # create no runners here until arvmctl pool enable
 
   # Pools with the same labels share jobs; each job goes to the pool
   # with the most free capacity.
