@@ -137,7 +137,37 @@ func (c *Client) doRequestWith(ctx context.Context, httpClient *http.Client, met
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	return httpClient.Do(req)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, clean(err)
+	}
+	resp.Body = cleanBody{resp.Body}
+	return resp, nil
+}
+
+// cleanError is an error that can have text of the server, or of a proxy. Its
+// message is safe to print.
+type cleanError struct{ err error }
+
+func (e *cleanError) Error() string { return printable(e.err.Error()) }
+func (e *cleanError) Unwrap() error { return e.err }
+
+func clean(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &cleanError{err}
+}
+
+// cleanBody cleans the errors of reading an answer.
+type cleanBody struct{ io.ReadCloser }
+
+func (b cleanBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != io.EOF { // Readers compare it without unwrapping
+		err = clean(err)
+	}
+	return n, err
 }
 
 // ListRunners returns a list of runners.
