@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -15,9 +17,12 @@ import (
 // decodeYAML returns the plain values of a file, and a function that returns
 // the line of a key, or 0 if it is not known.
 func decodeYAML(data []byte) (any, func(path []any) int, error) {
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil {
+	document, extra, err := parseYAML(data)
+	if err != nil {
 		return nil, nil, yamlSyntaxError(data, err)
+	}
+	if extra != nil {
+		return nil, nil, extra
 	}
 	if len(document.Content) == 0 {
 		return nil, nil, nil // The file is empty
@@ -27,7 +32,7 @@ func decodeYAML(data []byte) (any, func(path []any) int, error) {
 	if top.Kind == yaml.MappingNode {
 		var kept []*yaml.Node
 		for i := 0; i+1 < len(top.Content); i += 2 {
-			if !strings.HasPrefix(top.Content[i].Value, extensionPrefix) {
+			if !strings.HasPrefix(resolveAlias(top.Content[i]).Value, extensionPrefix) {
 				kept = append(kept, top.Content[i], top.Content[i+1])
 			}
 		}
@@ -60,6 +65,42 @@ func decodeYAML(data []byte) (any, func(path []any) int, error) {
 		}
 	}
 	return root, func(path []any) int { return yamlKeyLine(top, path) }, nil
+}
+
+// yamlDocumentStart is the error for text after the end of a document that does
+// not start with ---. It has the number of the line before, or none for 0.
+var yamlDocumentStart = regexp.MustCompile(`^yaml: (?:line (\d+): )?did not find expected <document start>$`)
+
+// parseYAML returns the first document of a file, which has no content if the
+// file is empty. If anything follows it, extra says where. One empty document
+// can follow, since --- at the end of a file starts it.
+func parseYAML(data []byte) (first *yaml.Node, extra, err error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	first = new(yaml.Node)
+	if err := decoder.Decode(first); err != nil && !errors.Is(err, io.EOF) {
+		return nil, nil, err
+	}
+	for more := range 2 {
+		var next yaml.Node
+		err := decoder.Decode(&next)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if m := yamlDocumentStart.FindStringSubmatch(err.Error()); m != nil {
+				// A wrong indentation or bracket also ends the document
+				before, _ := strconv.Atoi(m[1])
+				return first, fmt.Errorf("line %d: the settings end before this, check the indentation and brackets", before+1), nil
+			}
+			return nil, nil, err
+		}
+		value := next.Content[0]
+		empty := value.Kind == yaml.ScalarNode && value.Value == "" && value.Style == 0 && value.Anchor == ""
+		if !empty || more > 0 {
+			return first, fmt.Errorf("line %d: this is after the end of the first document, and a file can have only one", next.Line), nil
+		}
+	}
+	return first, nil, nil
 }
 
 // yamlBackends has the settings of each backend, as they are written.
@@ -203,11 +244,26 @@ func (c *yamlChecker) checkKeys(mapping *yaml.Node) error {
 		if resolveAlias(key).Kind != yaml.ScalarNode {
 			return yamlError(key, "a name must be text")
 		}
+		if resolveAlias(key).ShortTag() == "!!binary" {
+			// It is compared as it is written, but stands for another name
+			return yamlError(key, "a name cannot be !!binary")
+		}
 		if isMerge(key) && !canMerge(value) {
 			return yamlError(key, "<< needs a section, such as the alias *name")
 		}
-		id := keyID{key.Kind, key.Value}
+		id := keyID{yaml.ScalarNode, resolveAlias(key).Value}
 		first, ok := lines[id]
+		if key.Kind == yaml.AliasNode {
+			// The parser refuses an alias that is there twice, also if its
+			// anchor has another text by then
+			alias := keyID{yaml.AliasNode, key.Value}
+			if !ok {
+				first, ok = lines[alias]
+			}
+			if !ok {
+				lines[alias] = key.Line
+			}
+		}
 		switch {
 		case !ok:
 			lines[id] = key.Line
@@ -343,8 +399,7 @@ func unknownAnchorLine(data []byte, name, text string) int {
 	}
 	// The parser stops at the first one, so the file has the error up to there
 	return lines[sort.Search(len(lines)-1, func(i int) bool {
-		var document yaml.Node
-		err := yaml.Unmarshal(data[:ends[i]:ends[i]], &document)
+		_, _, err := parseYAML(data[:ends[i]:ends[i]])
 		return err != nil && err.Error() == text
 	})]
 }
@@ -361,7 +416,8 @@ func invalidCharacterLine(data []byte) int {
 			line++
 		case r == utf8.RuneError && size == 1,
 			r < ' ' && r != '\t' && r != '\r',
-			r >= 0x7F && r < 0xA0 && r != 0x85:
+			r >= 0x7F && r < 0xA0 && r != 0x85,
+			r == 0xFFFE || r == 0xFFFF:
 			return line
 		}
 		data = data[size:]
