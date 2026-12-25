@@ -281,6 +281,29 @@ func TestScaleSetName(t *testing.T) {
 	}
 }
 
+// These names were created before groups had a provider. Other names would make
+// arvm leave its scale sets, and the jobs queued for them, behind.
+func TestScaleSetName_Unchanged(t *testing.T) {
+	for _, tt := range []struct {
+		labels []string
+		want   string
+	}{
+		{[]string{"Linux", "x64"}, "arvm-185153574e31"},
+		{[]string{"self-hosted", "linux", "ARM64", " linux "}, "arvm-1706e8eb95bb"},
+		{[]string{"gitea:linux"}, "arvm-3346628e0651"},
+		{[]string{" gitea:linux"}, "arvm-3346628e0651"},
+		{[]string{"ubuntu:24.04"}, "arvm-19a0a084b9b9"},
+	} {
+		for _, provider := range []string{"", "github"} {
+			pools := []config.PoolConfig{{Name: "p1", Provider: provider, Labels: tt.labels}}
+			g := pool.NewManager(pools, nil, logging.New("error")).Groups()[0]
+			if got := scaleSetName("arvm", g); got != tt.want {
+				t.Errorf("Expected %s for %q, got %s", tt.want, tt.labels, got)
+			}
+		}
+	}
+}
+
 func TestConfigURL(t *testing.T) {
 	tests := []struct{ api, want string }{
 		{"", "https://github.com/my-org"},

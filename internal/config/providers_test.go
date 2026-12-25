@@ -1,0 +1,227 @@
+package config
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The errors for GitHub are the ones from before arvm supported other
+// providers.
+func TestValidate_GitHubErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*Config)
+		want   string
+	}{
+		{"valid", func(c *Config) {}, ""},
+		{"no app_id", func(c *Config) { c.GitHub.AppID = 0 }, "github.app_id is required"},
+		{"only app_id", func(c *Config) { c.GitHub = GitHubConfig{AppID: 1} }, "github.installation_id is required"},
+		{"only api_url", func(c *Config) { c.GitHub = GitHubConfig{APIURL: "https://github.example.com"} }, "github.app_id is required"},
+		{"only scope.name", func(c *Config) { c.GitHub = GitHubConfig{Scope: ScopeConfig{Name: "o"}} }, "github.app_id is required"},
+		{"no key", func(c *Config) { c.GitHub.PrivateKey = "" }, "github.private_key_path or github.private_key is required"},
+		{"no scope.type", func(c *Config) { c.GitHub.Scope.Type = "" }, "github.scope.type is required"},
+		{"instance scope", func(c *Config) { c.GitHub.Scope.Type = "instance" }, "github.scope.type must be 'organization' or 'repository'"},
+		{"no scope.name", func(c *Config) { c.GitHub.Scope.Name = "" }, "github.scope.name is required"},
+		{"several errors", func(c *Config) { c.GitHub.InstallationID = 0; c.Pools = nil }, "github.installation_id is required"},
+		{"no labels", func(c *Config) { c.Pools[0].Labels = nil }, "pool linux must have at least one label"},
+		{"label with a colon", func(c *Config) { c.Pools[0].Labels = []string{"ubuntu:24.04"} }, ""},
+	} {
+		cfg, err := Parse([]byte(parseSample), "yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tt.change(cfg)
+		got := ""
+		if err := cfg.Validate(); err != nil {
+			got = err.Error()
+		}
+		if got != tt.want {
+			t.Errorf("%s: expected error %q, got %q", tt.name, tt.want, got)
+		}
+	}
+}
+
+const (
+	githubSection = "github: {app_id: 1, installation_id: 2, private_key: key, scope: {type: organization, name: o}}\n"
+	giteaToken    = "abcdef0123456789abcdef0123456789abcdef01"
+	giteaSection  = "gitea: {url: 'http://gitea.internal:3000', token: " + giteaToken + ", scope: {type: organization, name: o}}\n"
+)
+
+// parseProviders parses a configuration with one pool.
+func parseProviders(t *testing.T, sections, pool string) *Config {
+	t.Helper()
+	cfg, err := Parse([]byte(sections+`
+backends: [{name: b1, type: docker}]
+pools: [{name: p1, backend: b1, `+pool+`}]
+`), "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// checkValidate checks that the error contains want, or that there is none if
+// want is empty. No error may contain the token.
+func checkValidate(t *testing.T, cfg *Config, want string) {
+	t.Helper()
+	err := cfg.Validate()
+	switch {
+	case want == "" && err != nil:
+		t.Errorf("Unexpected error: %v", err)
+	case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+		t.Errorf("Expected an error with %q, got %v", want, err)
+	}
+	if err != nil && strings.Contains(err.Error(), giteaToken) {
+		t.Errorf("Expected no token in the error, got %v", err)
+	}
+}
+
+func TestProviders(t *testing.T) {
+	for _, tt := range []struct {
+		name, sections, pool string
+		provider             string
+		want                 string
+	}{
+		{"only GitHub", githubSection, "labels: [linux]", "github", ""},
+		{"only Gitea", giteaSection, "labels: [linux]", "gitea", ""},
+		{"both", githubSection + giteaSection, "labels: [linux]", "github", ""},
+		{"both, Gitea pool", githubSection + giteaSection, "provider: gitea, labels: [linux]", "gitea", ""},
+		{"neither", "", "labels: [linux]", "github", "a github or gitea section is required"},
+		{"only settings with defaults", "github: {scale_set_prefix: x}\ngitea: {poll_interval: 5s}\n", "labels: [linux]", "github", "a github or gitea section is required"},
+		{"Gitea and a GitHub prefix", "github: {scale_set_prefix: x}\n" + giteaSection, "labels: [linux]", "gitea", ""},
+		{"GitHub and a poll interval", githubSection + "gitea: {poll_interval: 5s}\n", "labels: [linux]", "github", ""},
+		{"GitHub with only app_id", "github: {app_id: 1}\n", "labels: [linux]", "github", "github.installation_id"},
+		{"Gitea and GitHub with only app_id", "github: {app_id: 1}\n" + giteaSection, "labels: [linux]", "github", "github.installation_id"},
+		{"unknown provider", githubSection, "provider: gitlab, labels: [linux]", "gitlab", "pool p1 has the unknown provider"},
+		{"Gitea pool without a section", githubSection, "provider: gitea, labels: [linux]", "gitea", "pool p1 uses the provider gitea"},
+		{"GitHub pool without a section", giteaSection, "provider: github, labels: [linux]", "github", "pool p1 uses the provider github"},
+		{"label with a colon on Gitea", giteaSection, "labels: ['ubuntu:24.04']", "gitea", `pool p1 has the label "ubuntu:24.04"`},
+		{"label with a colon on GitHub", githubSection + giteaSection, "labels: ['ubuntu:24.04']", "github", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := parseProviders(t, tt.sections, tt.pool)
+			if got := cfg.Pools[0].Provider; got != tt.provider {
+				t.Errorf("Expected provider %q, got %q", tt.provider, got)
+			}
+			checkValidate(t, cfg, tt.want)
+		})
+	}
+}
+
+// Validate must also work for configurations that Parse did not create.
+func TestProviders_WithoutParse(t *testing.T) {
+	cfg := &Config{
+		Gitea:    GiteaConfig{URL: "http://gitea.internal", Token: giteaToken, Scope: ScopeConfig{Type: "instance"}},
+		Backends: []BackendConfig{{Name: "b1", Type: "docker"}},
+		Pools:    []PoolConfig{{Name: "p1", Provider: ProviderGitea, Backend: "b1", Labels: []string{"linux"}}},
+		API:      APIConfig{Auth: AuthConfig{Mode: "none"}},
+	}
+	checkValidate(t, cfg, "")
+	if d, err := cfg.Gitea.Interval(); err != nil || d != 10*time.Second {
+		t.Errorf("Expected the default interval of 10s, got %s and %v", d, err)
+	}
+
+	// An empty provider means github, whatever is configured
+	cfg.Pools[0].Provider = ""
+	checkValidate(t, cfg, "pool p1 uses the provider github")
+}
+
+func TestValidate_Gitea(t *testing.T) {
+	const (
+		url   = "url: 'https://gitea.example.com'"
+		token = "token: " + giteaToken
+		scope = "scope: {type: organization, name: o}"
+	)
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	for _, tt := range []struct{ settings, want string }{
+		{url, "gitea.token_path or gitea.token is required"},
+		{token, "gitea.url is required"},
+		{url + ", " + scope + ", token_path: '" + missing + "'", ""},
+
+		{url + ", " + token, "gitea.scope.type is required"},
+		{url + ", " + token + ", scope: {type: instance}", ""},
+		{url + ", " + token + ", scope: {type: instance, name: o}", "gitea.scope.name must not be set"},
+		{url + ", " + token + ", scope: {type: organization}", "gitea.scope.name is required"},
+		{url + ", " + token + ", scope: {type: repository}", "gitea.scope.name is required"},
+		{url + ", " + token + ", scope: {type: repository, name: o/r}", ""},
+		{url + ", " + token + ", scope: {type: user, name: o}", "gitea.scope.type must be"},
+
+		{url + ", " + token + ", " + scope + ", runner_version: 6.2.1", ""},
+		{url + ", " + token + ", " + scope + ", runner_version: latest", "gitea.runner_version"},
+
+		{"url: gitea.example.com, " + token + ", " + scope, "gitea.url must look like"},
+		{"url: 'ftp://gitea.example.com', " + token + ", " + scope, "gitea.url must look like"},
+		{"url: 'http://:3000', " + token + ", " + scope, "gitea.url must look like"},
+		{"url: " + giteaToken + ", " + token + ", " + scope, "gitea.url must look like"},
+		{"url: 'http://user:" + giteaToken + "@[::1', " + token + ", " + scope, "gitea.url must look like"},
+		{"url: 'https://" + giteaToken + "@gitea.example.com', " + scope, "gitea.url must not contain credentials"},
+	} {
+		t.Run(tt.settings, func(t *testing.T) {
+			checkValidate(t, parseProviders(t, "gitea: {"+tt.settings+"}\n", "labels: [linux]"), tt.want)
+		})
+	}
+}
+
+func TestValidate_PollInterval(t *testing.T) {
+	formats := map[string]string{
+		"yaml": `
+gitea: {url: "http://g", token: t, scope: {type: instance}, poll_interval: %s}
+backends: [{name: b1, type: docker}]
+pools: [{name: p1, backend: b1, labels: [linux]}]
+`,
+		"toml": `
+[gitea]
+url = "http://g"
+token = "t"
+scope = {type = "instance"}
+poll_interval = "%s"
+[[backends]]
+name = "b1"
+type = "docker"
+[[pools]]
+name = "p1"
+backend = "b1"
+labels = ["linux"]
+`,
+		"json": `{
+"gitea": {"url": "http://g", "token": "t", "scope": {"type": "instance"}, "poll_interval": "%s"},
+"backends": [{"name": "b1", "type": "docker"}],
+"pools": [{"name": "p1", "backend": "b1", "labels": ["linux"]}]
+}`,
+	}
+	for format, content := range formats {
+		for value, want := range map[string]string{"10s": "", "0s": "gitea.poll_interval", "x": "gitea.poll_interval"} {
+			t.Run(format+" "+value, func(t *testing.T) {
+				cfg, err := Parse(fmt.Appendf(nil, content, value), format)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkValidate(t, cfg, want)
+			})
+		}
+	}
+}
+
+// The TOML parser quotes values it cannot read.
+func TestParse_TOMLErrorHidesToken(t *testing.T) {
+	const number = "1234567890123456789012345678901234567890"
+	for _, content := range []string{
+		"[gitea]\ntoken = " + giteaToken,
+		"[gitea]\nToken = " + giteaToken,
+		"[gitea]\ntoken = " + number,
+		"gitea = {token = " + giteaToken + "}",
+	} {
+		_, err := Parse([]byte(content), "toml")
+		if err == nil || !strings.Contains(err.Error(), "gitea.token") {
+			t.Errorf("Expected an error that names the setting, got %v", err)
+			continue
+		}
+		if strings.Contains(err.Error(), giteaToken) || strings.Contains(err.Error(), number) {
+			t.Errorf("Expected no token in the error, got %v", err)
+		}
+	}
+}

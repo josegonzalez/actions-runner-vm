@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,6 +186,52 @@ func TestGroups(t *testing.T) {
 	m.Disable("pi-a")
 	if configs := m.EnabledConfigs(groups[0]); len(configs) != 1 || configs[0].Name != "pi-b" {
 		t.Errorf("Expected only pi-b to be enabled, got %+v", configs)
+	}
+}
+
+func TestGroups_Providers(t *testing.T) {
+	groups := func(pools ...config.PoolConfig) map[string][]string {
+		got := make(map[string][]string)
+		for _, g := range NewManager(pools, nil, logging.New("error")).Groups() {
+			got[g.Provider+"|"+g.Key()] = g.Pools
+		}
+		return got
+	}
+
+	for _, tt := range []struct {
+		name  string
+		pools []config.PoolConfig
+		want  map[string][]string // Pools by provider and key
+	}{
+		{
+			"GitHub",
+			[]config.PoolConfig{
+				{Name: "a", Labels: []string{"Linux", "x64"}},
+				{Name: "b", Provider: "github", Labels: []string{"x64", "linux"}},
+			},
+			map[string][]string{"github|linux,x64": {"a", "b"}},
+		},
+		{
+			"same labels on both providers",
+			[]config.PoolConfig{
+				{Name: "a", Provider: "gitea", Labels: []string{"Linux"}},
+				{Name: "b", Provider: "gitea", Labels: []string{"linux"}},
+				{Name: "c", Provider: "github", Labels: []string{"linux"}},
+			},
+			map[string][]string{"gitea| gitea:linux": {"a", "b"}, "github|linux": {"c"}},
+		},
+		{
+			"GitHub label that looks like a Gitea key",
+			[]config.PoolConfig{
+				{Name: "a", Provider: "github", Labels: []string{" gitea:linux"}},
+				{Name: "b", Provider: "gitea", Labels: []string{"linux"}},
+			},
+			map[string][]string{"github|gitea:linux": {"a"}, "gitea| gitea:linux": {"b"}},
+		},
+	} {
+		if got := groups(tt.pools...); !maps.EqualFunc(got, tt.want, slices.Equal) {
+			t.Errorf("%s: expected %q, got %q", tt.name, tt.want, got)
+		}
 	}
 }
 

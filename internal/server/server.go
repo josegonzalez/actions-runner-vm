@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -39,6 +40,10 @@ type Server struct {
 
 // New creates a new Server instance.
 func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
+	if cfg.Gitea.Configured() {
+		return nil, errors.New("the configuration has a gitea section, but this version of arvm cannot run Gitea pools yet")
+	}
+
 	// Initialize SQLite store
 	s, err := store.New(cfg.Database.Path)
 	if err != nil {
