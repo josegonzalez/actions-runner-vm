@@ -20,9 +20,13 @@ package firecracker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,5 +198,59 @@ func TestIntegrationConcurrentCreate(t *testing.T) {
 		if got := backendtest.MustExec(t, b, name, "hostname"); got != name {
 			t.Errorf("Expected hostname %s, got %s", name, got)
 		}
+	}
+}
+
+// TestIntegrationDeleteUnmounts deletes an instance whose disk is still mounted, also
+// while a process uses it. It only needs root, mkfs.ext4 and loop devices.
+func TestIntegrationDeleteUnmounts(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("integration tests must run as root")
+	}
+	for _, busy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("busy=%v", busy), func(t *testing.T) {
+			b := newTestBackend(t)
+			dir := b.instanceDir("vm")
+			mnt, rootfs := mountPoint(dir), filepath.Join(dir, "rootfs.ext4")
+			if err := os.MkdirAll(mnt, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, cmd := range [][]string{
+				{"truncate", "-s", "32M", rootfs},
+				{"mkfs.ext4", "-F", "-q", rootfs},
+				{"mount", "-o", "loop", rootfs, mnt},
+			} {
+				if output, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v, output: %s", cmd[0], err, output)
+				}
+			}
+			t.Cleanup(func() { _ = exec.Command("umount", "-l", mnt).Run() })
+			file, err := os.Create(filepath.Join(mnt, "guest-file"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if !busy {
+				file.Close()
+			}
+
+			if err := b.Delete(context.Background(), "vm", true); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.Get(context.Background(), "vm"); !errors.Is(err, types.ErrInstanceNotFound) {
+				t.Errorf("Expected the instance to be gone, got %v", err)
+			}
+			if busy {
+				// It is still there, so it was not deleted through the mount
+				var stat syscall.Stat_t
+				if err := syscall.Fstat(int(file.Fd()), &stat); err != nil || stat.Nlink != 1 {
+					t.Errorf("Expected the guest's file to be kept, got %d links, %v", stat.Nlink, err)
+				}
+			}
+			mounts, err := os.ReadFile("/proc/self/mounts")
+			if err != nil || strings.Contains(string(mounts), mnt) {
+				t.Errorf("Expected nothing to be mounted at %s, got %s, %v", mnt, mounts, err)
+			}
+		})
 	}
 }

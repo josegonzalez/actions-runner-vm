@@ -30,10 +30,16 @@ type fakeBackend struct {
 	execs     []execCall
 	deleted   []string
 	createErr error
-	getErr    error // Answers Get. Without it, the instance exists until it is deleted
+	getErr    error                                // Answers Get. Without it, the instance exists until it is deleted
+	onGet     func() (types.InstanceStatus, error) // Replaces the status and getErr
+	local     bool                                 // Whether instances are created locally
 	onStart   func()
 	onConsole func()
 	onDelete  func(ctx context.Context, id string) error
+	onCreate  func(ctx context.Context, name string) error
+	onReady   func(ctx context.Context) error
+	onExec    func(ctx context.Context, script string) error // Runs before a setup command
+	onLogs    func(ctx context.Context)                      // Like onConsole, with the context
 	calls     *callLog
 	// results has the answers of setup commands, by script
 	results map[string]*types.ExecResult
@@ -83,20 +89,34 @@ func (l *callLog) count(call string) int {
 }
 
 func (v backendView) Get(ctx context.Context, id string) (*types.Instance, error) {
+	if v.f.onGet != nil {
+		status, err := v.f.onGet()
+		return &types.Instance{ID: id, Status: status}, err
+	}
 	if v.f.getErr != nil {
 		return nil, v.f.getErr
 	}
 	return v.f.instance.Get(ctx, id)
 }
 
+func (v backendView) CreatesLocally() bool { return v.f.local }
+
 func (v backendView) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	if v.f.createErr != nil {
 		return nil, v.f.createErr
+	}
+	if v.f.onCreate != nil {
+		if err := v.f.onCreate(ctx, spec.Name); err != nil {
+			return nil, err
+		}
 	}
 	return &types.Instance{ID: spec.Name}, nil
 }
 
 func (v backendView) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
+	if v.f.onReady != nil {
+		return v.f.onReady(ctx)
+	}
 	return nil
 }
 
@@ -116,6 +136,11 @@ func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io
 	if cmd[2] == startScript && v.f.onStart != nil {
 		v.f.onStart()
 	}
+	if v.f.onExec != nil {
+		if err := v.f.onExec(ctx, cmd[2]); err != nil {
+			return nil, err
+		}
+	}
 	if result := v.f.results[cmd[2]]; result != nil {
 		return result, nil
 	}
@@ -126,6 +151,9 @@ func (v backendView) GetLogs(ctx context.Context, id string, since time.Time) (i
 	v.f.calls.add("console")
 	if v.f.onConsole != nil {
 		v.f.onConsole()
+	}
+	if v.f.onLogs != nil {
+		v.f.onLogs(ctx)
 	}
 	return v.f.instance.GetLogs(ctx, id, since)
 }

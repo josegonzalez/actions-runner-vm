@@ -58,17 +58,60 @@ func Logs(ctx context.Context, cmd *exec.Cmd) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(output.Bytes())), nil
 }
 
-func run(ctx context.Context, cmd *exec.Cmd) error {
-	cmd.WaitDelay = waitDelay
-	err := cmd.Run()
-	if err != nil && ctx.Err() != nil {
-		return ctx.Err()
+// Output runs cmd, which must have been created with ctx, and returns its standard
+// output. If the command fails, the error is an exec.ExitError with the end of its
+// standard error.
+func Output(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
+	var stdout bytes.Buffer
+	var stderr tailBuffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := run(ctx, cmd)
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		exitErr.Stderr = stderr.Bytes()
 	}
+	return stdout.Bytes(), err
+}
+
+// CombinedOutput runs cmd, which must have been created with ctx, and returns the
+// end of its standard output and standard error, also if it fails.
+func CombinedOutput(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
+	var output tailBuffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	err := run(ctx, cmd)
+	return output.Bytes(), err
+}
+
+// Start starts cmd, which must have been created with a context. Wait must be
+// called afterwards.
+func Start(cmd *exec.Cmd) error {
+	cmd.WaitDelay = waitDelay
+	return cmd.Start()
+}
+
+// Wait waits for a command that was started with Start and the same ctx.
+func Wait(ctx context.Context, cmd *exec.Cmd) error {
+	err := cmd.Wait()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		// The command succeeded, but left a child behind
 		return nil
 	}
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return err
+}
+
+func run(ctx context.Context, cmd *exec.Cmd) error {
+	if err := Start(cmd); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return Wait(ctx, cmd)
 }
 
 // tailBuffer keeps the last MaxOutput bytes written to it.

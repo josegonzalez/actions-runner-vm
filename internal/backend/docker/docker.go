@@ -76,7 +76,7 @@ func (b *Backend) dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 
 func (b *Backend) Initialize(ctx context.Context) error {
 	cmd := b.dockerCmd(ctx, "info", "--format", "{{json .Runtimes}}")
-	output, err := cmd.Output()
+	output, err := cli.Output(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("docker not available: %w", err)
 	}
@@ -113,7 +113,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Docker container")
 
 	cmd := b.dockerCmd(ctx, b.runArgs(spec)...)
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create container: %w, output: %s", err, string(output))
 	}
@@ -186,7 +186,7 @@ func parseInspect(output []byte) (*types.Instance, error) {
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	cmd := b.dockerCmd(ctx, "inspect", "--type", "container", id)
-	output, err := cmd.Output()
+	output, err := cli.Output(ctx, cmd)
 	if err != nil {
 		// Docker exits with 1 for every error, so only its message tells a missing
 		// container from a host that does not answer
@@ -209,7 +209,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	}
 
 	cmd := b.dockerCmd(ctx, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to delete container: %w, output: %s", err, string(output))
 	}
@@ -218,7 +218,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 
 func (b *Backend) Start(ctx context.Context, id string) error {
 	cmd := b.dockerCmd(ctx, "start", id)
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to start container: %w, output: %s", err, string(output))
 	}
@@ -232,7 +232,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 	}
 
 	cmd := b.dockerCmd(ctx, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to stop container: %w, output: %s", err, string(output))
 	}
@@ -303,7 +303,7 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 	cmd := b.dockerCmd(ctx, args...)
 	cmd.Stdin = bytes.NewReader(content)
 
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
 	}

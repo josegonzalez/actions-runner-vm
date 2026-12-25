@@ -70,3 +70,60 @@ func TestLogsError(t *testing.T) {
 		t.Error("Expected an error")
 	}
 }
+
+// A command that succeeded counts as successful, even if it left a child behind
+// that keeps its output open, and if its context ends meanwhile.
+func TestSuccessWithChildLeft(t *testing.T) {
+	const script = "sleep 60 & echo ok"
+	for name, call := range map[string]func(ctx context.Context) (string, error){
+		"Output": func(ctx context.Context) (string, error) {
+			output, err := Output(ctx, sh(ctx, script))
+			return string(output), err
+		},
+		"CombinedOutput": func(ctx context.Context) (string, error) {
+			output, err := CombinedOutput(ctx, sh(ctx, script))
+			return string(output), err
+		},
+		"Run": func(ctx context.Context) (string, error) {
+			result, err := Run(ctx, sh(ctx, script), nil)
+			if err != nil {
+				return "", err
+			}
+			return result.Stdout, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Ends after the command, but before arvm stops to wait for the child
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			start := time.Now()
+			output, err := call(ctx)
+			if output != "ok\n" || err != nil {
+				t.Errorf("Expected ok, got %q, %v", output, err)
+			}
+			if elapsed := time.Since(start); elapsed > 30*time.Second {
+				t.Errorf("Expected the call not to wait for the child, took %s", elapsed)
+			}
+		})
+	}
+}
+
+func TestOutput(t *testing.T) {
+	ctx := context.Background()
+	// Unlike other output, it is not cut, since callers parse it
+	output, err := Output(ctx, sh(ctx, "echo ignored >&2; head -c 5000000 /dev/zero"))
+	if err != nil || len(output) != 5000000 {
+		t.Errorf("Expected the whole output, got %d bytes, %v", len(output), err)
+	}
+
+	output, err = Output(ctx, sh(ctx, "echo out; echo oops >&2; exit 3"))
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 || string(exitErr.Stderr) != "oops\n" || string(output) != "out\n" {
+		t.Errorf("Expected exit code 3 with its output, got %q, %v", output, err)
+	}
+	output, err = CombinedOutput(ctx, sh(ctx, "echo out; echo oops >&2; exit 3"))
+	if !errors.As(err, &exitErr) || string(output) != "out\noops\n" {
+		t.Errorf("Expected exit code 3 with its output, got %q, %v", output, err)
+	}
+}

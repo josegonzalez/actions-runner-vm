@@ -120,6 +120,13 @@ type Backend interface {
 	CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error
 }
 
+// LocalCreator is implemented by backends that create instances without a server,
+// which could go on with a creation after its command was stopped.
+type LocalCreator interface {
+	// CreatesLocally reports whether no instance can appear after Create returns.
+	CreatesLocally() bool
+}
+
 // Machines that arvm clones runners from have names with these prefixes.
 const (
 	// BasePrefix starts the names of complete bases.

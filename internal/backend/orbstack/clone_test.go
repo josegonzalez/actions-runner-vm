@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -205,4 +206,25 @@ func TestGetMissing(t *testing.T) {
 	if _, err := o.b.Get(t.Context(), "runner"); err == nil || errors.Is(err, types.ErrInstanceNotFound) {
 		t.Errorf("Expected another error, got %v", err)
 	}
+}
+
+func TestStoppedCommandsReturn(t *testing.T) {
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckStops(t, []string{"orb"}, map[string]func(ctx context.Context) error{
+		"Initialize": b.Initialize,
+		"Create": func(ctx context.Context) error {
+			_, err := b.Create(ctx, types.InstanceSpec{Name: "vm", Image: "image"})
+			return err
+		},
+		"Get":    func(ctx context.Context) error { _, err := b.Get(ctx, "vm"); return err },
+		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
+		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
+		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
+		"CopyFile": func(ctx context.Context) error {
+			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
+		},
+	})
 }

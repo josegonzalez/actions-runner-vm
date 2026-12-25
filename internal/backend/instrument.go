@@ -33,6 +33,12 @@ func Instrument(b types.Backend, m *metrics.Metrics) types.Backend {
 	return wrapped
 }
 
+// CreatesLocally passes on the answer of the backend, if it has one.
+func (b *instrumented) CreatesLocally() bool {
+	local, ok := b.Backend.(types.LocalCreator)
+	return ok && local.CreatesLocally()
+}
+
 func (b *instrumented) record(operation string, err error) {
 	b.metrics.BackendOperation(b.Name(), operation, err)
 }
