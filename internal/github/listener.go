@@ -55,13 +55,13 @@ type scaleSetAPI interface {
 	OpenSession(ctx context.Context, scaleSetID int, owner string) (session, error)
 }
 
-// scaleSetClient adapts scaleset.Client to scaleSetAPI.
+// scaleSetClient adapts scaleSetCalls to scaleSetAPI.
 type scaleSetClient struct {
-	*scaleset.Client
+	scaleSetCalls
 }
 
 func (c scaleSetClient) OpenSession(ctx context.Context, scaleSetID int, owner string) (session, error) {
-	return c.MessageSessionClient(ctx, scaleSetID, owner)
+	return c.openSession(ctx, scaleSetID, owner)
 }
 
 // Listener receives jobs through one runner scale set per group of pools.

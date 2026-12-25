@@ -360,10 +360,43 @@ var jitConfigRe = regexp.MustCompile(`eyIu[A-Za-z0-9+/_-]{20,}={0,2}`)
 // it was still being written. The quotes can be escaped, as in a printed string.
 var giteaTokenRe = regexp.MustCompile(`\\*"token\\*"\s*:\s*\\*"([0-9A-Fa-f]{40,}|[0-9A-Fa-f]+$)`)
 
+// minLongBase64 is the length from which a base64 text counts as a secret. Paths,
+// commit hashes and other identifiers are shorter.
+const minLongBase64 = 200
+
+// longBase64Ranges returns the start and end of each long base64 text, which can be
+// a part of a JIT config without its start. Lines of one character, such as dashes,
+// and long hexadecimal numbers do not count.
+func longBase64Ranges(text string) [][2]int {
+	var ranges [][2]int
+	for start := 0; start < len(text); start++ {
+		var upper, lower, digit bool
+		end := start
+	scan:
+		for ; end < len(text); end++ {
+			switch c := text[end]; {
+			case 'A' <= c && c <= 'Z':
+				upper = true
+			case 'a' <= c && c <= 'z':
+				lower = true
+			case '0' <= c && c <= '9':
+				digit = true
+			case !strings.ContainsRune("+/-_", rune(c)):
+				break scan
+			}
+		}
+		if end-start >= minLongBase64 && upper && lower && digit {
+			ranges = append(ranges, [2]int{start, end})
+		}
+		start = end
+	}
+	return ranges
+}
+
 // secretRanges returns the start and end of each secret in a text, which can overlap.
 // All are looked up in the original text, so that one cannot hide another.
 func secretRanges(text string, secrets []string) [][2]int {
-	var ranges [][2]int
+	ranges := longBase64Ranges(text)
 	for _, match := range jitConfigRe.FindAllStringIndex(text, -1) {
 		ranges = append(ranges, [2]int{match[0], match[1]})
 	}

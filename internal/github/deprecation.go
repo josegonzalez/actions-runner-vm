@@ -38,15 +38,18 @@ func (c *Client) runnerVersionEnd(ctx context.Context, version string) (time.Tim
 		return time.Time{}, errors.New("invalid scope configuration")
 	}
 
-	req, err := c.client.NewRequest(http.MethodGet, scope+"/actions/runners/deprecations/"+version, nil)
-	if err != nil {
-		return time.Time{}, err
-	}
 	var dates struct {
 		Registration *string `json:"registration_deprecates_at"`
 		Runtime      *string `json:"runtime_deprecates_at"`
 	}
-	if _, err := c.client.Do(ctx, req, &dates); err != nil {
+	if err := c.rest(func(api *github.Client) error {
+		req, err := api.NewRequest(http.MethodGet, scope+"/actions/runners/deprecations/"+version, nil)
+		if err != nil {
+			return err
+		}
+		_, err = api.Do(ctx, req, &dates)
+		return err
+	}); err != nil {
 		var refused *github.ErrorResponse
 		if errors.As(err, &refused) && refused.Response.StatusCode == http.StatusNotFound {
 			return time.Time{}, errNoVersionDates
