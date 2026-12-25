@@ -63,12 +63,14 @@ type PoolStatus struct {
 
 // Job represents a job record. Provider is github or gitea, or empty if the
 // server is too old to send it, and GitHubJobID and GitHubRunID are the IDs
-// there. Fields without a value are left out of its JSON.
+// there. RunURL is the address of the run at the provider. Fields without a value
+// are left out of its JSON.
 type Job struct {
 	ID          int64     `json:"id"`
 	Provider    string    `json:"provider"`
 	GitHubJobID int64     `json:"github_job_id"`
 	GitHubRunID int64     `json:"github_run_id,omitempty"`
+	RunURL      string    `json:"run_url,omitempty"`
 	RunnerID    string    `json:"runner_id,omitempty"`
 	PoolID      string    `json:"pool_id"`
 	Repository  string    `json:"repository,omitempty"`

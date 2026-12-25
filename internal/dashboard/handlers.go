@@ -154,6 +154,18 @@ func (d *Dashboard) handleRunners(w http.ResponseWriter, r *http.Request) {
 	d.render(w, r, http.StatusOK, "runners", "Runners", "runners", page)
 }
 
+// jobRow is a job with the address of its run, which can be empty.
+type jobRow struct {
+	*store.Job
+	RunURL string
+}
+
+type runnerPage struct {
+	*runner.Runner
+	// Job is nil if the runner has none, or if there is no record of it
+	Job *jobRow
+}
+
 func (d *Dashboard) handleRunner(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
 	rn := d.deps.RunnerMgr().Get(id)
@@ -161,7 +173,17 @@ func (d *Dashboard) handleRunner(w http.ResponseWriter, r *http.Request) {
 		d.notFound(w, r, "Runner "+id+" not found")
 		return
 	}
-	d.render(w, r, http.StatusOK, "runner", "Runner "+rn.Name, "runners", rn)
+	page := runnerPage{Runner: rn}
+	if rn.CurrentJobID != 0 {
+		job, err := d.deps.Store.GetJobByProviderID(rn.Provider, rn.CurrentJobID)
+		if err != nil {
+			// The page still shows the job's number
+			d.deps.Log.Error().Err(err).Str("runner", rn.ID).Int64("job_id", rn.CurrentJobID).Msg("Failed to load the job of a runner")
+		} else if job != nil {
+			page.Job = &jobRow{Job: job, RunURL: d.deps.RunURL(job)}
+		}
+	}
+	d.render(w, r, http.StatusOK, "runner", "Runner "+rn.Name, "runners", page)
 }
 
 type logsPage struct {
@@ -358,7 +380,7 @@ type jobsPage struct {
 	Pool  string
 	Since string
 	Pools []string
-	Jobs  []*store.Job
+	Jobs  []jobRow
 }
 
 func (d *Dashboard) handleJobs(w http.ResponseWriter, r *http.Request) {
@@ -379,7 +401,9 @@ func (d *Dashboard) handleJobs(w http.ResponseWriter, r *http.Request) {
 		d.serverError(w, r, err.Error())
 		return
 	}
-	page.Jobs = jobs
+	for _, j := range jobs {
+		page.Jobs = append(page.Jobs, jobRow{Job: j, RunURL: d.deps.RunURL(j)})
+	}
 	d.render(w, r, http.StatusOK, "jobs", "Jobs", "jobs", page)
 }
 

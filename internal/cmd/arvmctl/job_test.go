@@ -1,6 +1,7 @@
 package arvmctl
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -60,5 +61,28 @@ func TestJobListSinceInvalid(t *testing.T) {
 				t.Errorf("Expected an invalid --since error, got %v", err)
 			}
 		})
+	}
+}
+
+func TestJobListRunURL(t *testing.T) {
+	const field = `"run_url": "https://github.com/me/app/actions/runs/42"`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `[{"id":1,`+field+`},{"id":2}]`)
+	}))
+	defer server.Close()
+
+	oldURL := serverURL
+	serverURL = server.URL
+	defer func() { serverURL = oldURL }()
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&out)
+	if err := runJobList(cmd, nil); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if got := out.String(); !strings.Contains(got, field) || strings.Count(got, "run_url") != 1 {
+		t.Errorf("Expected only the first job to have %s, got %s", field, got)
 	}
 }

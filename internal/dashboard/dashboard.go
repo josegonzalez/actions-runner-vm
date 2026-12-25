@@ -51,7 +51,10 @@ type Deps struct {
 	CheckHost func(*http.Request) string
 	// Ready reports whether GitHub answers
 	Ready func() bool
-	Log   *logging.Logger
+	// RunURL returns the address of a job's run at its provider, or "" if there
+	// is none
+	RunURL func(*store.Job) string
+	Log    *logging.Logger
 }
 
 // Dashboard serves the dashboard's pages and assets.

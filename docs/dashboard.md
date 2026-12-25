@@ -5,9 +5,9 @@ The server can serve a web dashboard on the same address as the [HTTP API](http-
 | Page | What it does |
 |------|--------------|
 | Overview | The queue size, the active jobs, and each pool's runners by state. These are the numbers of the [state metrics](http-api.md#state). |
-| Runners | List runners, filtered by pool and state. A runner's page shows why it failed, and its logs, which it can follow live. Delete runners. |
+| Runners | List runners, filtered by pool and state. A runner's page shows its current job, why it failed, and its logs, which it can follow live. Delete runners. |
 | Pools | List pools with their runner counts. Enable and disable them. |
-| Jobs | List jobs, filtered by pool and by `since`, a duration such as `24h`, the default, `7d` or `1d12h`. |
+| Jobs | List jobs, filtered by pool and by `since`, a duration such as `24h`, the default, `7d` or `1d12h`. A job's name links to its [run on GitHub](#jobs). |
 | Tokens | List, create and revoke [tokens](http-api.md#authentication). A new token is shown once, with its end if it [expires](http-api.md#use-a-token). |
 | Configuration check | Paste a configuration in YAML, TOML or JSON to list its mistakes, like [`arvmctl config validate`](command-reference.md#configuration-files). It is not saved, and files that it names are not read. One configuration is checked at a time. Up to 4 others wait, for at most 10 seconds. More fail at once. |
 
@@ -78,6 +78,8 @@ Its logs can be followed live.
 ![The pool list, with enable and disable buttons](images/dashboard/pools.png)
 
 ### Jobs
+
+A job's name links to its workflow run on GitHub, here and on the page of the runner that has the job. The link leads to the whole run, not to the single job. The name is plain text if arvm does not know the run or its repository, and for jobs from before the [GitHub server was changed](configuration.md#changing-the-server). A runner's page shows the job's number if arvm has no record of the job.
 
 ![The job list for the last 7 days](images/dashboard/jobs.png)
 

@@ -15,6 +15,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
@@ -52,7 +53,13 @@ func serveAPI(t *testing.T, mode string) (string, *store.Store) {
 	runnerMgr := runner.NewManager(s, nil, runner.Providers{}, poolMgr, runner.Options{}, log)
 	disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 
-	server := httptest.NewServer(api.NewServer(cfg, s, runnerMgr, poolMgr, disp, metrics.New(), log).Handler())
+	apiServer := api.NewServer(cfg, s, runnerMgr, poolMgr, disp, metrics.New(), log)
+	runURL, err := github.RunURLs(config.GitHubConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiServer.LinkRuns(runURL)
+	server := httptest.NewServer(apiServer.Handler())
 	t.Cleanup(server.Close)
 
 	return server.URL, s
@@ -307,7 +314,7 @@ func TestAPI_JobFields(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("Expected 2 jobs, got %d", len(jobs))
 	}
-	checkJSON(t, jobs[0], fmt.Sprintf(`{"id":1,"provider":"github","github_job_id":1001,"github_run_id":2002,"runner_id":"r1","pool_id":"linux","repository":"o/r","workflow":"o/r/.github/workflows/ci.yml@refs/heads/main","job_name":"build","labels":["self-hosted","linux"],"status":"completed","result":"succeeded","queued_at":%q,"assigned_at":%q,"started_at":%q,"completed_at":%q}`,
+	checkJSON(t, jobs[0], fmt.Sprintf(`{"id":1,"provider":"github","github_job_id":1001,"github_run_id":2002,"run_url":"https://github.com/o/r/actions/runs/2002","runner_id":"r1","pool_id":"linux","repository":"o/r","workflow":"o/r/.github/workflows/ci.yml@refs/heads/main","job_name":"build","labels":["self-hosted","linux"],"status":"completed","result":"succeeded","queued_at":%q,"assigned_at":%q,"started_at":%q,"completed_at":%q}`,
 		queued.Format(time.RFC3339),
 		full.AssignedAt.Time.Format(time.RFC3339),
 		full.StartedAt.Time.Format(time.RFC3339),

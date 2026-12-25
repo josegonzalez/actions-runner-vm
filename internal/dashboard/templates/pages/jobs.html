@@ -29,7 +29,7 @@
 <td>{{.GitHubJobID}}</td>
 <td>{{.Provider}}</td>
 <td>{{.Repository.String}}</td>
-<td>{{.JobName.String}}</td>
+<td>{{template "job" .}}</td>
 <td>{{.PoolID}}</td>
 <td>{{with .RunnerID.String}}<a class="font-monospace small" href="/runners/{{.}}">{{.}}</a>{{end}}</td>
 <td>{{if eq .Status "completed"}}<span class="badge tint-neutral">completed</span>{{else}}<span class="badge text-bg-primary">{{.Status}}</span>{{end}}</td>

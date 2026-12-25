@@ -47,6 +47,8 @@ type Server struct {
 	// lastResponse is set by WatchGitHub
 	lastResponse func() (last time.Time, ok bool)
 	now          func() time.Time
+	// runURL is set by LinkRuns
+	runURL func(*store.Job) string
 }
 
 // maxResponseAge is how long ago GitHub's last answer can be while arvm is ready.
@@ -75,6 +77,7 @@ func NewServer(
 		scopes:     make(map[*mux.Route]string),
 		deleteWait: 20 * time.Second,
 		now:        time.Now,
+		runURL:     func(*store.Job) string { return "" },
 
 		dashboardRoutes: make(map[*mux.Route]bool),
 	}
@@ -103,6 +106,13 @@ func NewServer(
 // must be called before the server is used, and its argument must not block.
 func (s *Server) WatchGitHub(lastResponse func() (last time.Time, ok bool)) {
 	s.lastResponse = lastResponse
+}
+
+// LinkRuns sets where the address of a job's run comes from, which is empty if
+// there is none. Without a call of LinkRuns, no job has one. It must be called
+// before the server is used.
+func (s *Server) LinkRuns(runURL func(*store.Job) string) {
+	s.runURL = runURL
 }
 
 func (s *Server) lastGitHubResponse() (last time.Time, ok bool) {
@@ -175,6 +185,7 @@ func (s *Server) setupDashboard() {
 		TLS:        func() bool { return s.cfg.TLS.Enabled },
 		CheckHost:  s.checkHost,
 		Ready:      s.ready,
+		RunURL:     func(j *store.Job) string { return s.runURL(j) },
 		Log:        s.log,
 	})
 	if err != nil {
@@ -340,7 +351,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 
 	response := make([]jobResponse, 0, len(jobs))
 	for _, j := range jobs {
-		response = append(response, newJobResponse(j))
+		response = append(response, newJobResponse(j, s.runURL(j)))
 	}
 	s.writeJSON(w, http.StatusOK, response)
 }

@@ -51,6 +51,7 @@ type jobResponse struct {
 	Provider    string    `json:"provider"`
 	GitHubJobID int64     `json:"github_job_id"`
 	GitHubRunID int64     `json:"github_run_id,omitempty"`
+	RunURL      string    `json:"run_url,omitempty"`
 	RunnerID    string    `json:"runner_id,omitempty"`
 	PoolID      string    `json:"pool_id"`
 	Repository  string    `json:"repository,omitempty"`
@@ -65,7 +66,7 @@ type jobResponse struct {
 	CompletedAt time.Time `json:"completed_at,omitzero"`
 }
 
-func newJobResponse(j *store.Job) jobResponse {
+func newJobResponse(j *store.Job, runURL string) jobResponse {
 	var labels []string
 	if j.Labels.String != "" {
 		labels = strings.Split(j.Labels.String, ",")
@@ -75,6 +76,7 @@ func newJobResponse(j *store.Job) jobResponse {
 		Provider:    j.Provider,
 		GitHubJobID: j.GitHubJobID,
 		GitHubRunID: j.GitHubRunID.Int64,
+		RunURL:      runURL,
 		RunnerID:    j.RunnerID.String,
 		PoolID:      j.PoolID,
 		Repository:  j.Repository.String,

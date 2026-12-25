@@ -452,17 +452,27 @@ func markUnavailable(err error) error {
 // configURL returns the address of the organization or repository that runners
 // are registered to.
 func configURL(cfg config.GitHubConfig) (string, error) {
-	server, err := cfg.Server()
+	web, err := webURL(cfg)
 	if err != nil {
 		return "", err
+	}
+	return web.String() + "/" + cfg.Scope.Name, nil
+}
+
+// webURL returns the address of the server's website, without a path or
+// credentials.
+func webURL(cfg config.GitHubConfig) (*url.URL, error) {
+	server, err := cfg.Server()
+	if err != nil {
+		return nil, err
 	}
 	scheme := "https"
 	if cfg.APIURL != "" {
 		u, err := cfg.ParseAPIURL()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		scheme = u.Scheme
 	}
-	return scheme + "://" + server + "/" + cfg.Scope.Name, nil
+	return &url.URL{Scheme: scheme, Host: server}, nil
 }
