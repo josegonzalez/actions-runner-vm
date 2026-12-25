@@ -41,7 +41,6 @@ import (
 type fakeGitHub struct {
 	*httptest.Server
 	messages chan string // Bodies of messages for arvm
-	runners  chan string // Names of runners that were registered
 
 	mu       sync.Mutex
 	acquired string
@@ -49,7 +48,7 @@ type fakeGitHub struct {
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
-	g := &fakeGitHub{messages: make(chan string, 1), runners: make(chan string, 1)}
+	g := &fakeGitHub{messages: make(chan string, 1)}
 
 	// The client reads when this token expires, but does not verify it
 	encode := base64.RawURLEncoding.EncodeToString
@@ -94,8 +93,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		if err := json.NewDecoder(r.Body).Decode(&setting); err != nil {
 			t.Error(err)
 		}
-		fmt.Fprintf(w, `{"runner":{"id":42,"name":%q},"encodedJITConfig":"c2VjcmV0"}`, setting.Name)
-		g.runners <- setting.Name
+		fmt.Fprintf(w, `{"runner":{"id":42,"name":%q},"encodedJITConfig":%q}`,
+			setting.Name, base64.StdEncoding.EncodeToString([]byte(setting.Name)))
 	})
 	mux.HandleFunc("GET "+scaleSets+"/1/messages", func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -126,7 +125,8 @@ func (g *fakeGitHub) send(id int, jobMessages []string, runnerName string, assig
 // base.
 type e2eBackend struct {
 	*backendtest.Fake
-	bases sync.Map
+	bases   sync.Map
+	runners chan string // Names of runners that were started
 }
 
 func (*e2eBackend) Name() string { return "test-backend" }
@@ -143,6 +143,16 @@ func (*e2eBackend) WaitForReady(ctx context.Context, id string, timeout time.Dur
 }
 
 func (b *e2eBackend) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
+	if stdin != nil {
+		// Only the script that starts the runner has input: the JIT config. GitHub
+		// cannot give the runner a job before that.
+		name, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, stdin))
+		if err != nil {
+			return nil, err
+		}
+		b.runners <- string(name)
+		return &types.ExecResult{}, nil
+	}
 	if cmd[0] == "bash" {
 		return &types.ExecResult{Stdout: "installed"}, nil
 	}
@@ -215,7 +225,8 @@ func TestEndToEnd(t *testing.T) {
 		{Name: "broken", Backend: "test-backend", Labels: labels, MaxRunners: 1, Instance: config.InstanceConfig{Image: "missing"}},
 	}, s, log)
 	fake := &backendtest.Fake{}
-	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(&e2eBackend{Fake: fake}, m)}, ghClient, poolMgr, runner.Options{
+	started := make(chan string, 1)
+	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(&e2eBackend{Fake: fake, runners: started}, m)}, ghClient, poolMgr, runner.Options{
 		FollowInterval: 5 * time.Millisecond,
 		BaseMaxAges:    map[string]time.Duration{"test-backend": 7 * duration.Day},
 		Metrics:        m,
@@ -279,7 +290,7 @@ func TestEndToEnd(t *testing.T) {
 	t.Cleanup(listener.Stop)
 	var name string
 	select {
-	case name = <-gh.runners:
+	case name = <-started:
 	case <-time.After(20 * time.Second):
 		t.Fatal("Timed out waiting for a runner")
 	}
@@ -332,12 +343,14 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("Expected the output of the setup, got %q", text.String())
 	}
 
-	// Collectors run at the same time, so wait for every series that is checked
+	// Collectors run at the same time, so wait for every series that is checked.
+	// The runner can also get its job before arvm records that it was provisioned.
 	var during metricstest.Series
 	eventually(t, "the demand", func() bool {
 		during = scrape()
 		return during["arvm_active_jobs"] == 1 && during["arvm_queue_size"] == 1 &&
-			during[`arvm_runners{pool="linux",state="busy"}`] == 1
+			during[`arvm_runners{pool="linux",state="busy"}`] == 1 &&
+			during[`arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="linux"}`] == 1
 	})
 
 	// Complete the job
@@ -381,12 +394,14 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Collectors run at the same time, so a scrape can count the failure before
-	// it counts the failed runner
+	// it counts the failed runner. The runner of the completed job can be deleted
+	// before arvm records the demand of the same message.
 	var after metricstest.Series
 	eventually(t, "the failure", func() bool {
 		after = scrape()
 		return after[`arvm_runner_provisioning_failures_total{backend="test-backend",pool="broken"}`] == 1 &&
-			after[`arvm_runners{pool="broken",state="failed"}`] == 1
+			after[`arvm_runners{pool="broken",state="failed"}`] == 1 &&
+			after["arvm_active_jobs"] == 0 && after["arvm_queue_size"] == 0
 	})
 	if r, err := reader.GetRunner(ctx, failed); err != nil || !strings.Contains(r.ErrorMessage, "no such image") {
 		t.Errorf("Expected the reason of the failure, got %+v, %v", r, err)
