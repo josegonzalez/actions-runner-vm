@@ -100,6 +100,8 @@ func TestProviders(t *testing.T) {
 		{"GitHub pool without a section", giteaSection, "provider: github, labels: [linux]", "github", "pool p1 uses the provider github"},
 		{"label with a colon on Gitea", giteaSection, "labels: ['ubuntu:24.04']", "gitea", `pool p1 has the label "ubuntu:24.04"`},
 		{"label with a colon on GitHub", githubSection + giteaSection, "labels: ['ubuntu:24.04']", "github", ""},
+		{"label with a comma on Gitea", giteaSection, "labels: ['a,b']", "gitea", `pool p1 has the label "a,b"`},
+		{"label with a comma on GitHub", githubSection + giteaSection, "labels: ['a,b']", "github", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := parseProviders(t, tt.sections, tt.pool)
@@ -159,6 +161,12 @@ func TestValidate_Gitea(t *testing.T) {
 		{"url: " + giteaToken + ", " + token + ", " + scope, "gitea.url must look like"},
 		{"url: 'http://user:" + giteaToken + "@[::1', " + token + ", " + scope, "gitea.url must look like"},
 		{"url: 'https://" + giteaToken + "@gitea.example.com', " + scope, "gitea.url must not contain credentials"},
+		{"url: 'https://gitea.example.com?access_token=" + giteaToken + "', " + token + ", " + scope, "gitea.url must not contain a query"},
+		{"url: 'https://gitea.example.com?token=" + giteaToken + "', " + token + ", " + scope, "gitea.url must not contain a query"},
+		{"url: 'https://gitea.example.com?', " + token + ", " + scope, "gitea.url must not contain a query"},
+		{"url: 'https://gitea.example.com#" + giteaToken + "', " + token + ", " + scope, "gitea.url must not contain a query"},
+		{"url: 'https://gitea.example.com#', " + token + ", " + scope, "gitea.url must not contain a query"},
+		{"url: 'https://example.com/gitea/', " + token + ", " + scope, ""},
 	} {
 		t.Run(tt.settings, func(t *testing.T) {
 			checkValidate(t, parseProviders(t, "gitea: {"+tt.settings+"}\n", "labels: [linux]"), tt.want)
@@ -207,21 +215,36 @@ labels = ["linux"]
 }
 
 // The TOML parser quotes values it cannot read.
-func TestParse_TOMLErrorHidesToken(t *testing.T) {
+func TestParse_TOMLErrorHidesGiteaValues(t *testing.T) {
 	const number = "1234567890123456789012345678901234567890"
-	for _, content := range []string{
-		"[gitea]\ntoken = " + giteaToken,
-		"[gitea]\nToken = " + giteaToken,
-		"[gitea]\ntoken = " + number,
-		"gitea = {token = " + giteaToken + "}",
+	for _, tt := range []struct {
+		content string
+		line    int
+	}{
+		{"[gitea]\ntoken = " + giteaToken, 2},
+		{"[gitea]\ntoken = " + number, 2},
+		{"[Gitea]\nToken = " + giteaToken, 2},
+		{"[gitea]\ntokn = " + giteaToken, 2},
+		{"[gitea]\n[gitea.scope]\ntoken = " + giteaToken, 3},
+		{"gitea = " + giteaToken, 1},
+		{"gitea = {token = " + giteaToken + "}", 1},
+		{"[gitea]\ntoken = \"" + giteaToken + "\"\ntoken = \"" + giteaToken + "\"", 3},
+		{"[gitea]\ntoken = \"" + giteaToken + "\\q\"", 2},
 	} {
-		_, err := Parse([]byte(content), "toml")
-		if err == nil || !strings.Contains(err.Error(), "gitea.token") {
-			t.Errorf("Expected an error that names the setting, got %v", err)
-			continue
+		_, err := Parse([]byte(tt.content), "toml")
+		want := fmt.Sprintf("failed to parse TOML config: toml: line %d: invalid syntax or value in or right after the gitea section", tt.line)
+		if err == nil || err.Error() != want {
+			t.Errorf("Expected error %q for %q, got %v", want, tt.content, err)
 		}
-		if strings.Contains(err.Error(), giteaToken) || strings.Contains(err.Error(), number) {
-			t.Errorf("Expected no token in the error, got %v", err)
+	}
+
+	// Errors in other sections stay as the parser words them
+	for _, key := range []string{"github.api_url", "gitea2.token"} {
+		section, name, _ := strings.Cut(key, ".")
+		_, err := Parse([]byte("["+section+"]\n"+name+" = oops"), "toml")
+		want := `failed to parse TOML config: toml: line 2 (last key "` + key + `"): expected value but found "oops" instead`
+		if err == nil || err.Error() != want {
+			t.Errorf("Expected error %q, got %v", want, err)
 		}
 	}
 }

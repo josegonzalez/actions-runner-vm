@@ -200,7 +200,7 @@ func decode(data []byte, format string) (*Config, error) {
 		}
 	case "toml":
 		if err := toml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse TOML config: %w", hideToken(err))
+			return nil, fmt.Errorf("failed to parse TOML config: %w", hideGiteaValue(err))
 		}
 	case "json":
 		if err := json.Unmarshal(data, cfg); err != nil {

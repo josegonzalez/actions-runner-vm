@@ -133,6 +133,10 @@ func (c GiteaConfig) validate() error {
 	if u.User != nil {
 		return errors.New("gitea.url must not contain credentials, use gitea.token or gitea.token_path")
 	}
+	// Errors of failed requests contain the query, which could have a token
+	if strings.ContainsAny(c.URL, "?#") {
+		return errors.New("gitea.url must not contain a query or fragment")
+	}
 	if c.TokenPath == "" && c.Token == "" {
 		return errors.New("gitea.token_path or gitea.token is required")
 	}
@@ -171,9 +175,10 @@ func (c *Config) validatePoolProvider(p PoolConfig) error {
 			return fmt.Errorf("pool %s uses the provider gitea, which is not configured", p.Name)
 		}
 		for _, label := range p.Labels {
-			// gitea-runner splits labels at the first colon
-			if strings.Contains(label, ":") {
-				return fmt.Errorf("pool %s has the label %q, but labels of Gitea pools must not contain a colon", p.Name, label)
+			// gitea-runner splits labels at the first colon, and a comma would
+			// give different labels the same group key
+			if strings.ContainsAny(label, ":,") {
+				return fmt.Errorf("pool %s has the label %q, but labels of Gitea pools must not contain a colon or comma", p.Name, label)
 			}
 		}
 	default:
@@ -182,12 +187,16 @@ func (c *Config) validatePoolProvider(p PoolConfig) error {
 	return nil
 }
 
-// hideToken replaces a TOML error about gitea.token, since those can quote the
-// value, for example if its quotes are missing.
-func hideToken(err error) error {
+// hideGiteaValue replaces a TOML error in the gitea section, since those can
+// quote the value, for example a token without quotes. The section is also the
+// last one that was read if the error is right after it.
+func hideGiteaValue(err error) error {
 	var parseErr toml.ParseError
-	if errors.As(err, &parseErr) && strings.EqualFold(parseErr.LastKey, "gitea.token") {
-		return fmt.Errorf("toml: line %d: invalid syntax in or after gitea.token, which must be a string in quotes", parseErr.Position.Line)
+	if !errors.As(err, &parseErr) {
+		return err
 	}
-	return err
+	if section, _, _ := strings.Cut(parseErr.LastKey, "."); !strings.EqualFold(section, "gitea") {
+		return err
+	}
+	return fmt.Errorf("toml: line %d: invalid syntax or value in or right after the gitea section", parseErr.Position.Line)
 }
