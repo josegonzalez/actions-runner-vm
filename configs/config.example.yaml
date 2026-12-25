@@ -30,6 +30,7 @@ backends:
     # settings:
     #   isolated: false         # allow access to the Mac and its files
     #   isolate_network: false  # only allow access to other machines
+    #   user_data: /etc/arvm/user-data.yaml  # cloud-init file, to install packages
 
   # - name: incus-vms
   #   type: incus-vm

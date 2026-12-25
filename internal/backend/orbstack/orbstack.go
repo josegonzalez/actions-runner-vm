@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ type Backend struct {
 	name           string
 	isolated       bool
 	isolateNetwork bool
+	userData       string // Path of a cloud-init user data file
 	cfg            config.BackendConfig
 	log            *logging.Logger
 }
@@ -46,6 +48,7 @@ func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
 		name:           cfg.Name,
 		isolated:       isolated,
 		isolateNetwork: isolateNetwork,
+		userData:       cfg.Settings["user_data"],
 		cfg:            cfg,
 		log:            log,
 	}, nil
@@ -78,6 +81,14 @@ func (b *Backend) InstanceSettings() []types.InstanceSetting {
 }
 
 func (b *Backend) Initialize(ctx context.Context) error {
+	if b.userData != "" {
+		f, err := os.Open(b.userData)
+		if err != nil {
+			return fmt.Errorf("failed to read user_data: %w", err)
+		}
+		_ = f.Close()
+	}
+
 	// Check if orb CLI is available
 	cmd := exec.CommandContext(ctx, "orb", "version")
 	output, err := cmd.CombinedOutput()
@@ -135,6 +146,9 @@ func (b *Backend) createArgs(spec types.InstanceSpec) []string {
 	}
 	if b.isolateNetwork {
 		args = append(args, "--isolate-network")
+	}
+	if b.userData != "" {
+		args = append(args, "--user-data", b.userData)
 	}
 
 	return append(args, spec.Image, spec.Name)
@@ -246,7 +260,7 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 			// Try to run a simple command to verify it's really ready
 			result, err := b.Exec(ctx, id, []string{"echo", "ready"}, nil)
 			if err == nil && result.ExitCode == 0 {
-				return nil
+				return b.checkCloudInit(ctx, id, time.Until(deadline))
 			}
 		}
 
@@ -254,6 +268,31 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 	}
 
 	return fmt.Errorf("timeout waiting for machine to be ready")
+}
+
+// checkCloudInit waits for cloud-init to apply the user data, if there is any,
+// so that a runner missing its packages does not take jobs.
+func (b *Backend) checkCloudInit(ctx context.Context, id string, timeout time.Duration) error {
+	if b.userData == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	result, err := b.Exec(ctx, id, []string{"cloud-init", "status", "--wait", "--long"}, nil)
+	if err != nil {
+		return fmt.Errorf("failed to wait for cloud-init: %w", err)
+	}
+	return cloudInitError(result)
+}
+
+// cloudInitError returns an error unless cloud-init succeeded. Its exit code is
+// 2 when it finished with recoverable errors, such as an unknown key.
+func cloudInitError(result *types.ExecResult) error {
+	if result.ExitCode == 0 || result.ExitCode == 2 {
+		return nil
+	}
+	return fmt.Errorf("cloud-init failed with exit code %d: %s%s", result.ExitCode, result.Stdout, result.Stderr)
 }
 
 func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {

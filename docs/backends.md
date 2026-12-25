@@ -90,6 +90,33 @@ Docker still works inside isolated runners, with [`nested: true`](nested-contain
 
 All Orbstack machines share one Linux kernel, even isolated ones, so a kernel exploit in a job can still escape. Do not use this backend for code you do not trust. See [Orbstack's security model](https://docs.orbstack.dev/machines/isolated).
 
+### Installing packages with cloud-init
+
+The Ubuntu machines that Orbstack creates are minimal. They have no `git`, `make` or C compiler, for example, which GitHub's own runners do. Set `user_data` to the path of a [cloud-init](https://cloudinit.readthedocs.io/) file to install what your jobs need:
+
+```yaml
+backends:
+  - name: orbstack-local
+    type: orbstack
+    settings:
+      user_data: /etc/arvm/user-data.yaml
+```
+
+For example, this file installs a few packages:
+
+```yaml
+#cloud-config
+package_update: true
+packages:
+  - build-essential
+  - git
+  - jq
+```
+
+- cloud-init runs for every runner, before the runner is registered, so each package adds to the startup time. [`min_runners`](configuration.md#pools) hides that delay.
+- If cloud-init fails, so does the runner, and the error is in its logs.
+- arvm checks that the file exists when it starts, and reads it again for each runner.
+
 ## Incus
 
 Incus runs both containers and VMs. `incus-container` is the lightest option and works on small machines. `incus-vm` isolates jobs better and needs KVM.
