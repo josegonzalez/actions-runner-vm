@@ -56,7 +56,7 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}
 
-	if err := tokenoutput.Check(cmd.OutOrStdout()); err != nil {
+	if err := tokenoutput.Prepare(cmd.OutOrStdout()); err != nil {
 		return err
 	}
 

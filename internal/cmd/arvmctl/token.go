@@ -75,7 +75,7 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}
 
-	if err := tokenoutput.Check(cmd.OutOrStdout()); err != nil {
+	if err := tokenoutput.Prepare(cmd.OutOrStdout()); err != nil {
 		return err
 	}
 	// With the first Ctrl-C, the error can still say that a token may exist. The

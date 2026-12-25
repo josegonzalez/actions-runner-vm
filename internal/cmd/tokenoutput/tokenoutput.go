@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
-// Check returns an error if nobody would see a token written to out. Go replaces
-// a closed standard output with the null device, where writing always works.
-func Check(out io.Writer) error {
+// Prepare must be called before a token is created. It returns an error if nobody
+// would see a token written to out. Go replaces a closed standard output with the
+// null device, where writing always works. If out is a pipe that its reader closes
+// later, Write returns an error, instead of Go ending the program without a message.
+func Prepare(out io.Writer) error {
 	file, ok := out.(*os.File)
 	if !ok {
 		return nil
@@ -23,6 +27,7 @@ func Check(out io.Writer) error {
 	if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(info, null) {
 		return errors.New("no token was created, since nobody would see it: the standard output is closed or discarded")
 	}
+	signal.Ignore(syscall.SIGPIPE)
 	return nil
 }
 

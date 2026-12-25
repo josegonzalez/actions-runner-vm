@@ -316,6 +316,49 @@ func TestRedirects_ErrorWithoutSecrets(t *testing.T) {
 	}
 }
 
+// closedBody records whether it was closed.
+type closedBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closedBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestRedirects_EveryStatus(t *testing.T) {
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		for name, call := range map[string]func(c *Client) error{
+			"REST":       func(c *Client) error { _, err := c.GetRunner(t.Context(), 42); return err },
+			"scale sets": func(c *Client) error { return useScaleSet(t.Context(), c) },
+		} {
+			t.Run(fmt.Sprintf("%s, status %d", name, status), func(t *testing.T) {
+				body, requests := &closedBody{Reader: strings.NewReader("text")}, 0
+				c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
+					if r.URL.Host == "other.example.org" {
+						t.Error("Expected no request to the other server")
+					}
+					if !strings.HasSuffix(r.URL.Path, "/runners/42") && !strings.HasSuffix(r.URL.Path, "/messages") {
+						return nil, nil
+					}
+					requests++
+					resp := textAnswer(r, status, "")
+					resp.Header.Set("Location", "https://other.example.org/")
+					resp.Body = body
+					return resp, nil
+				})
+				if err := call(c); !errors.Is(err, errRefusedRedirect) || requests != 1 {
+					t.Errorf("Expected a refused redirect after one request, got %v after %d", err, requests)
+				}
+				if !body.closed {
+					t.Error("Expected the body of the answer to be closed")
+				}
+			})
+		}
+	}
+}
+
 func TestRedirects_Loop(t *testing.T) {
 	a := &redirectedAPI{from: "GET " + testAPI + "/orgs/o/actions/runners/42", to: "/orgs/o/actions/runners/42"}
 	if _, err := a.client(t).GetRunner(t.Context(), 42); err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
