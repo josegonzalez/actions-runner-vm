@@ -148,14 +148,15 @@ func (s *bases) cloneNewest(ctx context.Context, b types.Backend, backend, hash,
 	if base == "" {
 		return "", nil, nil
 	}
-	if err := s.m.claimInstance(runnerID, spec.Name); err != nil {
+	creating, err := s.m.claimInstance(cloneCtx, runnerID, spec.Name)
+	if err != nil {
 		return "", nil, err
 	}
 	if s.now().Sub(builtAt) > s.maxAge(backend, hash) {
 		s.rebuild(ctx, b, backend, hash, spec)
 	}
 
-	instance, err := cloner.Clone(cloneCtx, base, spec)
+	instance, err := cloner.Clone(creating, base, spec)
 	if err != nil {
 		return base, nil, fmt.Errorf("failed to clone %s: %w", base, err)
 	}

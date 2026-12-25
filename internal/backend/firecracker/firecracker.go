@@ -50,6 +50,10 @@ const (
 	consoleLogLimit = int64(16) << 20
 	// consoleLogInterval is how often the size of the console logs is checked.
 	consoleLogInterval = 10 * time.Second
+
+	// cleanupLimit is how long cleaning up after a failed creation or conversion
+	// may take.
+	cleanupLimit = time.Minute
 )
 
 var (
@@ -111,8 +115,10 @@ type Backend struct {
 	// mu guards instance index allocation
 	mu sync.Mutex
 
+	cleanupLimit time.Duration
+
 	imageMu    sync.Mutex
-	imageLocks map[string]*sync.Mutex
+	imageLocks map[string]chan struct{} // Hold a value while they are locked
 }
 
 // meta is the per-instance state persisted to meta.json.
@@ -172,7 +178,9 @@ func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
 		nat:        nat,
 		cfg:        cfg,
 		log:        log,
-		imageLocks: make(map[string]*sync.Mutex),
+		imageLocks: make(map[string]chan struct{}),
+
+		cleanupLimit: cleanupLimit,
 	}, nil
 }
 
@@ -198,15 +206,21 @@ func (b *Backend) instanceDir(n string) string {
 
 // run executes a command and includes its output in any error.
 func run(ctx context.Context, name string, args ...string) error {
-	output, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, exec.CommandContext(ctx, name, args...))
 	if err != nil {
 		return fmt.Errorf("%s %s: %w, output: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }
 
+// cleanupContext returns a context for cleaning up after something that failed,
+// possibly because ctx ended.
+func (b *Backend) cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), b.cleanupLimit)
+}
+
 func (b *Backend) Initialize(ctx context.Context) error {
-	output, err := exec.CommandContext(ctx, b.binary, "--version").Output()
+	output, err := cli.Output(ctx, exec.CommandContext(ctx, b.binary, "--version"))
 	if err != nil {
 		return fmt.Errorf("firecracker not available: %w", err)
 	}
@@ -253,7 +267,7 @@ func (b *Backend) setupNAT(ctx context.Context) error {
 
 	// Docker sets the FORWARD policy to DROP, so accept VM traffic explicitly
 	chain := "FORWARD"
-	if exec.CommandContext(ctx, "iptables", "-n", "-L", "DOCKER-USER").Run() == nil {
+	if run(ctx, "iptables", "-n", "-L", "DOCKER-USER") == nil {
 		chain = "DOCKER-USER"
 	}
 	if err := ensureRule(ctx, "filter", chain, true, "-s", subnet, "-j", "ACCEPT"); err != nil {
@@ -265,7 +279,7 @@ func (b *Backend) setupNAT(ctx context.Context) error {
 // ensureRule adds an iptables rule unless it already exists.
 func ensureRule(ctx context.Context, table, chain string, insert bool, rule ...string) error {
 	check := append([]string{"-t", table, "-C", chain}, rule...)
-	if exec.CommandContext(ctx, "iptables", check...).Run() == nil {
+	if run(ctx, "iptables", check...) == nil {
 		return nil
 	}
 	op := "-A"
@@ -291,7 +305,11 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	}
 
 	if err := b.provision(ctx, spec, m); err != nil {
-		b.remove(context.Background(), spec.Name)
+		cleanupCtx, cancel := b.cleanupContext(ctx)
+		defer cancel()
+		if removeErr := b.remove(cleanupCtx, spec.Name); removeErr != nil {
+			b.log.Warn().Err(removeErr).Str("name", spec.Name).Msg("Failed to clean up after a failed creation")
+		}
 		return nil, err
 	}
 
@@ -425,8 +443,12 @@ func (b *Backend) resolveImage(ctx context.Context, image string) (string, error
 	}
 
 	lock := b.imageLock(id)
-	lock.Lock()
-	defer lock.Unlock()
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return "", fmt.Errorf("failed to wait for the conversion of image %s: %w", image, ctx.Err())
+	}
 
 	dst := filepath.Join(b.imagesDir(), strings.TrimPrefix(id, "sha256:")+".ext4")
 	if _, err := os.Stat(dst); err == nil {
@@ -441,18 +463,20 @@ func (b *Backend) resolveImage(ctx context.Context, image string) (string, error
 }
 
 func imageID(ctx context.Context, image string) (string, error) {
-	output, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image).Output()
+	output, err := cli.Output(ctx, exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image))
 	if err != nil {
 		return "", fmt.Errorf("failed to inspect image %s: %w", image, err)
 	}
 	return strings.TrimSpace(string(output)), nil
 }
 
-func (b *Backend) imageLock(id string) *sync.Mutex {
+// imageLock returns the lock for converting an image. It is a channel, so that
+// waiting for it can end with a context.
+func (b *Backend) imageLock(id string) chan struct{} {
 	b.imageMu.Lock()
 	defer b.imageMu.Unlock()
 	if _, ok := b.imageLocks[id]; !ok {
-		b.imageLocks[id] = &sync.Mutex{}
+		b.imageLocks[id] = make(chan struct{}, 1)
 	}
 	return b.imageLocks[id]
 }
@@ -470,12 +494,18 @@ func (b *Backend) convertImage(ctx context.Context, image, dst string) error {
 	defer os.RemoveAll(tmp)
 
 	// The command is never run, it only allows images without a CMD
-	output, err := exec.CommandContext(ctx, "docker", "create", image, "/bin/true").Output()
+	output, err := cli.Output(ctx, exec.CommandContext(ctx, "docker", "create", image, "/bin/true"))
 	if err != nil {
 		return fmt.Errorf("failed to create container from %s: %w", image, err)
 	}
 	cid := strings.TrimSpace(string(output))
-	defer exec.Command("docker", "rm", "-f", "-v", cid).Run()
+	defer func() {
+		cleanupCtx, cancel := b.cleanupContext(ctx)
+		defer cancel()
+		if err := run(cleanupCtx, "docker", "rm", "-f", "-v", cid); err != nil {
+			b.log.Warn().Err(err).Str("container", cid).Msg("Failed to delete the container of a conversion")
+		}
+	}()
 
 	if err := exportTo(ctx, cid, tmp); err != nil {
 		return err
@@ -527,19 +557,18 @@ func exportTo(ctx context.Context, cid, dir string) error {
 	}
 	untar.Stdin = pipe
 
-	var exportErr, untarErr bytes.Buffer
+	var exportErr bytes.Buffer
 	export.Stderr = &exportErr
-	untar.Stderr = &untarErr
 
-	if err := export.Start(); err != nil {
+	if err := cli.Start(export); err != nil {
 		return fmt.Errorf("failed to export container: %w", err)
 	}
-	if err := untar.Run(); err != nil {
+	if output, err := cli.CombinedOutput(ctx, untar); err != nil {
 		export.Process.Kill()
-		export.Wait()
-		return fmt.Errorf("failed to extract container: %w, output: %s", err, strings.TrimSpace(untarErr.String()))
+		cli.Wait(ctx, export)
+		return fmt.Errorf("failed to extract container: %w, output: %s", err, strings.TrimSpace(string(output)))
 	}
-	if err := export.Wait(); err != nil {
+	if err := cli.Wait(ctx, export); err != nil {
 		return fmt.Errorf("failed to export container: %w, output: %s", err, strings.TrimSpace(exportErr.String()))
 	}
 	return nil
@@ -558,7 +587,7 @@ func growRootfs(ctx context.Context, rootfs string, size int64) error {
 		return fmt.Errorf("failed to grow rootfs: %w", err)
 	}
 
-	output, err := exec.CommandContext(ctx, "e2fsck", "-fy", rootfs).CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, exec.CommandContext(ctx, "e2fsck", "-fy", rootfs))
 	if err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || !e2fsckOK(exitErr.ExitCode()) {
@@ -607,7 +636,7 @@ func cloudInitFiles(spec types.InstanceSpec) ([]guestFile, error) {
 }
 
 // injectFiles writes the SSH key, network identity and user data into the rootfs.
-func (b *Backend) injectFiles(ctx context.Context, dir, rootfs string, spec types.InstanceSpec) error {
+func (b *Backend) injectFiles(ctx context.Context, dir, rootfs string, spec types.InstanceSpec) (err error) {
 	pub, err := os.ReadFile(b.keyPath() + ".pub")
 	if err != nil {
 		return fmt.Errorf("failed to read ssh public key: %w", err)
@@ -624,10 +653,23 @@ func (b *Backend) injectFiles(ctx context.Context, dir, rootfs string, spec type
 	// Remove only the empty mount point, never the guest's files
 	defer os.Remove(mnt)
 
+	umount := func() error {
+		cleanupCtx, cancel := b.cleanupContext(ctx)
+		defer cancel()
+		return run(cleanupCtx, "umount", mnt)
+	}
 	if err := run(ctx, "mount", "-o", "loop", rootfs, mnt); err != nil {
+		if ctx.Err() != nil {
+			umount() // It may have been mounted just before the command was stopped
+		}
 		return fmt.Errorf("failed to mount rootfs: %w", err)
 	}
-	defer run(context.Background(), "umount", mnt)
+	defer func() {
+		// The VM must not use a disk that the host still writes to
+		if umountErr := umount(); umountErr != nil && err == nil {
+			err = fmt.Errorf("failed to unmount rootfs: %w", umountErr)
+		}
+	}()
 
 	files := append([]guestFile{
 		{"root/.ssh/authorized_keys", string(pub), 0o600, 0o700},
@@ -702,7 +744,7 @@ func setupTap(ctx context.Context, m *meta) error {
 
 // deleteTap removes a TAP device, treating a missing device as success.
 func deleteTap(ctx context.Context, tap string) error {
-	output, err := exec.CommandContext(ctx, "ip", "link", "del", tap).CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, exec.CommandContext(ctx, "ip", "link", "del", tap))
 	if err != nil && !strings.Contains(string(output), "Cannot find device") && !strings.Contains(string(output), "does not exist") {
 		return fmt.Errorf("failed to delete tap device: %w, output: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -963,7 +1005,7 @@ func (b *Backend) Start(ctx context.Context, id string) error {
 	}
 
 	// TAP devices do not survive a host reboot
-	if exec.CommandContext(ctx, "ip", "link", "show", m.Tap).Run() != nil {
+	if run(ctx, "ip", "link", "show", m.Tap) != nil {
 		if err := setupTap(ctx, m); err != nil {
 			return err
 		}

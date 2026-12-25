@@ -27,6 +27,10 @@ var (
 	ErrDeleting = errors.New("the runner is still being deleted")
 
 	errStopped = errors.New("arvm is stopping")
+
+	// errMayAppear means that there is no instance yet, but that there may be one
+	// later. It wraps ErrDeleting, since nothing has failed.
+	errMayAppear = fmt.Errorf("%w: its instance may still appear, since creating it was stopped at a time limit", ErrDeleting)
 )
 
 // deleteSlots limits the deletions of a backend.
@@ -126,16 +130,12 @@ func (m *Manager) startDeletion(r *store.Runner, gone bool) *deletion {
 }
 
 // runDeletion makes an attempt to delete a runner. creating is nil unless the
-// runner's instance is still being created. Backends do not know the instance
-// before that ends, so deleting it earlier would seem to work.
-func (m *Manager) runDeletion(ctx context.Context, r *store.Runner, d *deletion, slots *deleteSlots, creating chan struct{}) {
+// runner's instance is still being created. Backends may not know the instance
+// before that ends, so only a deletion after that shows that it is gone.
+func (m *Manager) runDeletion(ctx context.Context, r *store.Runner, d *deletion, slots *deleteSlots, creating *creation) {
 	var err error
 	if creating != nil {
-		select {
-		case <-creating:
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
+		err = m.endCreation(ctx, r, slots, creating)
 	}
 	if err == nil {
 		err = m.deleteInstance(ctx, r, slots)
@@ -158,6 +158,61 @@ func (m *Manager) runDeletion(ctx context.Context, r *store.Runner, d *deletion,
 	m.endDeletion(r.ID, d, err)
 }
 
+// endCreation waits until the creation of an instance has ended. That can include
+// waiting for cloud-init, so it deletes the instance once it runs, which leaves
+// nothing to wait for, and cancels the creation then. It never cancels one whose
+// instance does not run yet, since the backend's server could go on with it after
+// its command was stopped, and then the instance would appear later.
+func (m *Manager) endCreation(ctx context.Context, r *store.Runner, slots *deleteSlots, c *creation) error {
+	ticker := time.NewTicker(m.earlyDeleteInterval)
+	defer ticker.Stop()
+	for {
+		if m.deleteRunning(ctx, r, slots) {
+			c.cancel()
+		}
+		select {
+		case <-c.done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// deleteRunning deletes the instance of a runner if it runs. It reports whether it
+// did. Its errors do not matter, since the instance is deleted again.
+func (m *Manager) deleteRunning(ctx context.Context, r *store.Runner, slots *deleteSlots) bool {
+	b, err := m.backends.Get(r.BackendType)
+	if err != nil {
+		return false
+	}
+	err = m.limitedDeletion(ctx, slots, func(ctx context.Context) error {
+		instance, err := b.Get(ctx, r.InstanceID.String)
+		if err != nil {
+			return err
+		}
+		if instance.Status != types.StatusRunning {
+			return fmt.Errorf("the instance is %s", instance.Status)
+		}
+		return b.Delete(ctx, r.InstanceID.String, true)
+	})
+	if err != nil {
+		m.log.Debug().Err(err).Str("runner", r.ID).Msg("Waiting until the runner's instance is created before deleting it")
+	}
+	return err == nil
+}
+
+// limitedDeletion runs f, which deletes an instance, with a time limit. Waiting for
+// a slot does not count.
+func (m *Manager) limitedDeletion(ctx context.Context, slots *deleteSlots, f func(ctx context.Context) error) error {
+	return withSlot(ctx, slots.deletions, func() error {
+		limited, cancel := context.WithTimeout(ctx, m.limits.remove)
+		defer cancel()
+		return limitError(ctx, limited, m.limits.remove, f(limited))
+	})
+}
+
 // instanceDeleted saves the result of deleting a runner's instance. It ends the
 // deletion unless the record has to be deleted too, and returns the runner then.
 func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, err error) (r *store.Runner, gone bool) {
@@ -169,7 +224,12 @@ func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, e
 		return nil, false
 	}
 	if err != nil {
-		if ctx.Err() == nil {
+		if errors.Is(err, errMayAppear) {
+			m.log.Info().Str("runner", id).Msg("Keeping the runner for now, since its instance may still appear")
+			if r != nil {
+				m.save(r)
+			}
+		} else if ctx.Err() == nil {
 			m.log.Error().Err(err).Str("runner", id).Msg("Failed to delete instance, trying again later")
 			if r != nil {
 				m.save(r) // The next attempt is due some time after this one
@@ -182,6 +242,7 @@ func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, e
 		m.endDeletion(id, d, nil)
 		return nil, false
 	}
+	delete(m.mayAppear, id)
 	if r.InstanceID.Valid {
 		r.InstanceID = sql.NullString{}
 		if err := m.store.UpdateRunner(r); err != nil {
@@ -213,6 +274,7 @@ func (m *Manager) forget(id string) error {
 	m.jitConfigs.Delete(id)
 	delete(m.interrupted, id)
 	delete(m.warned, id)
+	delete(m.mayAppear, id)
 	return nil
 }
 
@@ -223,8 +285,9 @@ func (m *Manager) save(r *store.Runner) {
 	}
 }
 
-// deleteInstance deletes a runner's instance after saving its output. It succeeds if the instance does not exist, or if the
-// backend is not in the configuration, so that nothing could delete it.
+// deleteInstance deletes a runner's instance after saving its output. It succeeds
+// if the instance does not exist and will not appear later, or if the backend is
+// not in the configuration, so that nothing could delete it.
 func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *deleteSlots) error {
 	name := r.InstanceID.String
 	if name == "" {
@@ -250,7 +313,26 @@ func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *de
 			return err
 		}
 	}
-	return withSlot(ctx, slots.deletions, func() error { return deleteExisting(ctx, b, name) })
+	return m.limitedDeletion(ctx, slots, func(ctx context.Context) error {
+		if m.instanceMayAppear(r.ID) {
+			// Some backends also succeed in deleting an instance that does not exist
+			if _, err := b.Get(ctx, name); errors.Is(err, types.ErrInstanceNotFound) {
+				return errMayAppear
+			} else if err != nil {
+				return err
+			}
+		}
+		return deleteExisting(ctx, b, name)
+	})
+}
+
+// instanceMayAppear reports whether the creation of a runner's instance was stopped
+// at a limit a short time ago, so that the instance can still appear.
+func (m *Manager) instanceMayAppear(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	stopped, ok := m.mayAppear[id]
+	return ok && m.now().Sub(stopped) < m.limits.late
 }
 
 // deleteExisting deletes an instance. It succeeds if the backend says that the

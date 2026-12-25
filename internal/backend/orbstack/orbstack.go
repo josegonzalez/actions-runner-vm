@@ -103,7 +103,7 @@ func (b *Backend) InstanceSettings() []types.InstanceSetting {
 func (b *Backend) Initialize(ctx context.Context) error {
 	// Check if orb CLI is available
 	cmd := exec.CommandContext(ctx, "orb", "version")
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("orb CLI not available: %w", err)
 	}
@@ -321,7 +321,7 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 	cmd := exec.CommandContext(ctx, "orb", runArgs(id, "sh", "-c", script)...)
 	cmd.Stdin = bytes.NewReader(content)
 
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
 	}

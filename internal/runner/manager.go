@@ -96,6 +96,18 @@ type Options struct {
 	Metrics *metrics.Metrics
 }
 
+// limits stop steps that hang, so they are generous. Time in which the host sleeps
+// does not count, since Go's timers do not run then.
+type limits struct {
+	create  time.Duration // Creating an instance without cloning, until it is ready
+	ready   time.Duration // Until a new instance is ready
+	install time.Duration // From the first install script to the end of the start script
+	remove  time.Duration // Each attempt to delete an instance
+	// late is how long an instance may still appear after the command that creates
+	// it was stopped at a limit. Its server can go on, such as with a download.
+	late time.Duration
+}
+
 // Manager manages runner lifecycle. The store holds the state of runners, so
 // that they can be managed after a restart.
 type Manager struct {
@@ -110,6 +122,10 @@ type Manager struct {
 	logTimeout    time.Duration
 	followEvery   time.Duration
 	deleteTimeout time.Duration // Limits deletions that a shutdown does not cancel
+	limits        limits
+	// earlyDeleteInterval is the time between attempts to delete an instance whose
+	// creation has not ended.
+	earlyDeleteInterval time.Duration
 	// requestTimeout limits looking up a runner at its provider.
 	requestTimeout time.Duration
 	now            func() time.Time
@@ -126,10 +142,11 @@ type Manager struct {
 	removals    map[string]*removal
 	deletions   map[string]*deletion
 	deleteSlots map[string]*deleteSlots
-	creating    map[string]chan struct{} // Closed when the instance was created, or that failed
-	settingUp   map[string]bool          // True once the runner got a job
-	interrupted map[string]bool          // Registered, but not ready when arvm stopped
-	warned      map[string]time.Time     // Last warning that the instance is kept
+	creating    map[string]*creation // Instances that are being created
+	mayAppear   map[string]time.Time // When the creation of an instance was stopped at a limit
+	settingUp   map[string]bool      // True once the runner got a job
+	interrupted map[string]bool      // Registered, but not ready when arvm stopped
+	warned      map[string]time.Time // Last warning that the instance is kept
 	// lastFailed has the runner whose request ended the last round of checks
 	// early, by provider.
 	lastFailed map[string]string
@@ -174,6 +191,15 @@ func NewManager(
 		logTimeout:    opts.LogTimeout,
 		followEvery:   opts.FollowInterval,
 		deleteTimeout: 30 * time.Second,
+		limits: limits{
+			create:  30 * time.Minute,
+			ready:   5 * time.Minute,
+			install: 30 * time.Minute,
+			remove:  5 * time.Minute,
+			late:    30 * time.Minute,
+		},
+
+		earlyDeleteInterval: 10 * time.Second,
 
 		requestTimeout: 10 * time.Second,
 		now:            time.Now,
@@ -182,7 +208,8 @@ func NewManager(
 		removals:       make(map[string]*removal),
 		deletions:      make(map[string]*deletion),
 		deleteSlots:    make(map[string]*deleteSlots),
-		creating:       make(map[string]chan struct{}),
+		creating:       make(map[string]*creation),
+		mayAppear:      make(map[string]time.Time),
 		settingUp:      make(map[string]bool),
 		lastFailed:     make(map[string]string),
 		interrupted:    make(map[string]bool),
@@ -447,24 +474,34 @@ func (m *Manager) checkProvisioning(id string) error {
 	return nil
 }
 
+// creation is an instance that is being created.
+type creation struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{} // Closed when the instance was created, or that failed
+}
+
 // claimInstance saves the name of a runner's instance just before the instance
-// is created, so that it is cleaned up even if that is interrupted. From then on,
-// a deletion waits until instanceCreated is called. It returns errRunnerDeleted
-// unless the runner is still being provisioned.
-func (m *Manager) claimInstance(id, name string) error {
+// is created, so that it is cleaned up even if that is interrupted. The creation
+// must use the context that it returns, and end with instanceCreated. Until then,
+// a deletion does not forget the instance. It returns errRunnerDeleted unless the
+// runner is still being provisioned.
+func (m *Manager) claimInstance(ctx context.Context, id, name string) (context.Context, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.checkProvisioning(id); err != nil {
-		return err
+		return nil, err
 	}
 	if err := m.updateLocked(id, func(r *store.Runner) bool {
 		r.InstanceID = sql.NullString{String: name, Valid: true}
 		return true
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	m.creating[id] = make(chan struct{})
-	return nil
+	c := &creation{done: make(chan struct{})}
+	c.ctx, c.cancel = context.WithCancel(ctx)
+	m.creating[id] = c
+	return c.ctx, nil
 }
 
 // instanceCreated ends the creation of a runner's instance, so that a deletion
@@ -473,12 +510,30 @@ func (m *Manager) claimInstance(id, name string) error {
 func (m *Manager) instanceCreated(id string, err error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	close(m.creating[id])
+	c := m.creating[id]
+	if err != nil && errors.Is(c.ctx.Err(), context.DeadlineExceeded) {
+		m.mayAppear[id] = m.now()
+	}
+	c.cancel()
+	close(c.done)
 	delete(m.creating, id)
 	if checkErr := m.checkProvisioning(id); checkErr != nil {
 		return checkErr
 	}
 	return err
+}
+
+// limitError returns the error to report for a step that failed with err. The step
+// ran with limited, which is ctx with a time limit. If it reached the limit, the
+// error says so, since a command that was stopped does not.
+func limitError(ctx, limited context.Context, limit time.Duration, err error) error {
+	if err == nil || ctx.Err() != nil || !errors.Is(limited.Err(), context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("took longer than %s", limit)
+	}
+	return fmt.Errorf("took longer than %s: %w", limit, err)
 }
 
 // instanceSpec returns the instance that a pool's runner needs.
@@ -506,15 +561,22 @@ func (m *Manager) createInstance(ctx context.Context, b types.Backend, id, name 
 		return instance, m.bases.waitForClone(ctx, b, instance.ID, p.Instance.Nested)
 	}
 
-	if err := m.claimInstance(id, name); err != nil {
+	limited, cancel := context.WithTimeout(ctx, m.limits.create)
+	defer cancel()
+	creating, err := m.claimInstance(limited, id, name)
+	if err != nil {
 		return nil, err
 	}
-	instance, err := b.Create(ctx, spec)
+	instance, err := b.Create(creating, spec)
 	if err = m.instanceCreated(id, err); err != nil {
-		return nil, fmt.Errorf("failed to create instance: %w", err)
+		return nil, fmt.Errorf("failed to create instance: %w", limitError(ctx, limited, m.limits.create, err))
 	}
-	if err := b.WaitForReady(ctx, instance.ID, 5*time.Minute); err != nil {
-		return nil, fmt.Errorf("instance not ready: %w", err)
+
+	ready, cancelReady := context.WithTimeout(limited, m.limits.ready)
+	defer cancelReady()
+	if err := b.WaitForReady(ready, instance.ID, m.limits.ready); err != nil {
+		err = limitError(limited, ready, m.limits.ready, err)
+		return nil, fmt.Errorf("instance not ready: %w", limitError(ctx, limited, m.limits.create, err))
 	}
 	return instance, nil
 }
@@ -546,15 +608,19 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	if err != nil {
 		return err
 	}
+
+	limited, cancel := context.WithTimeout(ctx, m.limits.install)
+	defer cancel()
+	limit := func(err error) error { return limitError(ctx, limited, m.limits.install, err) }
 	logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
-	if err := m.installRunner(ctx, b, instance.ID, p.Instance.Nested, false, logOutput); err != nil {
-		return fmt.Errorf("failed to install runner: %w", err)
+	if err := m.installRunner(limited, b, instance.ID, p.Instance.Nested, false, logOutput); err != nil {
+		return fmt.Errorf("failed to install runner: %w", limit(err))
 	}
 
 	// Register last, since GitHub expects the runner to connect soon after
-	jitConfig, err := jit(ctx, name)
+	jitConfig, err := jit(limited, name)
 	if err != nil {
-		return fmt.Errorf("failed to register runner: %w", err)
+		return fmt.Errorf("failed to register runner: %w", limit(err))
 	}
 	m.jitConfigs.Store(id, jitConfig.Encoded)
 	if err := m.update(id, func(r *store.Runner) bool {
@@ -571,10 +637,10 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return errRunnerDeleted
 	}
 
-	if err := m.startRunner(ctx, b, instance.ID, jitConfig.Encoded); err != nil {
+	if err := m.startRunner(limited, b, instance.ID, jitConfig.Encoded); err != nil {
 		// Its output can contain the JIT config, which is forgotten if the runner
 		// has been deleted since
-		return errors.New("failed to start runner: " + cleanOutput(err.Error(), jitConfig.Encoded))
+		return errors.New("failed to start runner: " + cleanOutput(limit(err).Error(), jitConfig.Encoded))
 	}
 
 	if err := m.runnerStarted(id); err != nil {

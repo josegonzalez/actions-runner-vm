@@ -74,7 +74,7 @@ func (b *Backend) imageName(image string) string {
 
 func (b *Backend) Initialize(ctx context.Context) error {
 	cmd := b.lxcCmd(ctx, "version")
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("lxc CLI not available: %w", err)
 	}
@@ -92,7 +92,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 
 	cmd := b.lxcCmd(ctx, b.launchArgs(spec)...)
 	cmd.Stdin = launchConfig
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return nil, lxc.LaunchError(err, output, spec)
 	}
@@ -122,7 +122,7 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	cmd := b.lxcCmd(ctx, "list", b.instanceName(id), "--format", "json")
-	output, err := cmd.Output()
+	output, err := cli.Output(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get instance: %w", err)
 	}
@@ -144,7 +144,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	}
 
 	cmd := b.lxcCmd(ctx, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to delete instance: %w, output: %s", err, string(output))
 	}
@@ -153,7 +153,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 
 func (b *Backend) Start(ctx context.Context, id string) error {
 	cmd := b.lxcCmd(ctx, "start", b.instanceName(id))
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to start instance: %w, output: %s", err, string(output))
 	}
@@ -167,7 +167,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 	}
 
 	cmd := b.lxcCmd(ctx, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to stop instance: %w, output: %s", err, string(output))
 	}
@@ -228,7 +228,7 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 	cmd := b.lxcCmd(ctx, args...)
 	cmd.Stdin = bytes.NewReader(content)
 
-	output, err := cmd.CombinedOutput()
+	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
 	}

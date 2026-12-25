@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -901,5 +902,222 @@ func TestCloudInitFiles(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+// standIn puts shell scripts that stand in for commands into the PATH, and returns
+// their directory, which they find in $dir.
+func standIn(t *testing.T, scripts map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, script := range scripts {
+		script = "#!/bin/sh\ndir='" + dir + "'\n" + script + "\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return dir
+}
+
+// soon fails the test if f does not return long before a hanging command ends.
+func soon(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Expected the call to return")
+	}
+}
+
+func TestStoppedCommandsReturn(t *testing.T) {
+	spec := types.InstanceSpec{Name: "vm", Image: filepath.Join(t.TempDir(), "image.ext4")}
+	if err := os.WriteFile(spec.Image, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("Initialize", func(t *testing.T) {
+		b := newTestBackend(t)
+		backendtest.CheckStops(t, []string{"firecracker"}, map[string]func(ctx context.Context) error{"Initialize": b.Initialize})
+	})
+	t.Run("Create", func(t *testing.T) {
+		b := newTestBackend(t)
+		backendtest.CheckStops(t, []string{"cp"}, map[string]func(ctx context.Context) error{
+			"Create": func(ctx context.Context) error { _, err := b.Create(ctx, spec); return err },
+		})
+	})
+	t.Run("Create from an image", func(t *testing.T) {
+		b := newTestBackend(t)
+		backendtest.CheckStops(t, []string{"docker"}, map[string]func(ctx context.Context) error{
+			"Create": func(ctx context.Context) error {
+				_, err := b.Create(ctx, types.InstanceSpec{Name: "vm", Image: "image"})
+				return err
+			},
+			"exportTo": func(ctx context.Context) error { return exportTo(ctx, "c1d2", t.TempDir()) },
+		})
+	})
+	t.Run("Delete", func(t *testing.T) {
+		b := newTestBackend(t)
+		writeTestMeta(t, b, "vm", 0)
+		backendtest.CheckStops(t, []string{"ip"}, map[string]func(ctx context.Context) error{
+			"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
+		})
+		if _, err := b.Get(context.Background(), "vm"); err != nil {
+			t.Errorf("Expected the instance to be kept until it is deleted, got %v", err)
+		}
+	})
+}
+
+// Waiting for another runner's conversion of an image ends with the runner's own
+// limit.
+func TestWaitingForConversionEnds(t *testing.T) {
+	dir := standIn(t, map[string]string{"docker": `
+case "$1" in
+image) echo sha256:abc ;;
+create) touch "$dir/converting"; exec sleep 60 ;;
+esac`})
+	b := newTestBackend(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { _, err := b.resolveImage(ctx, "image"); first <- err }()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "converting")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Expected the first conversion to start")
+		}
+	}
+
+	// Its own docker image inspect takes part of the time, so only the lock's error
+	// shows that it waited
+	soon(t, func() {
+		limited, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, err := b.resolveImage(limited, "image")
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "wait for the conversion") {
+			t.Errorf("Expected the wait to end, got %v", err)
+		}
+	})
+	if len(first) > 0 {
+		t.Error("Expected the first conversion to go on")
+	}
+	cancel()
+	soon(t, func() {
+		if err := <-first; !errors.Is(err, context.Canceled) {
+			t.Errorf("Expected the context's error, got %v", err)
+		}
+	})
+	if len(b.imageLock("sha256:abc")) > 0 {
+		t.Error("Expected the lock to be released")
+	}
+}
+
+func TestCleanupIsLimited(t *testing.T) {
+	standIn(t, map[string]string{
+		"docker": `
+case "$1" in
+image) echo sha256:abc ;;
+create) echo c1d2 ;;
+export) echo broken >&2; exit 1 ;;
+rm) exec sleep 60 ;;
+esac`,
+		"ip": "exec sleep 60",
+	})
+	b := newTestBackend(t)
+	if b.cleanupLimit != time.Minute {
+		t.Errorf("Expected a limit of a minute, got %s", b.cleanupLimit)
+	}
+	b.cleanupLimit = 100 * time.Millisecond
+	soon(t, func() {
+		_, err := b.Create(context.Background(), types.InstanceSpec{Name: "vm", Image: "image"})
+		if err == nil || !strings.Contains(err.Error(), "container") {
+			t.Errorf("Expected the error of the export, got %v", err)
+		}
+	})
+	// What could not be cleaned up is still known, so that it can be deleted
+	if _, err := b.Get(context.Background(), "vm"); err != nil {
+		t.Errorf("Expected the instance to be kept, got %v", err)
+	}
+}
+
+// A creation that reached its limit still cleans up.
+func TestCleanupAfterContextEnded(t *testing.T) {
+	dir := standIn(t, map[string]string{
+		"docker": `
+case "$1" in
+image) echo sha256:abc ;;
+create) echo c1d2 ;;
+export) touch "$dir/exporting"; exec sleep 60 ;;
+rm) echo "$*" >>"$dir/removed" ;;
+esac`,
+		"ip": `echo "$*" >>"$dir/removed"`,
+	})
+	b := newTestBackend(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(dir, "exporting")); err == nil {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	soon(t, func() {
+		if _, err := b.Create(ctx, types.InstanceSpec{Name: "vm", Image: "image"}); !errors.Is(err, context.Canceled) {
+			t.Errorf("Expected the context's error, got %v", err)
+		}
+	})
+	removed, err := os.ReadFile(filepath.Join(dir, "removed"))
+	if want := "rm -f -v c1d2\nlink del arvmfc0\n"; err != nil || string(removed) != want {
+		t.Errorf("Expected %q, got %q, %v", want, removed, err)
+	}
+	if _, err := b.Get(context.Background(), "vm"); !errors.Is(err, types.ErrInstanceNotFound) {
+		t.Errorf("Expected the instance to be gone, got %v", err)
+	}
+}
+
+// A VM must not start while its disk is still mounted on the host.
+func TestInjectFilesUnmounts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mount, umount string
+		want          string
+	}{
+		"works":        {"exit 0", "exit 0", ""},
+		"umount fails": {"exit 0", "exit 32", "failed to unmount rootfs"},
+		"umount hangs": {"exit 0", "exec sleep 60", "failed to unmount rootfs"},
+		"stopped":      {`touch "$dir/mounting"; exec sleep 60`, "exit 0", "failed to mount rootfs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := standIn(t, map[string]string{"mount": tc.mount, "umount": `touch "$dir/unmounted"; ` + tc.umount})
+			b := newTestBackend(t)
+			b.cleanupLimit = 5 * time.Second
+			if err := os.WriteFile(b.keyPath()+".pub", []byte("key"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				for ctx.Err() == nil {
+					if _, err := os.Stat(filepath.Join(dir, "mounting")); err == nil {
+						cancel()
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}()
+			soon(t, func() {
+				err := b.injectFiles(ctx, t.TempDir(), "rootfs.ext4", types.InstanceSpec{Name: "vm"})
+				if (err == nil) != (tc.want == "") || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+					t.Errorf("Expected error %q, got %v", tc.want, err)
+				}
+			})
+			if _, err := os.Stat(filepath.Join(dir, "unmounted")); err != nil {
+				t.Errorf("Expected umount to run, got %v", err)
+			}
+		})
 	}
 }

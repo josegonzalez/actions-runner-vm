@@ -65,6 +65,8 @@ If arvm restarts before step 3, the pools are enabled again, so start over.
 5. GitHub gives the job to any idle runner in the scale set. This may not be the one created for it.
 6. When the job completes, arvm deletes the instance.
 
+Creating an instance until it is ready may take 30 minutes, and installing, registering and starting the runner another 30 minutes. A runner that takes longer fails, so that a step that hangs does not keep its job waiting forever. The time in which a runner waits for its turn or for a [base](#bases) does not count. With cloning, building a base may take 30 minutes, and cloning an instance and waiting until it is ready 5 minutes each.
+
 arvm repeats the comparison every 10 seconds, so a failed runner is replaced even if no new job arrives.
 
 If a job is canceled while its runner starts, the runner stays idle and takes the next job with the same labels.
@@ -112,7 +114,9 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 - The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
 - If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart.
 
-Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. An instance that is still being created is deleted once that has ended.
+Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. Each attempt may take 5 minutes, and counts as failed after that. An instance that is still being created is deleted as soon as it runs, or once its creation has ended.
+
+If creating an instance is stopped at its time limit, the backend may still go on with it, for example with the download of an image. If the instance does not exist by then, arvm keeps looking for it for 30 minutes, or until arvm is restarted. Until then, its runner stays listed and counts towards the limits.
 
 ### After a change of the GitHub server
 
