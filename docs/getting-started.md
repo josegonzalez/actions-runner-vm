@@ -12,11 +12,28 @@ arvm creates a fresh VM or container for each job and deletes it afterwards, on 
 
 ## Installation
 
-There are no prebuilt binaries yet, so build arvm from source. You need:
+You need one of the supported [backends](backends.md). There are two programs: `arvm`, the server, and `arvmctl`, which manages it. The examples in these docs assume both are in your `PATH`.
 
-- Go 1.27.3 or later
-- A C compiler, since the SQLite driver uses cgo
-- One of the supported [backends](backends.md)
+### Release archives
+
+Each [release](https://github.com/josegonzalez/actions-runner-vm/releases) has an archive for Linux and macOS, on amd64 and arm64. This downloads the latest one for a Mac with Apple silicon, using the [GitHub CLI](https://cli.github.com/):
+
+```bash
+mkdir arvm-release
+cd arvm-release
+gh release download --repo josegonzalez/actions-runner-vm --pattern '*_darwin_arm64.tar.gz'
+tar -xzf actions-runner-vm_*_darwin_arm64.tar.gz
+sudo mkdir -p /usr/local/bin
+sudo install arvm arvmctl /usr/local/bin/
+```
+
+- Use `darwin_amd64` on an Intel Mac, and `linux_amd64` or `linux_arm64` on Linux.
+- The archive also has an example configuration and the [systemd service file](systemd.md), in `configs`.
+- To check that an archive was built by this repository's release workflow, run `gh attestation verify <archive> --repo josegonzalez/actions-runner-vm`.
+
+### From source
+
+You need Go 1.27.5 or later and `make`:
 
 ```bash
 git clone https://github.com/josegonzalez/actions-runner-vm.git
@@ -24,14 +41,14 @@ cd actions-runner-vm
 make build
 ```
 
-This creates two programs in `./bin`: `arvm`, the server, and `arvmctl`, which manages it. `make install` copies both to `$GOPATH/bin`, and needs the `GOPATH` environment variable to be set. The examples in these docs assume both are in your `PATH`.
+This creates both programs in `./bin`. `make install` copies them to `$GOPATH/bin`, and needs the `GOPATH` environment variable to be set.
 
 ### ARM hosts
 
-On an arm64 host such as a Raspberry Pi 4, build on the host itself or cross-compile with an aarch64 C toolchain. A plain `GOARCH=arm64` build is not enough because of cgo:
+On an arm64 host such as a Raspberry Pi 4, use the `linux_arm64` archive. To build from source, build on the host itself or cross-compile:
 
 ```bash
-GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc make build
+GOOS=linux GOARCH=arm64 make build
 ```
 
 - Use `arm64` instead of `x64` in pool labels and in `runs-on`.

@@ -719,6 +719,85 @@ func TestNew_InvalidPath(t *testing.T) {
 	}
 }
 
+// Databases written by earlier versions use this format, and julianday() must
+// be able to read it.
+func TestTimeFormat(t *testing.T) {
+	s := newTestStore(t)
+	zone := time.FixedZone("", -5*60*60)
+	now := time.Now()
+
+	tests := []struct {
+		name string
+		time time.Time
+		want string
+	}{
+		{"offset", time.Date(2026, 3, 4, 5, 6, 7, 123456789, zone), "2026-03-04 05:06:07.123456789-05:00"},
+		{"UTC", time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC), "2026-03-04 05:06:07+00:00"},
+		// Has a monotonic clock reading, which must not be stored
+		{"now", now, now.Format("2006-01-02 15:04:05.999999999-07:00")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stored string
+			var readable bool
+			if err := s.db.QueryRow("SELECT CAST(?1 AS TEXT), julianday(?1) IS NOT NULL", tt.time).Scan(&stored, &readable); err != nil {
+				t.Fatal(err)
+			}
+			if stored != tt.want {
+				t.Errorf("Expected %q, got %q", tt.want, stored)
+			}
+			if !readable {
+				t.Errorf("Expected julianday() to read %q", stored)
+			}
+		})
+	}
+}
+
+func TestReadStoredTimes(t *testing.T) {
+	s := newTestStore(t)
+
+	tests := []struct {
+		name   string
+		stored string
+		want   time.Time
+	}{
+		{"offset", "2026-03-04 05:06:07.123456789-05:00", time.Date(2026, 3, 4, 10, 6, 7, 123456789, time.UTC)},
+		{"UTC", "2026-03-04 05:06:07+00:00", time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)},
+		{"CURRENT_TIMESTAMP", "2026-03-04 05:06:07", time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mustExec(t, s, `INSERT INTO runners (id, name, pool_id, backend_type, created_at, updated_at, started_at)
+				VALUES (?1, ?1, 'p', 'docker', ?2, ?2, ?2)`, tt.name, tt.stored)
+			r, err := s.GetRunner(tt.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !r.CreatedAt.Equal(tt.want) || !r.StartedAt.Valid || !r.StartedAt.Time.Equal(tt.want) {
+				t.Errorf("Expected %s, got %s and %v", tt.want, r.CreatedAt, r.StartedAt)
+			}
+		})
+	}
+}
+
+func TestConnectionSettings(t *testing.T) {
+	s := newTestStore(t)
+
+	for pragma, want := range map[string]string{
+		"journal_mode": "wal",
+		"busy_timeout": "5000",
+		"synchronous":  "1", // NORMAL
+	} {
+		var got string
+		if err := s.db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("Expected %s to be %s, got %s", pragma, want, got)
+		}
+	}
+}
+
 func TestDB(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.db")
