@@ -439,9 +439,7 @@ func TestShutdownGivesAPIServerItsFullTime(t *testing.T) {
 		runnerMgr: runners,
 		apiServer: apiServer,
 	}
-	if err := s.shutdown(); err != nil {
-		t.Fatal(err)
-	}
+	s.shutdown()
 	if got := apiServer.deadline.Sub(runners.stopped); got < 30*time.Second {
 		t.Errorf("Expected 30 seconds after the runner manager stopped, got %s", got)
 	}
@@ -472,40 +470,28 @@ type servingServer struct {
 	serving chan struct{}
 }
 
-func (s *servingServer) ListenAndServe() error {
+func (s *servingServer) Serve(l net.Listener) error {
 	close(s.serving)
-	return s.httpServer.ListenAndServe()
+	return s.httpServer.Serve(l)
 }
 
 func TestRunMaintainsBackends(t *testing.T) {
-	inUse, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer inUse.Close()
 	initializeErr := errors.New("no such host")
 
 	for _, tc := range []struct {
 		name          string
-		listen        string
 		initializeErr error
 		check         func(err error) bool
 	}{
-		{"canceled", "127.0.0.1:0", nil, func(err error) bool { return err == nil }},
-		{"port in use", inUse.Addr().String(), nil, func(err error) bool {
-			return err != nil && strings.Contains(err.Error(), "API server error")
-		}},
-		{"initialize fails", "127.0.0.1:0", initializeErr, func(err error) bool { return errors.Is(err, initializeErr) }},
+		{"canceled", nil, func(err error) bool { return err == nil }},
+		{"initialize fails", initializeErr, func(err error) bool { return errors.Is(err, initializeErr) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newTestServer(t, tc.listen)
+			srv := newTestServer(t, "127.0.0.1:0")
 			fake := &fakeBackends{initializeErr: tc.initializeErr, started: make(chan struct{})}
 			srv.backends = fake
 			apiServer := &servingServer{httpServer: srv.apiServer, serving: make(chan struct{})}
 			srv.apiServer = apiServer
-			// Run only stops these after a normal shutdown
-			t.Cleanup(srv.runnerMgr.Stop)
-			t.Cleanup(srv.listener.Stop)
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -19,7 +20,8 @@ import (
 // CURRENT_TIMESTAMP, in UTC without an offset. Queries must therefore compare
 // and sort them with julianday(), which is accurate to the millisecond.
 type Store struct {
-	db *sql.DB
+	db   *sql.DB
+	lock *FileLock // nil unless NewLocked opened the store
 }
 
 // dsnOptions configure each connection. julianday() cannot read the driver's
@@ -48,9 +50,9 @@ func New(path string) (*Store, error) {
 	return s, nil
 }
 
-// Close closes the database connection.
+// Close closes the database connection, and then releases the lock.
 func (s *Store) Close() error {
-	return s.db.Close()
+	return errors.Join(s.db.Close(), s.lock.Release())
 }
 
 // DB returns the underlying database connection.

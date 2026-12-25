@@ -157,21 +157,6 @@ func (s *Server) setupDashboard() {
 	}
 }
 
-// ListenAndServe starts the HTTP server.
-func (s *Server) ListenAndServe() error {
-	s.log.Info().Str("addr", s.cfg.Listen).Msg("Starting API server")
-
-	if s.cfg.TLS.Enabled {
-		return s.server.ListenAndServeTLS(s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)
-	}
-	return s.server.ListenAndServe()
-}
-
-// Shutdown gracefully shuts down the server.
-func (s *Server) Shutdown(ctx context.Context) error {
-	return s.server.Shutdown(ctx)
-}
-
 // Handler returns the HTTP handler for testing.
 func (s *Server) Handler() http.Handler {
 	return s.handler

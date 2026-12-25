@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -34,7 +35,7 @@ type Server struct {
 	poolMgr    *pool.Manager
 	runnerMgr  runnerManager
 	dispatcher *dispatcher.Dispatcher
-	listener   *github.Listener
+	listener   jobListener
 	apiServer  httpServer
 }
 
@@ -50,25 +51,45 @@ type runnerManager interface {
 	Stop()
 }
 
+// jobListener is the part of github.Listener that the server controls.
+type jobListener interface {
+	Start(ctx context.Context) error
+	Stop()
+}
+
 // httpServer is the part of api.Server that the server controls.
 type httpServer interface {
 	Handler() http.Handler
-	ListenAndServe() error
+	Listen() (net.Listener, error)
+	Serve(l net.Listener) error
 	Shutdown(ctx context.Context) error
 }
 
-// New creates a new Server instance.
+// New creates a new Server instance. It returns store.ErrLocked if another
+// server uses the same database. Run releases the database.
 func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	if cfg.Gitea.Configured() {
 		return nil, errors.New("the configuration has a gitea section, but this version of arvm cannot run Gitea pools yet")
 	}
 
-	// Initialize SQLite store
-	s, err := store.New(cfg.Database.Path)
+	// Initialize SQLite store, unless another server uses it
+	s, err := store.NewLocked(cfg.Database.Path, log.WithComponent("store"))
+	if errors.Is(err, store.ErrLocked) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize store: %w", err)
 	}
 
+	srv, err := newWithStore(cfg, s, log)
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	return srv, nil
+}
+
+// newWithStore creates the parts of a server that uses s.
+func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Server, error) {
 	if err := checkUserData(cfg.Pools); err != nil {
 		return nil, err
 	}
@@ -169,15 +190,61 @@ func checkUserData(pools []config.PoolConfig) error {
 	return nil
 }
 
-// Run starts the server and blocks until context is cancelled.
+// Run starts the server and blocks until context is cancelled. When it returns,
+// everything has stopped and the database is released.
 func (s *Server) Run(ctx context.Context) error {
+	// The other deferred calls come first, since nothing may use the store or
+	// change instances once another server can have the database
+	defer s.shutdown()
+
 	s.log.Info().Msg("Initializing server components")
+
+	// Open the port before anything is changed, in case it is in use
+	l, err := s.apiServer.Listen()
+	if err != nil {
+		return fmt.Errorf("API server error: %w", err)
+	}
+
+	// An error must cancel runners that are being set up, like a signal does
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	// Instances from before a restart may still run, so this does not wait for
 	// the backends to be initialized
 	stopMaintain := s.startMaintain(ctx)
 	defer stopMaintain()
 
+	if err := s.start(ctx); err != nil {
+		l.Close()
+		return err
+	}
+
+	// Delete old data
+	stopCleanup := s.startCleanup(ctx, cleanupInterval)
+	defer stopCleanup()
+
+	// Start API server in goroutine
+	apiErrCh := make(chan error, 1)
+	go func() {
+		apiErrCh <- s.apiServer.Serve(l)
+	}()
+
+	s.log.Info().Str("listen", s.cfg.API.Listen).Msg("Server started")
+
+	// Wait for shutdown or error
+	select {
+	case <-ctx.Done():
+		s.log.Info().Msg("Shutting down server")
+	case err := <-apiErrCh:
+		if err != nil && err != http.ErrServerClosed {
+			return fmt.Errorf("API server error: %w", err)
+		}
+	}
+	return nil
+}
+
+// start starts everything but the API.
+func (s *Server) start(ctx context.Context) error {
 	// Initialize backends
 	if err := s.backends.Initialize(ctx); err != nil {
 		return fmt.Errorf("failed to initialize backends: %w", err)
@@ -197,32 +264,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.listener.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start GitHub listener: %w", err)
 	}
-
-	// Delete old data
-	stopCleanup := s.startCleanup(ctx, cleanupInterval)
-	defer stopCleanup()
-
-	// Start API server in goroutine
-	apiErrCh := make(chan error, 1)
-	go func() {
-		apiErrCh <- s.apiServer.ListenAndServe()
-	}()
-
-	s.log.Info().Str("listen", s.cfg.API.Listen).Msg("Server started")
-
-	// Wait for shutdown or error
-	select {
-	case <-ctx.Done():
-		s.log.Info().Msg("Shutting down server")
-	case err := <-apiErrCh:
-		if err != nil && err != http.ErrServerClosed {
-			return fmt.Errorf("API server error: %w", err)
-		}
-	}
-
-	// Graceful shutdown. The cleanup must end before the store is closed.
-	stopCleanup()
-	return s.shutdown()
+	return nil
 }
 
 // startMaintain does the background work of the backends. The returned function
@@ -275,7 +317,8 @@ func (s *Server) startCleanup(ctx context.Context, interval time.Duration) (stop
 	}
 }
 
-func (s *Server) shutdown() error {
+// shutdown stops all parts, also if only some of them were started.
+func (s *Server) shutdown() {
 	s.log.Info().Msg("Starting graceful shutdown")
 
 	// Stop accepting new jobs
@@ -295,11 +338,10 @@ func (s *Server) shutdown() error {
 		s.log.Error().Err(err).Msg("Error shutting down API server")
 	}
 
-	// Close store
+	// Close store, which also lets another server use the database
 	if err := s.store.Close(); err != nil {
 		s.log.Error().Err(err).Msg("Error closing store")
 	}
 
 	s.log.Info().Msg("Shutdown complete")
-	return nil
 }

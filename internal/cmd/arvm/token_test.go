@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
@@ -60,7 +61,7 @@ func TestTokenCreate_BeforeFirstStart(t *testing.T) {
 
 func TestTokenCreate_WhileServerRuns(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.db")
-	s, err := store.New(dbPath)
+	s, err := store.NewLocked(dbPath, logging.New("fatal"))
 	if err != nil {
 		t.Fatal(err)
 	}

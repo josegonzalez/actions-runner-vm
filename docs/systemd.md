@@ -9,6 +9,7 @@ Release archives and the repository both contain a service file, `configs/system
 ```bash
 sudo install arvm arvmctl /usr/local/bin/
 sudo useradd --system --home-dir /var/lib/arvm --create-home arvm
+sudo chmod 750 /var/lib/arvm
 sudo mkdir -p /etc/arvm
 sudo cp config.yaml /etc/arvm/config.yaml
 sudo cp private-key.pem /etc/arvm/github-app.pem
@@ -16,7 +17,7 @@ sudo chown root:arvm /etc/arvm/config.yaml /etc/arvm/github-app.pem
 sudo chmod 640 /etc/arvm/config.yaml /etc/arvm/github-app.pem
 ```
 
-In the configuration, set `private_key_path` to `/etc/arvm/github-app.pem` and leave `data_dir` at its default, `/var/lib/arvm`. The service can only write to that directory.
+In the configuration, set `private_key_path` to `/etc/arvm/github-app.pem` and leave `data_dir` at its default, `/var/lib/arvm`. The service can only write to that directory. Its mode of 750 keeps other users out, who could otherwise [keep arvm from starting](configuration.md#storage).
 
 Then install and start the service:
 
