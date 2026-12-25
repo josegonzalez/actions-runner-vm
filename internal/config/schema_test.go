@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -826,6 +827,17 @@ func TestParse_ExcessiveAliases(t *testing.T) {
 	}
 }
 
+// cpuTime returns the CPU time that this process has used. Unlike the time on
+// the clock, it hardly depends on what else runs on the machine.
+func cpuTime(t *testing.T) time.Duration {
+	t.Helper()
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+}
+
 // The dashboard checks files of up to 1 MB from anyone who can reach it.
 func TestParse_Resources(t *testing.T) {
 	// numbered repeats a text with a number until it has the size
@@ -840,6 +852,12 @@ func TestParse_Resources(t *testing.T) {
 	for name := 'b'; name <= 'z'; name++ {
 		nested += fmt.Sprintf("x-%c: &%c [%s]\n", name, name, strings.Repeat(fmt.Sprintf("*%c, ", name-1), 10))
 	}
+
+	// The large files are 20 times the size of the small ones, so they take about
+	// 20 times as long, or 400 times if the time grows with the square of the
+	// size. Short times vary too much to compare them.
+	const maxGrowth, tooShort, maxTime = 100, 2 * time.Second, 30 * time.Second
+	small := map[string]time.Duration{}
 
 	for _, size := range []int{50 << 10, 1000 << 10} {
 		long := strings.Repeat("a", size*4/5)
@@ -864,12 +882,14 @@ func TestParse_Resources(t *testing.T) {
 			{"many lists", "json", `{"pools": [` + strings.Repeat("[], ", size/4) + `[]]}`, "more"},
 			{"valid labels", "yaml", "pools: [{labels: [" + numbered(size, "l%d, ") + "]}]", ""},
 		} {
-			t.Run(fmt.Sprintf("%s %s %d", tt.name, tt.format, size), func(t *testing.T) {
+			name := tt.name + " " + tt.format
+			t.Run(fmt.Sprintf("%s %d", name, size), func(t *testing.T) {
+				runtime.GC() // Not during the measurement, for earlier cases
 				var before, after runtime.MemStats
 				runtime.ReadMemStats(&before)
-				start := time.Now()
+				start := cpuTime(t)
 				_, err := Parse([]byte(tt.content), tt.format)
-				elapsed := time.Since(start)
+				used := cpuTime(t) - start
 				runtime.ReadMemStats(&after)
 
 				message := ""
@@ -883,9 +903,15 @@ func TestParse_Resources(t *testing.T) {
 					t.Errorf("Expected a short error, got %d bytes", len(message))
 				}
 				allocated := (after.TotalAlloc - before.TotalAlloc) >> 20
-				t.Logf("%s, %d MB", elapsed, allocated)
-				if elapsed > 30*time.Second {
-					t.Errorf("Expected it to be quick, took %s", elapsed)
+				t.Logf("%s of CPU time, %d MB", used, allocated)
+				limit := maxTime
+				if first, ok := small[name]; ok {
+					limit = min(limit, max(tooShort, maxGrowth*first))
+				} else {
+					small[name] = used
+				}
+				if used > limit {
+					t.Errorf("Expected at most %s of CPU time, got %s", limit, used)
 				}
 				if allocated > 1000 {
 					t.Errorf("Expected at most 1000 MB to be allocated, got %d", allocated)
