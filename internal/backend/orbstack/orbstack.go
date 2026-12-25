@@ -20,6 +20,26 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
+// DefaultArch is the architecture of a machine if the pool sets none.
+const DefaultArch = "amd64"
+
+var (
+	isolatedSetting = types.BackendSetting{
+		Name:        "isolated",
+		Description: "Runners cannot access files on the Mac or run commands on it.",
+		Default:     "true",
+		Bool:        true,
+	}
+	isolateNetworkSetting = types.BackendSetting{
+		Name:        "isolate_network",
+		Description: "Runners also cannot connect to servers on the Mac or to other Orbstack machines. Needs isolated, and defaults to the same value.",
+		Bool:        true,
+	}
+)
+
+// Settings are the backend settings that the configuration can contain.
+var Settings = []types.BackendSetting{isolatedSetting, isolateNetworkSetting}
+
 // Backend implements the Orbstack backend using the orb CLI.
 type Backend struct {
 	name           string
@@ -32,11 +52,11 @@ type Backend struct {
 // New creates a new Orbstack backend. Its machines are isolated unless the
 // settings say otherwise.
 func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
-	isolated, err := boolSetting(cfg.Settings, "isolated", true)
+	isolated, err := boolSetting(cfg.Settings, isolatedSetting, true)
 	if err != nil {
 		return nil, err
 	}
-	isolateNetwork, err := boolSetting(cfg.Settings, "isolate_network", isolated)
+	isolateNetwork, err := boolSetting(cfg.Settings, isolateNetworkSetting, isolated)
 	if err != nil {
 		return nil, err
 	}
@@ -53,15 +73,16 @@ func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
 	}, nil
 }
 
-// boolSetting parses a backend setting, which is def when it is not set.
-func boolSetting(settings map[string]string, key string, def bool) (bool, error) {
-	v := settings[key]
+// boolSetting parses a backend setting, which is def when it is not set and
+// has no default of its own.
+func boolSetting(settings map[string]string, setting types.BackendSetting, def bool) (bool, error) {
+	v := setting.Get(settings)
 	if v == "" {
 		return def, nil
 	}
 	enabled, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, fmt.Errorf("setting %s must be true or false, got %q", key, v)
+		return false, fmt.Errorf("setting %s must be true or false, got %q", setting.Name, v)
 	}
 	return enabled, nil
 }
@@ -116,10 +137,10 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	return instance, nil
 }
 
-// machineArch returns the architecture of a machine, which is amd64 by default.
+// machineArch returns the architecture of a machine, which is DefaultArch by default.
 func machineArch(spec types.InstanceSpec) string {
 	if spec.Arch == "" {
-		return "amd64"
+		return DefaultArch
 	}
 	return spec.Arch
 }

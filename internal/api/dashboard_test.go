@@ -563,6 +563,7 @@ pools:
   - name: linux
     backend: docker
     labels: [self-hosted]
+    instance: {image: ubuntu}
 `
 
 func TestDashboard_ConfigCheck(t *testing.T) {
@@ -583,6 +584,10 @@ func TestDashboard_ConfigCheck(t *testing.T) {
 	w = visit(srv, http.MethodPost, "/config", "", form("toml", "[github\napp_id = 1"))
 	checkStatus(t, w, http.StatusOK, "")
 	checkBody(t, w, "failed to parse TOML config")
+
+	w = visit(srv, http.MethodPost, "/config", "", form("yaml", strings.Replace(validConfig, "app_id: 1", "app_id: <b>", 1)+"databse: {}\n"))
+	checkStatus(t, w, http.StatusOK, "")
+	checkBody(t, w, "<div>databse: unknown setting, did you mean database?</div><div>github.app_id: must be a whole number</div>")
 
 	checkStatus(t, visit(srv, http.MethodPost, "/config", "", form("xml", "<config/>")), http.StatusBadRequest, "")
 

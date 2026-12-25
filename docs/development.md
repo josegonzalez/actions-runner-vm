@@ -24,6 +24,7 @@ Unit tests use fakes for GitHub and the backends, so they need no credentials an
 | `make fmt` | Format the code. |
 | `make vet` | Run `go vet`. |
 | `make lint` | Run [golangci-lint](https://golangci-lint.run/), which must be installed. |
+| `make generate` | Update the [configuration schema](#configuration-schema). |
 | `make clean` | Delete build output. |
 
 ## Integration tests
@@ -81,6 +82,20 @@ ARVM_IT_DOCKER_KATA_IMAGE=arvm-kata-test \
 make test-integration INTEGRATION_BACKENDS=docker
 ```
 
+## Configuration schema
+
+The [JSON Schema](configuration.md#editor-support) of the configuration file is generated from the types in `internal/config` and the `Settings` of each backend. Run this after you add or change a setting, and commit both copies of `config.schema.json`:
+
+```bash
+make generate
+```
+
+- A field's comment becomes the setting's description.
+- Its `jsonschema` tag says if it is required, and has its default, minimum and accepted values.
+- Rules that need more than a tag are in `internal/config/genschema`.
+
+The unit tests fail if the schema is out of date.
+
 ## Dashboard screenshots
 
 The screenshots in [the dashboard page](dashboard.md) are in `docs/images/dashboard`. To take them again after changing the dashboard, run:
@@ -101,8 +116,8 @@ Releases are cut from `main` by the Release workflow: Actions → Release → Ru
 
 1. runs the tests
 2. tags the tested commit with the next version, so a failed test run leaves no tag behind
-3. builds the Linux and macOS archives with [GoReleaser](https://goreleaser.com/) and publishes the release
-4. attests the archives
+3. builds the Linux and macOS archives with [GoReleaser](https://goreleaser.com/) and publishes the release, with the configuration schema
+4. attests the archives and the schema
 
 It does not run the integration tests. The integration workflow runs them for every push to `main`, so check that it passed first.
 

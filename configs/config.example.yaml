@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/josegonzalez/actions-runner-vm/main/configs/config.schema.json
 global:
   log_level: info
   # Defaults to /var/lib/arvm, which must exist. If this file is in

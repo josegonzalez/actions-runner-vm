@@ -452,7 +452,7 @@ type configPage struct {
 	Format  string
 	Config  string
 	Checked bool
-	Error   string
+	Errors  []string
 }
 
 func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
@@ -472,15 +472,18 @@ func (d *Dashboard) handleCheckConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := config.Parse([]byte(page.Config), page.Format)
 	if errors.Is(err, config.ErrUnsupportedFormat) {
 		page.Checked = false
-		page.Error = err.Error()
+		page.Errors = []string{err.Error()}
 		d.render(w, r, http.StatusBadRequest, "config", "Configuration check", "config", page)
 		return
 	}
 	if err == nil {
 		err = cfg.Validate()
 	}
-	if err != nil {
-		page.Error = err.Error()
+	var mismatch *config.CheckError
+	if errors.As(err, &mismatch) {
+		page.Errors = mismatch.Problems
+	} else if err != nil {
+		page.Errors = []string{err.Error()}
 	}
 	d.render(w, r, http.StatusOK, "config", "Configuration check", "config", page)
 }

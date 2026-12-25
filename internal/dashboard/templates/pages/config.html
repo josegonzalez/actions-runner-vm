@@ -2,7 +2,7 @@
 {{with .Data -}}
 <h1 class="h4 m-0">Configuration check</h1>
 <p class="m-0 text-secondary">Paste a configuration to parse and validate it, like <code>arvmctl config validate</code>. It is not saved, and files it names are not read.</p>
-{{if .Checked}}{{if .Error}}<div class="alert alert-danger m-0" role="alert" data-testid="result">{{.Error}}</div>{{else}}<div class="alert alert-success m-0" role="status" data-testid="result">Configuration is valid</div>{{end}}{{else if .Error}}<div class="alert alert-danger m-0" role="alert" data-testid="result">{{.Error}}</div>{{end}}
+{{if .Errors}}<div class="alert alert-danger m-0" role="alert" data-testid="result">{{range .Errors}}<div>{{.}}</div>{{end}}</div>{{else if .Checked}}<div class="alert alert-success m-0" role="status" data-testid="result">Configuration is valid</div>{{end}}
 <form method="post" action="/config" class="card m-0"><div class="card-body d-flex flex-column gap-3">
 <div>
 <label class="form-label" for="format">Format</label>

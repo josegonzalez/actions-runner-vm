@@ -164,3 +164,11 @@ func TestChainedWith(t *testing.T) {
 		t.Error("Expected runner in output")
 	}
 }
+
+func TestLevels(t *testing.T) {
+	for _, level := range Levels {
+		if want := strings.TrimSuffix(level, "ing"); parseLevel(level).String() != want {
+			t.Errorf("Expected the level %s, got %s", want, parseLevel(level))
+		}
+	}
+}

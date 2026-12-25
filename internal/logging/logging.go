@@ -78,6 +78,9 @@ func (l *Logger) WithJob(id int64) *Logger {
 	}
 }
 
+// Levels are the accepted log levels.
+var Levels = []string{"trace", "debug", "info", "warn", "warning", "error", "fatal"}
+
 func parseLevel(level string) zerolog.Level {
 	switch strings.ToLower(level) {
 	case "trace":
