@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -229,22 +230,31 @@ type output struct {
 // run writes the configuration and runs all checks.
 func (s *setup) run() *output {
 	s.t.Helper()
+	s.configure()
+	return s.check()
+}
+
+func (s *setup) configure() {
+	s.t.Helper()
 	s.write(s.config, fmt.Sprintf("%sgithub:\n  app_id: 5\n  installation_id: 1\n  api_url: %s/api/v3\n  scope: %s\n%sbackends:\n%spools:\n%s%s",
 		s.global, s.github.URL, s.scope, s.app, s.backends, s.pools, s.rest), 0o600)
-	return s.check()
+}
+
+func (s *setup) options(out io.Writer) Options {
+	opts := s.opts
+	opts.Out = out
+	opts.Load = func() (*config.Config, string, error) {
+		cfg, err := config.Load(s.config)
+		return cfg, s.config, err
+	}
+	return opts
 }
 
 // check runs all checks with the files as they are.
 func (s *setup) check() *output {
 	s.t.Helper()
 	var out bytes.Buffer
-	opts := s.opts
-	opts.Out = &out
-	opts.Load = func() (*config.Config, string, error) {
-		cfg, err := config.Load(s.config)
-		return cfg, s.config, err
-	}
-	problems, err := Run(s.t.Context(), opts)
+	problems, err := Run(s.t.Context(), s.options(&out))
 	if err != nil {
 		s.t.Fatal(err)
 	}

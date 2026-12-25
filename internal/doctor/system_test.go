@@ -1,11 +1,15 @@
 package doctor
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBackends(t *testing.T) {
@@ -35,14 +39,24 @@ func TestBackends_Unreachable(t *testing.T) {
 		{"incus-vm", "incus", ", project: p, remote: pi1", "incus --project p info pi1:"},
 		{"incus-container", "incus", "", "incus info"},
 		{"lxd", "lxc", "", "lxc info"},
+		{"lxd", "lxc", ", project: p, remote: pi1", "lxc --project p info pi1:"},
 	} {
 		s := newSetup(t)
 		s.backends = "  - {name: local, type: " + tt.kind + tt.more + "}\n"
-		s.tool(tt.tool, `case "$*" in *info*) echo "Error: The daemon is not started ($LC_ALL)" >&2; exit 1;; esac
+		s.tool(tt.tool, `echo "$*" >>`+filepath.Join(s.home, "args")+`; case "$*" in *info*) echo "Error: The daemon is not started ($LC_ALL)" >&2; exit 1;; esac
 echo "Client version: 6.0.4"; echo "Server version: unreachable"`)
 		o := s.run()
 		o.expect(Warning, "backend local", "the server cannot be reached: The daemon is not started (C)", "Find the reason with: "+tt.reason+". ")
 		o.only("backend local")
+		remote := ""
+		if strings.Contains(tt.more, "remote") {
+			remote = "--project p version pi1:\n--project p info pi1:\n"
+		} else {
+			remote = "version\ninfo\n"
+		}
+		if args, err := os.ReadFile(filepath.Join(s.home, "args")); err != nil || string(args) != remote {
+			t.Errorf("Expected the commands %q of %s, got %q, %v", remote, tt.tool, args, err)
+		}
 
 		// It was only away for a moment
 		s.tool(tt.tool, `echo "Server version: unreachable"`)
@@ -217,5 +231,44 @@ func TestSleep(t *testing.T) {
 func TestSleep_Linux(t *testing.T) {
 	if o := newSetup(t).run(); len(o.find("sleep")) != 0 {
 		t.Errorf("Expected no line on Linux, got:\n%s", o.text)
+	}
+}
+
+// Nothing stays behind if the checks are stopped or a command keeps running.
+func TestRun_DeletesTemporaryFiles(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		s := newSetup(t)
+		t.Setenv("INCUS_CONF", "")
+		tmp := t.TempDir()
+		t.Setenv("TMPDIR", tmp)
+		started := filepath.Join(s.bin, "started")
+		s.backends = "  - {name: local, type: incus-vm}\n"
+		s.tool("incus", "/bin/sleep 20 &\necho x >"+started+"\nexec /bin/sleep 20")
+		ctx, cancel := context.WithCancel(t.Context())
+		if stopped {
+			go func() {
+				defer cancel()
+				for ctx.Err() == nil {
+					if _, err := os.Stat(started); err == nil {
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+		} else {
+			s.opts.Limit = 2 * time.Second
+		}
+		s.configure()
+		_, err := Run(ctx, s.options(io.Discard))
+		cancel()
+		if stopped != errors.Is(err, errStopped) {
+			t.Errorf("Expected an error only if the checks were stopped, got %v", err)
+		}
+		if _, err := os.Stat(started); err != nil {
+			t.Errorf("Expected incus to run, got %v", err)
+		}
+		if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+			t.Errorf("Expected nothing to be left (stopped: %v), got %v, %v", stopped, left, err)
+		}
 	}
 }

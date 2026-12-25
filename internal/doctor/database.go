@@ -43,7 +43,7 @@ func databaseFile(path string) (string, error) {
 	}
 	for range 40 {
 		if path == "" || strings.HasSuffix(path, "/") || strings.HasSuffix(path, "/.") || strings.HasSuffix(path, "/..") || path == "." || path == ".." {
-			return "", fmt.Errorf("database.path must be a file, but %q is a directory", path)
+			return "", errors.New("database.path must be a file, but is a directory")
 		}
 		target, err := os.Readlink(path)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
@@ -97,7 +97,7 @@ func tryOptions(path, file string) error {
 	}
 	s, err := store.New(memory)
 	if err != nil {
-		return err
+		return errors.New("SQLite does not accept its options") // The error has them
 	}
 	return s.Close()
 }

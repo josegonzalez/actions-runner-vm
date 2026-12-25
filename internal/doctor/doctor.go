@@ -3,17 +3,24 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"os/user"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
 const (
@@ -25,6 +32,10 @@ const (
 
 	// checkLimit is how long each check may take.
 	checkLimit = 10 * time.Second
+	// cleanLimit is how long the end waits for checks that were left behind, so that
+	// they delete temporary files. The output of a stopped command can stay open for
+	// 5 seconds.
+	cleanLimit = 7 * time.Second
 	// stopLimit is how long a check may take to end after that. It is then left
 	// behind, since a command or file system may never answer.
 	stopLimit = time.Second
@@ -79,6 +90,8 @@ type Options struct {
 	Euid    func() int                       // The user that runs the checks
 	Free    func(dir string) (uint64, error) // Free bytes for this user
 	Now     func() time.Time
+	Lookup  func(name string) (*user.User, error)
+	Owner   func(path string, info fs.FileInfo) (uid int, mode fs.FileMode)
 	Limit   time.Duration // For each check
 }
 
@@ -100,6 +113,7 @@ type doctor struct {
 	inspector    *github.Inspector
 	installation *github.Installation
 
+	running          sync.WaitGroup // Checks, also those that were left behind
 	width            int
 	failed           map[string]bool // Checks that found a problem or were skipped
 	problems, warned int
@@ -110,9 +124,13 @@ type doctor struct {
 func Run(ctx context.Context, opts Options) (problems int, err error) {
 	d := &doctor{Options: opts, quiet: logging.NewWithOutput("fatal", io.Discard), failed: map[string]bool{}}
 	d.setDefaults()
+	defer d.wait()
 
 	first := d.configurationCheck()
 	found := d.try(ctx, first)
+	if ctx.Err() != nil {
+		return 0, errStopped
+	}
 	checks := d.checks(found[0].Status == OK)
 	for _, c := range append(checks, first) {
 		d.width = max(d.width, len([]rune(d.clean(c.name))))
@@ -122,12 +140,31 @@ func Run(ctx context.Context, opts Options) (problems int, err error) {
 		return d.problems, err
 	}
 	for _, c := range checks {
-		if err := d.report(c, d.try(ctx, c)); err != nil {
+		found := d.try(ctx, c)
+		if ctx.Err() != nil {
+			return d.problems, errStopped
+		}
+		if err := d.report(c, found); err != nil {
 			return d.problems, err
 		}
 	}
 	_, err = fmt.Fprintf(d.Out, "\n%s\n%s, %s\n", privacy, count(d.problems, "problem"), count(d.warned, "warning"))
 	return d.problems, err
+}
+
+var errStopped = errors.New("stopped before all checks were done")
+
+// wait waits for the checks that were left behind.
+func (d *doctor) wait() {
+	done := make(chan struct{})
+	go func() {
+		d.running.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(cleanLimit):
+	}
 }
 
 // try runs a check, unless one that it needs has failed.
@@ -141,7 +178,9 @@ func (d *doctor) try(ctx context.Context, c check) []Result {
 	ctx, cancel := context.WithTimeout(ctx, d.Limit)
 	defer cancel()
 	done := make(chan []Result, 1)
+	d.running.Add(1)
 	go func() {
+		defer d.running.Done()
 		defer func() {
 			if p := recover(); p != nil {
 				done <- []Result{problem(fmt.Sprintf("the check failed: %v", p), "Report this at "+issues)}
@@ -227,6 +266,12 @@ func (d *doctor) setDefaults() {
 	if d.Free == nil {
 		d.Free = freeSpace
 	}
+	if d.Lookup == nil {
+		d.Lookup = user.Lookup
+	}
+	if d.Owner == nil {
+		d.Owner = func(_ string, info fs.FileInfo) (int, fs.FileMode) { return uidOf(info), info.Mode().Perm() }
+	}
 	if d.Program == "" {
 		d.Program = "arvm"
 	}
@@ -246,9 +291,50 @@ func (d *doctor) arguments(config string, args ...string) []string {
 	return words
 }
 
-// asUser returns a shell command that runs the checks as another user.
-func (d *doctor) asUser(name, config string) string {
-	return d.shell(append([]string{"sudo", "-H", "-u", name}, d.arguments(config, "doctor")...)...)
+// asUser returns a shell command that runs the checks as another user. There is
+// none if someone else than root and that user could replace the program or the
+// configuration.
+func (d *doctor) asUser(uid int, config string) string {
+	paths := []string{d.Program}
+	if !filepath.IsAbs(d.Program) {
+		return "" // The shell looks for it in PATH
+	}
+	if config != "" {
+		paths = append(paths, config)
+	}
+	for _, path := range paths {
+		if d.onlyBy(absolute(path), uid) != nil {
+			return ""
+		}
+	}
+	return d.shell(append([]string{"sudo", "-H", "-u", sudoName(uid)}, d.arguments(config, "doctor")...)...)
+}
+
+// asService is asUser for the user of the service in the docs, if there is one.
+func (d *doctor) asService(config string) string {
+	u, err := d.Lookup(serviceUser)
+	if err != nil {
+		return ""
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return ""
+	}
+	return d.asUser(uid, config)
+}
+
+// onlyBy returns an error if a user other than root and uid can change a file or
+// something on the way to it. The file does not need to exist, but its directory
+// does.
+func (d *doctor) onlyBy(path string, uid int) error {
+	_, err := store.ResolvePath(path, func(path string, info fs.FileInfo) error {
+		owner, mode := d.Owner(path, info)
+		if owner != 0 && owner != uid || mode&0o022 != 0 {
+			return errForeign
+		}
+		return nil
+	})
+	return err
 }
 
 const runAsServer = "Run this as the user of the server"
@@ -259,7 +345,7 @@ func (d *doctor) otherUser(config string) string {
 	if d.me() == serviceUser {
 		return "Let " + serviceUser + " read the file"
 	}
-	return suchAs(runAsServer, d.asUser(serviceUser, config)) + ". If that is " + who(d.Euid()) + ", let it read the file"
+	return suchAs(runAsServer, d.asService(config)) + ". If that is " + who(d.Euid()) + ", let it read the file"
 }
 
 // suchAs adds a command to an advice, if there is one.

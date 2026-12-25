@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"runtime"
+	"slices"
+	"syscall"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/doctor"
@@ -38,7 +41,13 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		program = "arvm"
 	}
-	problems, err := doctor.Run(context.Background(), doctor.Options{
+	// The checks delete their temporary files when they are stopped. A second signal
+	// ends the program at once
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
+	defer stop()
+	context.AfterFunc(ctx, stop)
+
+	problems, err := doctor.Run(ctx, doctor.Options{
 		Load: func() (*config.Config, string, error) {
 			cfg, path, err := loadConfig(cmd)
 			if err != nil {
@@ -61,4 +70,10 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("doctor found %d problems", problems)
 	}
 	return nil
+}
+
+// stopSignals returns the signals that stop the checks. A program such as nohup can
+// ignore some of them, which stays so.
+func stopSignals() []os.Signal {
+	return slices.DeleteFunc([]os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}, signal.Ignored)
 }

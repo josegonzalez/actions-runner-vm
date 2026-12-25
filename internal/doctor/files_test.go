@@ -3,7 +3,9 @@ package doctor
 import (
 	"database/sql"
 	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -33,9 +35,17 @@ func TestFiles_HomeNotWritable(t *testing.T) {
 	s.run()
 	s.chmod(s.home, 0o500)
 	o := s.check()
-	o.expect(Problem, "data directory", "may not create it in "+s.home, "sudo install -d -m 700 -o ")
+	dir := filepath.Join(s.home, ".local/share/arvm")
+	found := o.expect(Problem, "data directory", "may not create it in "+s.home)
+	command := "chmod u+rwx " + s.home + " && install -d -m 700 " + dir
+	if want := "Create it for the user that runs the server, such as: " + command; found.fix != want {
+		t.Errorf("Expected %s, got %s", want, found.fix)
+	}
 	o.expect(Skipped, "database")
 	o.only("data directory", "database")
+
+	s.shell(command)
+	s.check().expect(OK, "data directory", dir)
 }
 
 func TestFiles_LinkToNothing(t *testing.T) {
@@ -52,7 +62,10 @@ func TestFiles_DataDirInFile(t *testing.T) {
 	dir := filepath.Join(s.home, "data dir")
 	s.global = "global: {data_dir: '" + dir + "'}\n"
 	o := s.run()
-	o.expect(Problem, "data directory", dir+" does not exist", "'"+dir+"'")
+	fix := o.expect(Problem, "data directory", dir+" does not exist").fix
+	if want := "install -d -m 700 '" + dir + "'"; os.Geteuid() != 0 && !strings.HasSuffix(fix, "such as: "+want) {
+		t.Errorf("Expected %s, got %s", want, fix)
+	}
 	o.expect(Skipped, "database")
 	o.expect(OK, "disk")
 
@@ -65,6 +78,21 @@ func TestFiles_DataDirInFile(t *testing.T) {
 		s.chmod(dir, 0o500)
 		s.check().expect(Problem, "data directory", "may not write to "+dir, "Run: chmod u+rwx '"+dir+"'")
 	}
+}
+
+// shell runs a command that a fix has.
+func (s *setup) shell(command string) {
+	s.t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		s.t.Fatalf("%s: %v: %s", command, err, out)
+	}
+}
+
+// closed ignores that everyone can write to a directory such as /tmp.
+func closed(_ string, info fs.FileInfo) (int, fs.FileMode) {
+	return uidOf(info), info.Mode().Perm() &^ 0o022
 }
 
 // outside moves the configuration out of the user's config directory, so that
@@ -266,8 +294,18 @@ func TestDatabase_Files(t *testing.T) {
 			}
 			path := s.write(filepath.Join(dir, "state.db"+suffix), "", mode)
 			o := s.run()
-			o.expect(Problem, "database", path, "chmod")
+			want := "Run: chmod u+rw " + path
+			if suffix == ".lock" {
+				want = "Stop arvm, then run: rm -f " + path
+			}
+			if fix := o.expect(Problem, "database", path).fix; fix != want {
+				t.Errorf("Expected %s, got %s", want, fix)
+			}
 			o.only("database")
+			if suffix == ".lock" {
+				s.shell("rm -f " + path)
+				s.check().only()
+			}
 		})
 	}
 }
@@ -376,6 +414,7 @@ func TestFiles_Root(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.opts.Euid = func() int { return 0 }
+	s.opts.Owner = closed
 	me, sudo := testUser()
 	o := s.run()
 	o.expect(Warning, "data directory", "belongs to "+me, "runs as root", sudo+" /opt/arvm doctor --config ")
@@ -453,6 +492,7 @@ func TestFiles_SharedDirectories(t *testing.T) {
 
 func TestCreate(t *testing.T) {
 	d := &doctor{Options: newSetup(t).opts}
+	d.setDefaults()
 	d.Euid = os.Geteuid
 	if got := d.create("/srv/arvm-doctor-test", "global.data_dir"); !strings.HasSuffix(got, " /srv/arvm-doctor-test") {
 		t.Errorf("Expected a command for the directory, got %s", got)
@@ -622,6 +662,7 @@ func TestDatabase_NotOpenedAsRoot(t *testing.T) {
 	notRoot(t)
 	s := newSetup(t)
 	s.opts.Euid = func() int { return 0 }
+	s.opts.Owner = closed
 	dir := filepath.Join(s.home, "db")
 	file := s.write(filepath.Join(dir, "state.db"), "no database, but a text", 0o600)
 	s.rest += "database: {path: " + file + "}\n"
@@ -643,6 +684,7 @@ func TestUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := s.write(filepath.Join(s.home, "state.db"), "", 0o600)
+	s.opts.Owner = closed
 	_, sudo := testUser()
 	for path, want := range map[string]string{
 		"/etc/hosts":               "",
@@ -674,11 +716,13 @@ func TestUserWithoutName(t *testing.T) {
 		t.Skip("the user exists")
 	}
 	d := &doctor{Options: newSetup(t).opts}
+	d.Owner = func(string, fs.FileInfo) (int, fs.FileMode) { return 0, 0o755 } // Others can write to /opt on some systems
+	d.setDefaults()
 	d.Euid = func() int { return uid }
 	if got, want := d.install("/x"), "sudo install -d -m 700 -o 54321 /x"; got != want {
 		t.Errorf("Expected %s, got %s", want, got)
 	}
-	if got, want := d.asUser(sudoName(uid), "/c"), "sudo -H -u '#54321' /opt/arvm doctor --config /c"; got != want {
+	if got, want := d.asUser(uid, "/c"), "sudo -H -u '#54321' /opt/arvm doctor --config /c"; got != want {
 		t.Errorf("Expected %s, got %s", want, got)
 	}
 	if got := who(uid); got != "user 54321" {
@@ -690,22 +734,183 @@ func TestDeniedFiles_OfOthers(t *testing.T) {
 	notRoot(t)
 	s := newSetup(t)
 	d := &doctor{Options: s.opts}
-	d.Euid = os.Geteuid
+	d.setDefaults()
 	info, err := os.Stat("/etc/hosts") // Belongs to root
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(s.home, "db")
-	file := s.write(filepath.Join(dir, "state.db"), "", 0o600)
-	change := "sudo chown -h " + d.me() + " " + file
-	if fix := d.deniedFiles(info, true, os.ErrPermission, file).Fix; !strings.HasSuffix(fix, change) {
-		t.Errorf("Expected %s, got %s", change, fix)
+	file := s.write(filepath.Join(s.home, "db", "state.db"), "", 0o600)
+	want := "stop arvm and change the owner to " + who(d.Euid()) + " for: " + file + ", " + file + "-wal"
+	if fix := d.deniedFiles(info, true, os.ErrPermission, file, file+"-wal").Fix; !strings.HasSuffix(fix, want) || strings.Contains(fix, "chown") {
+		t.Errorf("Expected %s and no command, got %s", want, fix)
 	}
-	if fix := d.deniedFiles(info, false, os.ErrPermission, file).Fix; strings.Contains(fix, "chown") {
-		t.Errorf("Expected no command for a file with several names, got %s", fix)
+}
+
+// Another user could replace a directory between the checks and a command with sudo.
+func TestInstall(t *testing.T) {
+	const me, other = 54321, 54322 // Not the user of the tests
+	for _, tt := range []struct {
+		name   string
+		euid   int
+		owner  int // Of the directory in which the new one is
+		parent int // Of the directory above it
+		mode   fs.FileMode
+		want   string
+	}{
+		{"only root", me, 0, 0, 0o755, "sudo install -d -m 700 -o "},
+		{"others can write", me, 0, 0, 0o777, ""},
+		{"of the group", me, 0, 0, 0o775, ""},
+		{"another user", me, other, 0, 0o755, ""},
+		{"another user above", me, 0, other, 0o755, ""},
+		{"this user above", me, 0, me, 0o755, ""},
+	} {
+		s := newSetup(t)
+		dir := filepath.Join(s.home, "a", "b")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		home, err := filepath.EvalSymlinks(s.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &doctor{Options: s.opts}
+		d.Euid = func() int { return tt.euid }
+		d.Owner = func(path string, _ fs.FileInfo) (int, fs.FileMode) {
+			switch path {
+			case filepath.Join(home, "a", "b"):
+				return tt.owner, tt.mode
+			case filepath.Join(home, "a"):
+				return tt.parent, 0o755
+			}
+			return 0, 0o755
+		}
+		d.setDefaults()
+		got := d.install(filepath.Join(dir, "new", "arvm"))
+		if tt.want == "" && got != "" || !strings.HasPrefix(got, tt.want) {
+			t.Errorf("%s: expected %q, got %q", tt.name, tt.want, got)
+		}
 	}
-	s.chmod(dir, 0o770)
-	if fix := d.deniedFiles(info, true, os.ErrPermission, file).Fix; strings.Contains(fix, "chown") {
-		t.Errorf("Expected no command in a directory that others can change, got %s", fix)
+
+	s := newSetup(t)
+	d := &doctor{Options: s.opts}
+	d.Euid = os.Geteuid
+	d.setDefaults()
+	dir := filepath.Join(s.home, "x", "arvm")
+	want := "install -d -m 700 " + dir
+	if os.Geteuid() == 0 {
+		// The temporary directory is open for others on Linux
+		d.Owner = func(string, fs.FileInfo) (int, fs.FileMode) { return 0, 0o777 }
+		want = ""
+	}
+	if got := d.install(dir); got != want {
+		t.Errorf("Expected %q in a directory of this user, got %q", want, got)
+	}
+	d.Owner = func(string, fs.FileInfo) (int, fs.FileMode) { return 0, 0o777 }
+	want = "Create a directory that only arvm uses, for example in /var/lib, and set global.data_dir to a path in it"
+	if got := d.ownDir("global.data_dir"); got != want {
+		t.Errorf("Expected %s, got %s", want, got)
+	}
+}
+
+// sudo must not start a program that someone else can replace.
+func TestAsUser(t *testing.T) {
+	owners := map[string]int{}
+	modes := map[string]fs.FileMode{}
+	d := &doctor{Options: newSetup(t).opts}
+	d.Owner = func(path string, _ fs.FileInfo) (int, fs.FileMode) { return owners[path], 0o755 | modes[path] }
+	d.setDefaults()
+	want := d.asUser(1000, "/etc/hosts")
+	if !strings.HasSuffix(want, " /opt/arvm doctor --config /etc/hosts") {
+		t.Fatalf("Expected a command, got %q", want)
+	}
+	etc, err := filepath.EvalSymlinks("/etc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/opt", etc, etc + "/hosts"} {
+		owners[path] = 1000
+		if got := d.asUser(1000, "/etc/hosts"); got != want {
+			t.Errorf("Expected %s if %s belongs to that user, got %q", want, path, got)
+		}
+		owners[path] = 1001
+		if got := d.asUser(1000, "/etc/hosts"); got != "" {
+			t.Errorf("Expected no command if %s belongs to another user, got %s", path, got)
+		}
+		delete(owners, path)
+		modes[path] = 0o020
+		if got := d.asUser(1000, "/etc/hosts"); got != "" {
+			t.Errorf("Expected no command if a group can change %s, got %s", path, got)
+		}
+		delete(modes, path)
+	}
+	d.Program = "arvm"
+	if got := d.asUser(1000, "/etc/hosts"); got != "" {
+		t.Errorf("Expected no command for a program in PATH, got %s", got)
+	}
+}
+
+func TestLockFile_LinkedDirectory(t *testing.T) {
+	notRoot(t)
+	s := newSetup(t)
+	d := &doctor{Options: s.opts}
+	d.setDefaults()
+	s.write(filepath.Join(s.home, "real", "state.db.lock"), "", 0)
+	link := filepath.Join(s.home, "link")
+	if err := os.Symlink("real", link); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.lockFile(filepath.Join(link, "state.db.lock")); got == nil || got.Fix != "Stop arvm and remove the file" {
+		t.Errorf("Expected no command through a link, got %+v", got)
+	}
+}
+
+// doctor runs the definitions of a database on its copy in memory.
+func TestDatabase_SecondStatement(t *testing.T) {
+	for _, suffix := range []string{"; ATTACH DATABASE 'FILE' AS other", "; CREATE TABLE second (id TEXT)", ";\nSELECT 1"} {
+		s := newSetup(t)
+		db, dir := s.database(s.server(), 0)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		other := filepath.Join(s.home, "created")
+		change, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		change.SetMaxOpenConns(1)
+		for _, command := range []string{"CREATE TABLE extra (id TEXT)", "PRAGMA writable_schema = ON"} {
+			if _, err := change.Exec(command); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result, err := change.Exec("UPDATE sqlite_master SET sql = sql || ? WHERE name = 'extra'", strings.ReplaceAll(suffix, "FILE", other))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); n != 1 || err != nil {
+			t.Fatalf("Expected one changed definition, got %d, %v", n, err)
+		}
+		if err := change.Close(); err != nil {
+			t.Fatal(err)
+		}
+		o := s.run()
+		o.expect(Problem, "database", "malformed database schema (extra)")
+		if _, err := os.Lstat(other); !os.IsNotExist(err) {
+			t.Errorf("Expected no other file, got %v", err)
+		}
+	}
+}
+
+// Options can have a password, for example of a driver for encrypted files.
+func TestDatabase_OptionsAreNotPrinted(t *testing.T) {
+	for _, path := range []string{"DB?_pragma=key('hunter2')(", "file:DB?vfs=hunter2&x=", "DB?_txlock=hunter2", ":memory:?_txlock=hunter2", "file:DB/?x=hunter2", "file://hunter2DB"} {
+		s := newSetup(t)
+		s.write(filepath.Join(s.home, "db", "x"), "", 0o600)
+		s.rest += "database: {path: \"" + strings.ReplaceAll(path, "DB", filepath.Join(s.home, "db", "state.db")) + "\"}\n"
+		o := s.run()
+		o.expect(Problem, "database", "database.path")
+		if strings.Contains(o.text, "hunter2") {
+			t.Errorf("Expected no value of %s in:\n%s", path, o.text)
+		}
 	}
 }

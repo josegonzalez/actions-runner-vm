@@ -75,7 +75,10 @@ func (d *doctor) backend(ctx context.Context, b config.BackendConfig) Result {
 // backendFix returns what to do if a backend cannot be used, with a command that
 // says why.
 func (d *doctor) backendFix(b config.BackendConfig) string {
-	var project []string
+	var project, remote []string
+	if b.Remote != "" {
+		remote = []string{b.Remote + ":"}
+	}
 	if b.Project != "" {
 		project = []string{"--project", b.Project}
 	}
@@ -101,12 +104,9 @@ func (d *doctor) backendFix(b config.BackendConfig) string {
 		}
 		needs = fmt.Sprintf("Its runtimes must include %s. %s", runtime, needs)
 	case types.BackendLXD:
-		command = slices.Concat([]string{"lxc"}, project, []string{"info"})
+		command = slices.Concat([]string{"lxc"}, project, []string{"info"}, remote)
 	default:
-		command = slices.Concat([]string{"incus"}, project, []string{"info"})
-		if b.Remote != "" {
-			command = append(command, b.Remote+":")
-		}
+		command = slices.Concat([]string{"incus"}, project, []string{"info"}, remote)
 	}
 	line := d.shell(command...)
 	if line == "" {

@@ -150,7 +150,7 @@ func (d *doctor) canUse(dir, setting string) *Result {
 	if uid := uidOf(info); d.Euid() == 0 && uid != 0 && d.firecracker() == nil {
 		r := warning(
 			fmt.Sprintf("%s belongs to %s, but this command runs as root, so it cannot tell what %s may read and write", dir, who(uid), who(uid)),
-			suchAs(runAsServer, d.asUser(sudoName(uid), d.path)),
+			suchAs(runAsServer, d.asUser(uid, d.path)),
 		)
 		return &r
 	}
@@ -174,7 +174,9 @@ func (d *doctor) canCreate(dir, setting string) *Result {
 	if !info.IsDir() {
 		return refuse(fmt.Sprintf("%s cannot be created, since %s is not a directory", dir, parent), "Set another path in the configuration")
 	}
-	if err := syscall.Access(parent, writable|searchable); err != nil {
+	if err := syscall.Access(parent, writable|searchable); errors.Is(err, syscall.EROFS) {
+		return refuse(parent+" is on a file system that is read-only", readOnlyFix)
+	} else if err != nil {
 		return refuse(fmt.Sprintf("%s does not exist, and %s may not create it in %s: %v", dir, who(d.Euid()), parent, err), d.create(dir, setting))
 	}
 	return nil
@@ -189,39 +191,61 @@ var sharedDirs = []string{
 
 // create returns how to create the missing directory of a setting for this user.
 func (d *doctor) create(dir, setting string) string {
-	if slices.Contains(sharedDirs, filepath.Clean(absolute(dir))) {
+	dir = absolute(dir)
+	if short := strings.TrimRight(dir, "/"); short != "" {
+		dir = short
+	}
+	if slices.Contains(sharedDirs, filepath.Clean(dir)) {
 		return d.ownDir(setting)
 	}
-	return suchAs("Create it for the user that runs the server", d.install(absolute(dir)))
+	if command := d.install(dir); command != "" {
+		return "Create it for the user that runs the server, such as: " + command
+	}
+	return d.ownDir(setting)
 }
 
+// install returns a command that creates a missing directory for this user. It only
+// has sudo if nobody but root can change something on the way to the directory. If
+// this user can create it, it needs none. Otherwise there is no command.
 func (d *doctor) install(dir string) string {
-	return d.shell("sudo", "install", "-d", "-m", "700", "-o", d.me(), dir)
+	parent, info, err := nearest(dir)
+	if err != nil || filepath.Clean(dir) != dir || isLink(dir) || !info.IsDir() {
+		return ""
+	}
+	if d.onlyBy(parent, 0) == nil {
+		return d.shell("sudo", "install", "-d", "-m", "700", "-o", d.me(), dir)
+	}
+	if uid := uidOf(info); uid == 0 || uid != d.Euid() || isLink(parent) {
+		return ""
+	}
+	command := d.shell("install", "-d", "-m", "700", dir)
+	if command != "" && syscall.Access(parent, writable|searchable) != nil {
+		return d.shell("chmod", "u+rwx", parent) + " && " + command
+	}
+	return command
 }
 
 // ownDir returns how to give arvm a directory that nothing else uses.
 func (d *doctor) ownDir(setting string) string {
-	parent, value := "/var/lib/", ""
+	parent := "/var/lib"
 	if d.GOOS == "darwin" {
-		parent = "/usr/local/var/"
+		parent = "/usr/local/var"
 	}
 	for _, name := range []string{"arvm", "arvm-data", "arvm-data-2", "arvm-data-3"} {
-		if _, err := os.Lstat(parent + name); errors.Is(err, fs.ErrNotExist) {
-			value = parent + name
+		dir := parent + "/" + name
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		command := d.install(dir)
+		if command == "" {
 			break
 		}
+		if setting == databaseSetting {
+			dir += "/state.db"
+		}
+		return "Create a directory that only arvm uses, such as: " + command + ". Then set " + setting + " to " + dir
 	}
-	command := ""
-	if value != "" {
-		command = d.install(value)
-	}
-	if command == "" {
-		return "Create a directory that only arvm uses, and set " + setting + " to a path in it"
-	}
-	if setting == databaseSetting {
-		value += "/state.db"
-	}
-	return "Create a directory that only arvm uses, such as: " + command + ". Then set " + setting + " to " + value
+	return "Create a directory that only arvm uses, for example in " + parent + ", and set " + setting + " to a path in it"
 }
 
 // nearest returns the nearest parent of a path that exists, or the path itself.
@@ -250,7 +274,7 @@ func (d *doctor) deniedDir(dir, setting string, info fs.FileInfo, err error) *Re
 	uid, me := uidOf(info), who(d.Euid())
 	if uid != d.Euid() {
 		fix := d.ownDir(setting)
-		if command := d.asUser(sudoName(uid), d.path); command != "" {
+		if command := d.asUser(uid, d.path); command != "" {
 			fix = fmt.Sprintf("If the server runs as %s, use: %s. Otherwise: %s", who(uid), command, fix)
 		}
 		return refuse(fmt.Sprintf("%s may not write to %s, which belongs to %s", me, dir, who(uid)), fix)
@@ -283,30 +307,23 @@ func (d *doctor) deniedFiles(info fs.FileInfo, plain bool, err error, paths ...s
 	}
 
 	var fixes []string
-	if command := d.asUser(sudoName(uid), d.path); command != "" {
+	if command := d.asUser(uid, d.path); command != "" {
 		fixes = append(fixes, fmt.Sprintf("If the server runs as %s, use: %s", who(uid), command))
 	}
-	change := fmt.Sprintf("If it runs as %s, change the owner of the files", me)
-	command := d.shell(append([]string{"sudo", "chown", "-h", d.me()}, paths...)...)
-	if plain && command != "" && d.isPrivate(dirOf(paths[0])) {
-		change += ": " + command
+	// A command with sudo could change another file, since this user can replace these
+	names := make([]string, len(paths))
+	for i, path := range paths {
+		names[i] = d.clean(path)
 	}
-	return refuse(fmt.Sprintf("%s may not read and write %s, which belongs to %s", me, paths[0], who(uid)),
-		strings.Join(append(fixes, change), ". "))
-}
-
-// isPrivate reports whether a directory belongs to this user and only this user
-// can change what is in it.
-func (d *doctor) isPrivate(dir string) bool {
-	info, err := os.Stat(dir)
-	return err == nil && uidOf(info) == d.Euid() && info.Mode().Perm()&0o022 == 0
+	fixes = append(fixes, fmt.Sprintf("If it runs as %s, stop arvm and change the owner to %s for: %s", me, me, strings.Join(names, ", ")))
+	return refuse(fmt.Sprintf("%s may not read and write %s, which belongs to %s", me, paths[0], who(uid)), strings.Join(fixes, ". "))
 }
 
 const databaseSetting = "database.path"
 
 func (d *doctor) database(ctx context.Context, file string) Result {
 	if err := tryOptions(d.cfg.Database.Path, file); err != nil {
-		return problem(fmt.Sprintf("arvm cannot use database.path: %v", err), "Remove the options from database.path. See "+docs+"configuration.md#storage")
+		return problem(fmt.Sprintf("arvm cannot use database.path: %v", err), "Correct the options in database.path, or remove them. See "+docs+"configuration.md#storage")
 	}
 	if file == "" {
 		return ok("only in memory")
@@ -408,15 +425,13 @@ func (d *doctor) lockFile(path string) *Result {
 		return refuse(path+" is not a regular file", "Remove it while arvm is stopped. arvm creates a new one")
 	}
 	if err := syscall.Access(path, readable); err != nil {
-		fix := "Let " + d.me() + " read the file"
-		words := []string{"chmod", "644", path}
-		own := uidOf(info) == d.Euid()
-		if !own {
-			words = append([]string{"sudo"}, words...)
-		}
+		// Nothing is in it, and arvm creates a new one that it can read
+		fix := "Stop arvm and remove the file"
 		dir := dirOf(path)
-		if command := d.shell(words...); command != "" && isPlain(info) && !isLink(dir) && (own || d.isPrivate(dir)) {
-			fix = "Run: " + command
+		if info, err := os.Stat(dir); err == nil && uidOf(info) == d.Euid() && !isLink(dir) {
+			if command := d.shell("rm", "-f", path); command != "" {
+				fix = "Stop arvm, then run: " + command
+			}
 		}
 		return refuse(fmt.Sprintf("%s may not read %s: %v", who(d.Euid()), path, err), fix)
 	}
@@ -465,7 +480,7 @@ func (d *doctor) untrusted(file string) *Result {
 	}
 	advice := fmt.Sprintf("If the server runs as root, make sure that only root can change %s and the directories above it", dirOf(file))
 	if server != 0 {
-		advice = suchAs(runAsServer, d.asUser(sudoName(server), d.path))
+		advice = suchAs(runAsServer, d.asUser(server, d.path))
 	}
 	r := skipped("%v. %s", err, advice)
 	return &r

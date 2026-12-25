@@ -10,7 +10,10 @@ import (
 	"io/fs"
 	"math/big"
 	"net"
+	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +88,7 @@ func TestConfiguration_Problems(t *testing.T) {
 		}, nil},
 		{"port in use", func(s *setup) { s.rest = "api: {listen: '" + inUse.Addr().String() + "'}\n" }, nil},
 		{"every address", func(s *setup) { s.rest = "api: {listen: ':0'}\n" }, nil},
-		{"no port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1'}\n" }, []string{"cannot listen on 127.0.0.1: ", "missing port"}},
+		{"no port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1'}\n" }, []string{"api.listen is not an address with a port"}},
 		{"unknown port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1:no-such-port'}\n" }, []string{"no-such-port", "api.listen"}},
 		{"address of another machine", func(s *setup) { s.rest = "api: {listen: '192.0.2.1:8443'}\n" }, []string{"cannot listen on 192.0.2.1:8443: "}},
 		{"wrong API address", func(s *setup) { s.github.URL = "github.example.com" }, []string{"github.api_url"}},
@@ -125,8 +128,20 @@ func TestConfiguration_NotReadable(t *testing.T) {
 	s := newSetup(t)
 	s.run()
 	s.chmod(s.config, 0)
-	s.check().expect(Problem, "configuration", "permission denied",
-		"sudo -H -u arvm /opt/arvm doctor --config "+s.config)
+	s.opts.Euid = func() int { return 54321 }
+	s.opts.Owner = func(string, fs.FileInfo) (int, fs.FileMode) { return 0, 0o755 }
+	s.opts.Lookup = func(name string) (*user.User, error) {
+		if name != "arvm" {
+			t.Errorf("Expected the user of the service, got %s", name)
+		}
+		return &user.User{Uid: strconv.Itoa(os.Geteuid())}, nil
+	}
+	_, sudo := testUser()
+	s.check().expect(Problem, "configuration", "permission denied", sudo+" /opt/arvm doctor --config "+s.config)
+	s.opts.Lookup = func(string) (*user.User, error) { return nil, user.UnknownUserError("arvm") }
+	if fix := s.check().expect(Problem, "configuration", "Run this as the user of the server").fix; strings.Contains(fix, "sudo") {
+		t.Errorf("Expected no command for a user that does not exist, got %s", fix)
+	}
 	s.config = filepath.Join(s.home, "missing.yaml")
 	s.check().expect(Problem, "configuration", fs.ErrNotExist.Error()[:4], "--config")
 }
@@ -158,5 +173,16 @@ func TestConfiguration_ValuesAreNotPrinted(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A value without a colon can be a password that was set by mistake.
+func TestConfiguration_ListenWithoutPort(t *testing.T) {
+	s := newSetup(t)
+	s.rest = "api: {listen: hunter2}\n"
+	o := s.run()
+	o.expect(Problem, "configuration", "api.listen is not an address with a port")
+	if strings.Contains(o.text, "hunter2") {
+		t.Errorf("Expected no value in:\n%s", o.text)
 	}
 }

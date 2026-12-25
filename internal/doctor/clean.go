@@ -75,7 +75,7 @@ func (d *doctor) isPath(value string) bool {
 }
 
 var (
-	addressPattern = regexp.MustCompile(`^[A-Za-z0-9_.:%\[\]-]{0,260}$`)
+	addressPattern = regexp.MustCompile(`^$|^[A-Za-z0-9_.:%\[\]-]{0,255}:[A-Za-z0-9_-]{0,20}$`)
 	namePattern    = regexp.MustCompile(`^[A-Za-z0-9_./-]{0,100}$`)
 )
 

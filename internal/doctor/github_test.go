@@ -13,6 +13,10 @@ import (
 )
 
 func TestGitHubApp_Key(t *testing.T) {
+	other := "Run this as the user of the server"
+	if name, _ := testUser(); name == serviceUser {
+		other = "Let arvm read the file"
+	}
 	fixes := map[string]bool{}
 	for _, tt := range []struct {
 		name  string
@@ -40,7 +44,7 @@ func TestGitHubApp_Key(t *testing.T) {
 				t.Fatal(err)
 			}
 			return "  private_key_path: " + link + "\n"
-		}, []string{"may not read the private key", "Run this as the user of the server"}},
+		}, []string{"may not read the private key", other}},
 	} {
 		s := newSetup(t)
 		s.app = tt.app(s)
@@ -280,4 +284,33 @@ func TestGitHub_Redirects(t *testing.T) {
 	s.github.answers["/api/v3/moved"] = s.github.answers[repoPath+"/installation"]
 	s.github.answers[repoPath+"/installation"] = answer{status: 301, header: map[string]string{"Location": "/api/v3/moved"}}
 	s.run().only()
+}
+
+// Neither a broken answer nor the query or password of an address is printed.
+func TestGitHub_ErrorsWithoutDetails(t *testing.T) {
+	for _, tt := range []struct {
+		name, path, check string
+		answer            answer
+	}{
+		{"installation", installationPath, "GitHub App", answer{body: `{"id": "hunter2"}`}},
+		{"installation header", installationPath, "GitHub App", answer{status: 302, header: map[string]string{"Location": "http://bob:hunter2@127.0.0.1:1/x?key=hunter2"}}},
+		{"installation error", installationPath, "GitHub App", answer{status: 500, body: `{"message":"see https://bob:hunter2@example.com/x?key=hunter2"}`}},
+		{"installation time", installationPath, "GitHub App", answer{body: `{"id": 1, "created_at": "hunter2"}`}},
+		{"repository", repoPath, "public repositories", answer{body: `{"id": "hunter2", "created_at": "hunter2"}`}},
+		{"repository time", repoPath, "public repositories", answer{body: `{"created_at": "hunter2"}`}},
+		{"repository installation", repoPath + "/installation", "repository", answer{body: `{"id": 1, "created_at": "hunter2"}`}},
+		{"repository error", repoPath + "/installation", "repository", answer{status: 500, body: `{"message":"see https://bob:hunter2@example.com/x?key=hunter2"}`}},
+		{"scale sets", scaleSetsPath, "scale sets", answer{body: `{"count": hunter2`}},
+		{"versions", repoDates, "runner version", answer{body: `{"message": hunter2`}},
+	} {
+		s := newSetup(t)
+		s.github.answers[tt.path] = tt.answer
+		o := s.run()
+		if found := o.find(tt.check); len(found) != 1 || found[0].status == "ok" {
+			t.Errorf("Expected %s to fail for %s, got:\n%s", tt.check, tt.name, o.text)
+		}
+		if strings.Contains(o.text, "hunter2") {
+			t.Errorf("Expected no detail of the answer for %s, got:\n%s", tt.name, o.text)
+		}
+	}
 }

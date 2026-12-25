@@ -92,7 +92,11 @@ func (b *Backend) Initialize(ctx context.Context) error {
 // Check returns an error if Initialize would fail, and one that wraps
 // lxc.ErrUnreachable if only the server cannot be reached.
 func (b *Backend) Check(ctx context.Context) error {
-	return lxc.Check(ctx, b.lxcCmd(ctx, "version"), b.lxcCmd(ctx, "info"))
+	version, info := []string{"version"}, []string{"info"}
+	if b.remote != "" {
+		version, info = append(version, b.remote+":"), append(info, b.remote+":")
+	}
+	return lxc.Check(ctx, b.lxcCmd(ctx, version...), b.lxcCmd(ctx, info...))
 }
 
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {

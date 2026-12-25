@@ -98,7 +98,7 @@ func toInstallation(i *github.Installation) (*Installation, error) {
 func (i *Inspector) Installation(ctx context.Context) (*Installation, error) {
 	installation, _, err := i.app.Apps.GetInstallation(ctx, i.client.installationID)
 	if err != nil {
-		return nil, err
+		return nil, hideDetails(err)
 	}
 	return toInstallation(installation)
 }
@@ -109,7 +109,7 @@ func (i *Inspector) RepositoryInstallation(ctx context.Context) (*Installation, 
 	owner, repo := i.client.GetRepo()
 	installation, _, err := i.app.Apps.FindRepositoryInstallation(ctx, owner, repo)
 	if err != nil {
-		return nil, err
+		return nil, hideDetails(err)
 	}
 	return toInstallation(installation)
 }
@@ -117,8 +117,11 @@ func (i *Inspector) RepositoryInstallation(ctx context.Context) (*Installation, 
 // RepositoryIsPublic reports whether everyone can see the repository of the scope.
 func (i *Inspector) RepositoryIsPublic(ctx context.Context) (bool, error) {
 	owner, repo := i.client.GetRepo()
-	r, _, err := i.client.client.Repositories.Get(ctx, owner, repo)
-	if err != nil {
+	var r *github.Repository
+	if err := i.client.rest(func(api *github.Client) (err error) {
+		r, _, err = api.Repositories.Get(ctx, owner, repo)
+		return err
+	}); err != nil {
 		return false, err
 	}
 	if r.Visibility == nil && r.Private == nil {
@@ -134,15 +137,18 @@ func (i *Inspector) RepositoryIsPublic(ctx context.Context) (bool, error) {
 // of their pull requests from forks run in the repository of the scope.
 func (i *Inspector) ApprovalPolicy(ctx context.Context) (string, error) {
 	owner, repo := i.client.GetRepo()
-	req, err := i.client.client.NewRequest(http.MethodGet,
-		fmt.Sprintf("repos/%s/%s/actions/permissions/fork-pr-contributor-approval", owner, repo), nil)
-	if err != nil {
-		return "", err
-	}
 	var answer struct {
 		Policy string `json:"approval_policy"`
 	}
-	if _, err := i.client.client.Do(ctx, req, &answer); err != nil {
+	if err := i.client.rest(func(api *github.Client) error {
+		req, err := api.NewRequest(http.MethodGet,
+			fmt.Sprintf("repos/%s/%s/actions/permissions/fork-pr-contributor-approval", owner, repo), nil)
+		if err != nil {
+			return err
+		}
+		_, err = api.Do(ctx, req, &answer)
+		return err
+	}); err != nil {
 		return "", err
 	}
 	if answer.Policy == "" {
@@ -159,8 +165,12 @@ const maxGroupPages = 10
 func (i *Inspector) DefaultGroupIsPublic(ctx context.Context) (bool, error) {
 	opts := &github.ListOrgRunnerGroupOptions{ListOptions: github.ListOptions{PerPage: 100}}
 	for range maxGroupPages {
-		groups, resp, err := i.client.client.Actions.ListOrganizationRunnerGroups(ctx, i.client.GetOrg(), opts)
-		if err != nil {
+		var groups *github.RunnerGroups
+		var resp *github.Response
+		if err := i.client.rest(func(api *github.Client) (err error) {
+			groups, resp, err = api.Actions.ListOrganizationRunnerGroups(ctx, i.client.GetOrg(), opts)
+			return err
+		}); err != nil {
 			return false, err
 		}
 		for _, g := range groups.RunnerGroups {
