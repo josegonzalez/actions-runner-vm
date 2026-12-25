@@ -3,7 +3,10 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
+	"unicode/utf16"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
@@ -161,9 +164,23 @@ func isHTMX(r *http.Request) bool {
 	return r.Header.Get("HX-Request") == "true"
 }
 
-// setFlashTrigger makes htmx fire an arvm-flash event with the message, which
-// dashboard.js shows. htmx fires it whatever the status.
+// setFlashTrigger sends an error message that dashboard.js shows, whatever the
+// status.
 func setFlashTrigger(w http.ResponseWriter, message string) {
-	b, _ := json.Marshal(map[string]string{"arvm-flash": message})
-	w.Header().Set("HX-Trigger", string(b))
+	setTrigger(w, message)
+}
+
+// setTrigger sends a message as text, or as a Flash with its kind.
+func setTrigger(w http.ResponseWriter, message any) {
+	b, _ := json.Marshal(map[string]any{"arvm-flash": message})
+	// Browsers do not read headers as UTF-8, and names can have any letter
+	var header strings.Builder
+	for _, unit := range utf16.Encode([]rune(string(b))) {
+		if unit < 0x7F {
+			header.WriteByte(byte(unit))
+		} else {
+			fmt.Fprintf(&header, "\\u%04x", unit)
+		}
+	}
+	w.Header().Set("HX-Trigger", header.String())
 }

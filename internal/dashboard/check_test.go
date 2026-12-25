@@ -131,9 +131,10 @@ func TestConfigCheck_TooManyWaiting(t *testing.T) {
 		}
 
 		// A user who leaves makes room for another check
+		left := time.Now()
 		leave[2]()
-		if err := <-results; !errors.Is(err, errBusy) {
-			t.Errorf("Expected the check to stop waiting, got %v", err)
+		if err := <-results; !errors.Is(err, errBusy) || time.Since(left) != 0 {
+			t.Errorf("Expected the check to stop waiting at once, got %v after %s", err, time.Since(left))
 		}
 		synctest.Wait()
 		if w, waited := visit(); w.Code != http.StatusServiceUnavailable || waited != maxCheckWait {
