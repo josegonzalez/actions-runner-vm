@@ -40,7 +40,7 @@ The alternative is for GitHub to send a webhook for each job, but that needs a s
 - Its name is the [`scale_set_prefix`](configuration.md#github) followed by a hash of the labels, such as `arvm-1f2e3d4c5b6a`. New labels therefore lead to a new scale set.
 - arvm turns off the [runner's own updates](configuration.md#old-runner-versions) in its scale sets. If that fails for an existing one, you can [create it again](#creating-a-scale-set-again).
 - Scale sets stay on GitHub when arvm stops, so that jobs queue until it returns.
-- arvm does not delete scale sets that no pool uses anymore. GitHub may still assign jobs to them, which then never run. arvm logs a warning with their names at startup, so that you can delete them.
+- arvm does not delete scale sets that no pool uses anymore by itself, since another server may use them. GitHub may still assign jobs to them, which then never run. arvm logs a warning with their names at startup. Delete them with [`arvm scale-set prune`](command-reference.md#unused-scale-sets). Before you change the labels of a pool, let its queued jobs finish.
 
 ### Creating a scale set again
 

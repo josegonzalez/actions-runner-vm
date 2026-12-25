@@ -96,7 +96,9 @@ func (f *fakeAPI) GetRunnerScaleSet(ctx context.Context, group int, name string)
 }
 
 func (f *fakeAPI) ListRunnerScaleSets(ctx context.Context, group int) ([]scaleset.RunnerScaleSet, error) {
-	return nil, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.sets), nil
 }
 
 func (f *fakeAPI) CreateRunnerScaleSet(ctx context.Context, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
@@ -279,7 +281,7 @@ func TestListenerHandlesJobs(t *testing.T) {
 }
 
 func TestListenerReconnects(t *testing.T) {
-	api := &fakeAPI{openErrs: []error{errors.New("session conflict")}}
+	api := &fakeAPI{openErrs: []error{fmt.Errorf("failed to open: %w", scaleset.ConflictError)}}
 	_, d, _ := startListener(t, api)
 	eventually(t, "demand", func() bool { return d.count(dispatcher.Demand{Assigned: 1}) > 0 })
 
