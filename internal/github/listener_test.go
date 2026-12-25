@@ -80,6 +80,7 @@ type fakeAPI struct {
 	sessions int
 	openErrs []error
 	opened   []time.Time
+	openedBy map[int]int // Sessions of each scale set
 	session  *fakeSession
 }
 
@@ -123,6 +124,10 @@ func (f *fakeAPI) OpenSession(ctx context.Context, id int, owner string) (sessio
 	defer f.mu.Unlock()
 	f.sessions++
 	f.opened = append(f.opened, time.Now())
+	if f.openedBy == nil {
+		f.openedBy = make(map[int]int)
+	}
+	f.openedBy[id]++
 	if len(f.openErrs) > 0 {
 		err := f.openErrs[0]
 		f.openErrs = f.openErrs[1:]

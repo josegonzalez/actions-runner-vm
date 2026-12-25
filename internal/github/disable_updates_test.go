@@ -214,3 +214,45 @@ func TestDisableUpdates_NoAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestDisableUpdates_TwoGroups(t *testing.T) {
+	groups := []pool.Group{testGroup, {Labels: []string{"arm64"}, Pools: []string{"b"}}}
+	api := &fakeAPI{
+		// The scale sets still have the old setting at the next connection
+		update:  func(set scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) { return &set, nil },
+		session: &fakeSession{messages: make(chan *scaleset.RunnerScaleSetMessage), errs: make(chan error)},
+	}
+	for i, g := range groups {
+		set := existingSet(false)
+		set.ID, set.Name = i+1, scaleSetName("arvm", g)
+		api.sets = append(api.sets, set)
+	}
+	l := newListener(api, "arvm", groups, &fakeDispatcher{}, &fakeJobs{}, logging.New("fatal"))
+	l.minBackoff, l.maxBackoff = time.Millisecond, time.Millisecond
+	if err := l.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Stop)
+
+	opened := func(id int) int {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return api.openedBy[id]
+	}
+	eventually(t, "several connections of each group", func() bool {
+		select {
+		case api.session.errs <- errors.New("connection lost"): // Of any group
+		default:
+		}
+		return opened(1) >= 3 && opened(2) >= 3
+	})
+	l.Stop()
+
+	changes := map[string]int{}
+	for _, set := range api.updates {
+		changes[set.Name]++
+	}
+	if want := map[string]int{api.sets[0].Name: 1, api.sets[1].Name: 1}; !reflect.DeepEqual(changes, want) {
+		t.Errorf("Expected %v, got %v", want, changes)
+	}
+}
