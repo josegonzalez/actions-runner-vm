@@ -86,7 +86,7 @@ func routeScopesOf(t *testing.T, srv *Server) map[string]string {
 
 func createToken(t *testing.T, s *store.Store, scopes ...string) (*store.Token, string) {
 	t.Helper()
-	token, secret, err := s.CreateToken("test", scopes)
+	token, secret, err := s.CreateToken("test", scopes, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

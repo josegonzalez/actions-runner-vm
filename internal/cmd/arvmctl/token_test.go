@@ -7,9 +7,19 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/api"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
+	"github.com/josegonzalez/actions-runner-vm/internal/runner"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -71,6 +81,139 @@ func TestTokenList_Error(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "failed to list tokens") || !strings.Contains(err.Error(), "needs the admin scope") {
 		t.Errorf("Expected the server's reason, got %v", err)
+	}
+}
+
+// serveTokens points arvmctl at the real API, with an admin token.
+func serveTokens(t *testing.T) *store.Store {
+	t.Helper()
+	s, err := store.New(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	_, secret, err := s.CreateToken("admin", []string{"admin"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	log := logging.New("error")
+	poolMgr := pool.NewManager(nil, s, log)
+	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
+	server := httptest.NewServer(api.NewServer(config.APIConfig{Auth: config.AuthConfig{Mode: "required"}}, s, runnerMgr, poolMgr, dispatcher.New(1, runnerMgr, poolMgr, log), metrics.New(), log).Handler())
+	t.Cleanup(server.Close)
+
+	oldURL, oldToken := serverURL, apiToken
+	serverURL, apiToken = server.URL, secret
+	t.Cleanup(func() { serverURL, apiToken = oldURL, oldToken })
+	return s
+}
+
+// createTokenWith runs the command with --expires-in, if there is a value.
+func createTokenWith(t *testing.T, expiresIn ...string) (string, error) {
+	t.Helper()
+	tokenName, tokenScopes = "ci", []string{"read"}
+	defer func() { tokenName = "" }()
+	if len(expiresIn) > 0 {
+		flag := tokenCreateCmd.Flags().Lookup("expires-in")
+		if err := tokenCreateCmd.Flags().Set("expires-in", expiresIn[0]); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { tokenExpiresIn, flag.Changed = "", false }()
+	}
+
+	var out bytes.Buffer
+	tokenCreateCmd.SetContext(context.Background())
+	tokenCreateCmd.SetOut(&out)
+	defer func() {
+		tokenCreateCmd.SetOut(nil)
+		tokenCreateCmd.SilenceUsage = false
+	}()
+	err := runTokenCreate(tokenCreateCmd, nil)
+	return out.String(), err
+}
+
+func TestTokenCreate_ExpiresIn(t *testing.T) {
+	for lifetime, expiresIn := range map[time.Duration][]string{7 * 24 * time.Hour: {"7d"}, 36 * time.Hour: {"1d12h"}, 0: nil} {
+		t.Run(lifetime.String(), func(t *testing.T) {
+			s := serveTokens(t)
+			out, err := createTokenWith(t, expiresIn...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tokens, err := s.ListTokens()
+			if err != nil || len(tokens) != 2 {
+				t.Fatalf("Expected 2 tokens, got %v, %v", tokens, err)
+			}
+			token := tokens[1]
+			if !strings.HasPrefix(out, "Token ID: "+token.ID+"\nToken: arvm_") || !strings.HasSuffix(out, "\nSave this token - it will not be shown again.\n") {
+				t.Errorf("Unexpected output %q", out)
+			}
+			if lifetime == 0 {
+				if token.ExpiresAt.Valid || strings.Contains(out, "Expires") {
+					t.Errorf("Expected no end, got %+v, %q", token.ExpiresAt, out)
+				}
+				return
+			}
+			if got := token.ExpiresAt.Time.Sub(token.CreatedAt); got != lifetime {
+				t.Errorf("Expected an end after %s, got %s", lifetime, got)
+			}
+			if line := "\nExpires: " + token.ExpiresAt.Time.Format("2006-01-02T15:04:05Z") + "\n"; !strings.Contains(out, line) {
+				t.Errorf("Expected %q, got %q", line, out)
+			}
+		})
+	}
+}
+
+func TestTokenCreate_InvalidExpiresIn(t *testing.T) {
+	s := serveTokens(t)
+	for _, expiresIn := range []string{"", "0", "0d", "-1h", "soon", "90", "200000d"} {
+		out, err := createTokenWith(t, expiresIn)
+		if err == nil || !strings.Contains(err.Error(), "invalid --expires-in") || out != "" {
+			t.Errorf("%s: expected an error and no output, got %v, %q", expiresIn, err, out)
+		}
+	}
+	if tokens, err := s.ListTokens(); err != nil || len(tokens) != 1 {
+		t.Errorf("Expected no new token, got %v, %v", tokens, err)
+	}
+}
+
+// A server or proxy that leaves out the end must not go unnoticed.
+func TestTokenCreate_AnswerWithoutEnd(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"id":"t1","name":"ci","scopes":["read"],"token":"arvm_secret"}`)
+	}))
+	defer server.Close()
+	oldURL := serverURL
+	serverURL = server.URL
+	defer func() { serverURL = oldURL }()
+
+	out, err := createTokenWith(t, "7d")
+	if err == nil || !strings.Contains(err.Error(), "without an end") || !strings.Contains(err.Error(), "revoke") {
+		t.Errorf("Expected an error that says to revoke the token, got %v", err)
+	}
+	if out != "Token ID: t1\n" {
+		t.Errorf("Expected only the ID, got %q", out)
+	}
+	if out, err := createTokenWith(t); err != nil || !strings.Contains(out, "Token: arvm_secret\n") {
+		t.Errorf("Expected the token if no end was asked for, got %q, %v", out, err)
+	}
+}
+
+// A server from before expires_in refuses it, so no token without an end is
+// created.
+func TestTokenCreate_OldServer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":"Invalid request body: json: unknown field \"expires_in\""}`)
+	}))
+	defer server.Close()
+	oldURL := serverURL
+	serverURL = server.URL
+	defer func() { serverURL = oldURL }()
+	if out, err := createTokenWith(t, "7d"); err == nil || !strings.Contains(err.Error(), `unknown field "expires_in"`) || out != "" {
+		t.Errorf("Expected the server's reason, got %q, %v", out, err)
 	}
 }
 

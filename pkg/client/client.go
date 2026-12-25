@@ -80,12 +80,14 @@ type Job struct {
 	CompletedAt time.Time `json:"completed_at,omitzero"`
 }
 
-// Token is a new API token. The server does not show Token again.
+// Token is a new API token. The server does not show Token again. ExpiresAt is
+// zero, and left out of its JSON, if the token does not expire.
 type Token struct {
-	ID     string   `json:"id"`
-	Name   string   `json:"name"`
-	Scopes []string `json:"scopes"`
-	Token  string   `json:"token"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Scopes    []string  `json:"scopes"`
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
 // TokenInfo is a listed API token. It never has the token itself. Fields
@@ -377,9 +379,15 @@ func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string)
 	return jobs, nil
 }
 
-// CreateToken creates a new API token. It needs a token with the admin scope.
-func (c *Client) CreateToken(ctx context.Context, name string, scopes []string) (*Token, error) {
-	body, err := json.Marshal(map[string]any{"name": name, "scopes": scopes})
+// CreateToken creates a new API token, which expires after expiresIn, or never
+// if that is 0. It needs a token with the admin scope.
+func (c *Client) CreateToken(ctx context.Context, name string, scopes []string, expiresIn time.Duration) (*Token, error) {
+	request := map[string]any{"name": name, "scopes": scopes}
+	// Servers that do not know the field refuse it.
+	if expiresIn != 0 {
+		request["expires_in"] = expiresIn.String()
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}

@@ -30,7 +30,7 @@ var methods = map[string]func(ctx context.Context, c *Client) error{
 	"EnablePool":       func(ctx context.Context, c *Client) error { return c.EnablePool(ctx, "linux") },
 	"DisablePool":      func(ctx context.Context, c *Client) error { return c.DisablePool(ctx, "linux") },
 	"ListJobs":         func(ctx context.Context, c *Client) error { _, err := c.ListJobs(ctx, time.Hour, ""); return err },
-	"CreateToken":      func(ctx context.Context, c *Client) error { _, err := c.CreateToken(ctx, "", nil); return err },
+	"CreateToken":      func(ctx context.Context, c *Client) error { _, err := c.CreateToken(ctx, "", nil, 0); return err },
 	"ListTokens":       func(ctx context.Context, c *Client) error { _, err := c.ListTokens(ctx); return err },
 	"RevokeToken":      func(ctx context.Context, c *Client) error { return c.RevokeToken(ctx, "t1") },
 }

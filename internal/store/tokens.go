@@ -28,6 +28,10 @@ var scopeOrder = []string{ScopeRead, ScopeWrite, ScopeAdmin}
 // without any.
 var ErrInvalidScopes = errors.New("invalid scopes")
 
+// ErrInvalidLifetime is returned when a token is created that would already
+// have expired.
+var ErrInvalidLifetime = errors.New("invalid lifetime")
+
 const (
 	// tokenPrefix makes a leaked token recognizable.
 	tokenPrefix = "arvm_"
@@ -59,9 +63,15 @@ func (t *Token) Allows(scope string) bool {
 	})
 }
 
+// Expired reports whether the token no longer works because of its age.
+func (t *Token) Expired() bool {
+	return t.ExpiresAt.Valid && !time.Now().Before(t.ExpiresAt.Time)
+}
+
 // CreateToken saves a new API token and returns it along with its secret,
-// which cannot be read again because only its hash is stored.
-func (s *Store) CreateToken(name string, scopes []string) (*Token, string, error) {
+// which cannot be read again because only its hash is stored. The token expires
+// after lifetime, or never if that is 0.
+func (s *Store) CreateToken(name string, scopes []string, lifetime time.Duration) (*Token, string, error) {
 	if len(scopes) == 0 {
 		return nil, "", fmt.Errorf("%w: at least one is required", ErrInvalidScopes)
 	}
@@ -69,6 +79,10 @@ func (s *Store) CreateToken(name string, scopes []string) (*Token, string, error
 		if !slices.Contains(scopeOrder, scope) {
 			return nil, "", fmt.Errorf("%w: %q is not one of %s", ErrInvalidScopes, scope, strings.Join(scopeOrder, ", "))
 		}
+	}
+
+	if lifetime < 0 {
+		return nil, "", fmt.Errorf("%w: %s is below zero", ErrInvalidLifetime, lifetime)
 	}
 
 	random := make([]byte, tokenBytes)
@@ -83,9 +97,13 @@ func (s *Store) CreateToken(name string, scopes []string) (*Token, string, error
 		Scopes:    scopes,
 		CreatedAt: time.Now().UTC(),
 	}
+	if lifetime > 0 {
+		// Round removes the monotonic clock, which can stop while the host sleeps.
+		t.ExpiresAt = sql.NullTime{Time: t.CreatedAt.Round(0).Add(lifetime), Valid: true}
+	}
 	_, err := s.db.Exec(`
-		INSERT INTO api_tokens (id, name, token_hash, scopes, created_at) VALUES (?, ?, ?, ?, ?)
-	`, t.ID, t.Name, hashToken(secret), strings.Join(t.Scopes, ","), t.CreatedAt)
+		INSERT INTO api_tokens (id, name, token_hash, scopes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)
+	`, t.ID, t.Name, hashToken(secret), strings.Join(t.Scopes, ","), t.CreatedAt, t.ExpiresAt)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to save token: %w", err)
 	}
@@ -107,7 +125,7 @@ func (s *Store) FindToken(secret string) (*Token, error) {
 	if err != nil {
 		return nil, err
 	}
-	if t.ExpiresAt.Valid && !time.Now().Before(t.ExpiresAt.Time) {
+	if t.Expired() {
 		return nil, nil
 	}
 	t.Name = name.String

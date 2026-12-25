@@ -384,10 +384,11 @@ func (d *Dashboard) handleJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 type tokensPage struct {
-	Tokens []*store.Token
-	Name   string
-	Scope  string
-	Error  string
+	Tokens    []*store.Token
+	Name      string
+	Scope     string
+	ExpiresIn string
+	Error     string
 }
 
 func (d *Dashboard) renderTokens(w http.ResponseWriter, r *http.Request, status int, page tokensPage) {
@@ -416,9 +417,21 @@ func (d *Dashboard) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PostForm.Get("name"))
 	scopes := r.PostForm["scope"]
 	scope := r.PostForm.Get("scope")
-	token, secret, err := d.deps.Store.CreateToken(name, scopes)
+	expiresIn := strings.TrimSpace(r.PostForm.Get("expires_in"))
+	page := tokensPage{Name: name, Scope: scope, ExpiresIn: expiresIn}
+	var lifetime time.Duration
+	if expiresIn != "" {
+		var err error
+		if lifetime, err = duration.ParseLifetime(expiresIn); err != nil {
+			page.Error = "Expires in: " + err.Error()
+			d.renderTokens(w, r, http.StatusBadRequest, page)
+			return
+		}
+	}
+	token, secret, err := d.deps.Store.CreateToken(name, scopes, lifetime)
 	if errors.Is(err, store.ErrInvalidScopes) {
-		d.renderTokens(w, r, http.StatusBadRequest, tokensPage{Name: name, Scope: scope, Error: err.Error()})
+		page.Error = err.Error()
+		d.renderTokens(w, r, http.StatusBadRequest, page)
 		return
 	}
 	if err != nil {

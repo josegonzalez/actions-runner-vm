@@ -259,7 +259,7 @@ func TestDashboard_SignInCookie(t *testing.T) {
 	for _, tls := range []bool{false, true} {
 		srv, s := setupDashboard(t, "required")
 		srv.cfg.TLS.Enabled = tls
-		token, secret, err := s.CreateToken("dashboard-user", []string{store.ScopeRead})
+		token, secret, err := s.CreateToken("dashboard-user", []string{store.ScopeRead}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -378,7 +378,7 @@ func TestDashboard_FlashCookieSecure(t *testing.T) {
 
 func TestDashboard_PublicRoutes(t *testing.T) {
 	srv, s := setupDashboard(t, "required")
-	token, secret, err := s.CreateToken("dashboard-user", []string{store.ScopeRead})
+	token, secret, err := s.CreateToken("dashboard-user", []string{store.ScopeRead}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,6 +558,115 @@ func TestDashboard_CreateToken(t *testing.T) {
 	checkBody(t, w, "invalid scopes")
 }
 
+func TestDashboard_CreateTokenExpiresIn(t *testing.T) {
+	tests := []struct {
+		value    string
+		lifetime time.Duration
+	}{
+		{"&expires_in=7d", 7 * 24 * time.Hour},
+		{"&expires_in=+1d12h+", 36 * time.Hour},
+		{"&expires_in=", 0},
+		{"", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			srv, s := setupDashboard(t, "none")
+			_, admin := createToken(t, s, store.ScopeAdmin)
+			w := visit(srv, http.MethodPost, "/tokens", admin, "name=ci&scope=read"+tt.value)
+			checkStatus(t, w, http.StatusOK, "")
+			tokens, err := s.ListTokens()
+			if err != nil || len(tokens) != 2 {
+				t.Fatalf("Expected 2 tokens, got %v, %v", tokens, err)
+			}
+			token := tokens[1]
+			if tt.lifetime == 0 {
+				if token.ExpiresAt.Valid {
+					t.Errorf("Expected no end, got %s", token.ExpiresAt.Time)
+				}
+				checkNoBody(t, w, "Expires")
+				return
+			}
+			if got := token.ExpiresAt.Time.Sub(token.CreatedAt); got != tt.lifetime {
+				t.Errorf("Expected an end after %s, got %s", tt.lifetime, got)
+			}
+			checkBody(t, w, ">Expires</dt>", ">"+token.ExpiresAt.Time.Format(time.RFC3339)+"</dd>")
+		})
+	}
+}
+
+func TestDashboard_CreateTokenInvalidExpiresIn(t *testing.T) {
+	srv, s := setupDashboard(t, "none")
+	_, admin := createToken(t, s, store.ScopeAdmin)
+	for _, value := range []string{"0", "0d", "-1h", "soon", "90", "200000d"} {
+		w := visit(srv, http.MethodPost, "/tokens", admin, "name=my-ci&scope=write&expires_in="+value)
+		checkStatus(t, w, http.StatusBadRequest, "")
+		// What was typed stays in the form.
+		checkBody(t, w, `role="alert">Expires in: invalid duration`, `value="my-ci"`, `value="write" selected`, `name="expires_in" value="`+value+`"`)
+	}
+	if tokens, err := s.ListTokens(); err != nil || len(tokens) != 1 {
+		t.Errorf("Expected no new token, got %v, %v", tokens, err)
+	}
+}
+
+func TestDashboard_TokenStatus(t *testing.T) {
+	srv, s := setupDashboard(t, "none")
+	_, admin := createToken(t, s, store.ScopeAdmin)
+	tests := []struct {
+		name    string
+		expired bool
+		revoked bool
+		status  string
+	}{
+		{"valid", false, false, "active"},
+		{"expired", true, false, "expired"},
+		{"revoked", false, true, "revoked"},
+		{"expired and revoked", true, true, "revoked"},
+	}
+	ids := map[string]string{}
+	for _, tt := range tests {
+		token, _ := createToken(t, s, store.ScopeRead)
+		ids[tt.name] = token.ID
+		expires := time.Now().Add(time.Hour)
+		if tt.expired {
+			expires = time.Now().Add(-time.Second)
+		}
+		setExpiry(t, s, token.ID, expires)
+		if tt.revoked {
+			if _, err := s.RevokeToken(token.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	page := visit(srv, http.MethodGet, "/tokens", admin, "").Body.String()
+	for _, tt := range tests {
+		_, row, _ := strings.Cut(page, `<tr data-token="`+ids[tt.name]+`">`)
+		row, _, ok := strings.Cut(row, "</tr>")
+		if !ok {
+			t.Fatalf("%s: expected a row, got %s", tt.name, page)
+		}
+		badge := regexp.MustCompile(`<span class="badge [^"]*">([^<]*)</span>`).FindAllStringSubmatch(row, -1)
+		if len(badge) != 1 || badge[0][1] != tt.status {
+			t.Errorf("%s: expected the status %s, got %s", tt.name, tt.status, row)
+		}
+		if button := strings.Contains(row, `data-action="revoke"`); button != (tt.status == "active") {
+			t.Errorf("%s: unexpected button=%v", tt.name, button)
+		}
+	}
+}
+
+func TestDashboard_ExpiredSession(t *testing.T) {
+	srv, s := setupDashboard(t, "required")
+	token, secret := createToken(t, s, store.ScopeRead)
+	setExpiry(t, s, token.ID, time.Now().Add(time.Minute))
+	checkStatus(t, visit(srv, http.MethodGet, "/", secret, ""), http.StatusOK, "")
+
+	setExpiry(t, s, token.ID, time.Now().Add(-time.Second))
+	w := visit(srv, http.MethodGet, "/", secret, "")
+	checkCleared(t, w)
+	checkStatus(t, w, http.StatusSeeOther, "/signin")
+}
+
 func TestDashboard_CrossSite(t *testing.T) {
 	srv, s := setupDashboard(t, "none")
 	_, secret := createToken(t, s, store.ScopeRead)
@@ -681,7 +790,7 @@ func TestDashboard_Footer(t *testing.T) {
 
 func TestDashboard_Masthead(t *testing.T) {
 	srv, s := setupDashboard(t, "none")
-	token, secret, err := s.CreateToken("dashboard-user", []string{store.ScopeWrite})
+	token, secret, err := s.CreateToken("dashboard-user", []string{store.ScopeWrite}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

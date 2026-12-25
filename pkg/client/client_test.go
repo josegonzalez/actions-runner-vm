@@ -379,13 +379,44 @@ func TestCreateToken(t *testing.T) {
 	}))
 	defer server.Close()
 
-	token, err := New(server.URL, "").CreateToken(context.Background(), "ci", []string{"read"})
+	token, err := New(server.URL, "").CreateToken(context.Background(), "ci", []string{"read"}, 0)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
 	want := &Token{ID: "token-id", Name: "ci", Scopes: []string{"read"}, Token: "arvm_secret"}
 	if !reflect.DeepEqual(token, want) {
 		t.Errorf("Expected %+v, got %+v", want, token)
+	}
+}
+
+func TestCreateToken_ExpiresIn(t *testing.T) {
+	tests := []struct {
+		expiresIn time.Duration
+		body      string
+	}{
+		{0, `{"name":"ci","scopes":["read"]}`},
+		{36 * time.Hour, `{"expires_in":"36h0m0s","name":"ci","scopes":["read"]}`},
+		// The server refuses it.
+		{-time.Hour, `{"expires_in":"-1h0m0s","name":"ci","scopes":["read"]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expiresIn.String(), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if body, err := io.ReadAll(r.Body); err != nil || string(body) != tt.body {
+					t.Errorf("Expected the request %s, got %s, %v", tt.body, body, err)
+				}
+				w.WriteHeader(http.StatusCreated)
+				w.Write([]byte(`{"id":"token-id","token":"arvm_secret","expires_at":"2026-02-01T00:00:00Z"}`))
+			}))
+			defer server.Close()
+			token, err := New(server.URL, "").CreateToken(context.Background(), "ci", []string{"read"}, tt.expiresIn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC); !token.ExpiresAt.Equal(want) {
+				t.Errorf("Expected the end %s, got %s", want, token.ExpiresAt)
+			}
+		})
 	}
 }
 
@@ -435,7 +466,7 @@ func TestTokenErrors(t *testing.T) {
 			w.Write([]byte(tt.body))
 		}))
 		c := New(server.URL, "")
-		_, createErr := c.CreateToken(context.Background(), "ci", []string{"read"})
+		_, createErr := c.CreateToken(context.Background(), "ci", []string{"read"}, 0)
 		_, listErr := c.ListTokens(context.Background())
 		revokeErr := c.RevokeToken(context.Background(), "token-id")
 		server.Close()

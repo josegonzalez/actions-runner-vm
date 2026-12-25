@@ -19,6 +19,7 @@ Run `arvm` on the machine that has access to your backends.
 | `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `token create` and `token list`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
 | `--name`, `-n` | None | Name of the token, for `token create`. |
 | `--scope` | `read` | What the token [allows](http-api.md#scopes), for `token create`: `read`, `write` or `admin`. |
+| `--expires-in` | None | How long the token is valid, for `token create`, as a duration such as `90m`, `12h`, `7d` or `1d12h`. The command prints the exact end. Without the flag, the token does not [expire](http-api.md#use-a-token). An empty value is an error. |
 | `--version`, `-v` | | Same as `arvm version`. |
 | `--help`, `-h` | | Show help for any command. |
 
@@ -128,7 +129,7 @@ Use these to give each person or program its own token, so that you can revoke o
 
 | Command | Description |
 |---------|-------------|
-| `arvmctl token list` | List every token, oldest first, including revoked ones. It never shows the tokens themselves. |
+| `arvmctl token list` | List every token, oldest first, including revoked and expired ones. It never shows the tokens themselves. |
 | `arvmctl token create` | Create a token, and print it with its ID. It is not shown again. |
 | `arvmctl token revoke <token-id>` | Make a token unusable right away. |
 
@@ -136,9 +137,11 @@ Use these to give each person or program its own token, so that you can revoke o
 |------|---------|---------|-------------|
 | `--name`, `-n` | `token create` | None | Name that says what the token is for. |
 | `--scope` | `token create` | `read` | What the token [allows](http-api.md#scopes): `read`, `write` or `admin`. |
+| `--expires-in` | `token create` | None | How long the token is valid, as a duration such as `90m`, `12h`, `7d` or `1d12h`. The command prints the exact end. Without the flag, the token does not [expire](http-api.md#use-a-token). An empty value is an error. |
 
 ```bash
 arvmctl token create --name monitoring --scope read
+arvmctl token create --name release-test --scope read --expires-in 7d
 ```
 
 `token list` prints the same [fields](http-api.md#token-fields) as the API. Use it to find the ID that `token revoke` needs.

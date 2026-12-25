@@ -9,6 +9,9 @@
 <dl class="row m-0 details">
 <dt class="col-sm-3">ID</dt><dd class="col-sm-9 font-monospace">{{.Token.ID}}</dd>
 <dt class="col-sm-3">Scopes</dt><dd class="col-sm-9">{{join .Token.Scopes ", "}}</dd>
+{{if .Token.ExpiresAt.Valid -}}
+<dt class="col-sm-3">Expires</dt><dd class="col-sm-9">{{time .Token.ExpiresAt.Time}}</dd>
+{{end -}}
 </dl>
 <div><a class="btn btn-secondary" href="/tokens">Back to tokens</a></div>
 </div></div>

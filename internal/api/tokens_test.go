@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -57,6 +59,14 @@ func TestCreateToken_Invalid(t *testing.T) {
 		{"empty scopes", `{"name":"ci","scopes":[]}`, http.StatusBadRequest},
 		{"unknown scope", `{"name":"ci","scopes":["read","root"]}`, http.StatusBadRequest},
 		{"unknown field", `{"name":"ci","scopes":["read"],"expires_at":"2026-01-01"}`, http.StatusBadRequest},
+		{"expires_in 0", `{"name":"ci","scopes":["read"],"expires_in":"0"}`, http.StatusBadRequest},
+		{"expires_in 0d", `{"name":"ci","scopes":["read"],"expires_in":"0d"}`, http.StatusBadRequest},
+		{"expires_in negative", `{"name":"ci","scopes":["read"],"expires_in":"-1h"}`, http.StatusBadRequest},
+		{"expires_in no duration", `{"name":"ci","scopes":["read"],"expires_in":"soon"}`, http.StatusBadRequest},
+		{"expires_in without unit", `{"name":"ci","scopes":["read"],"expires_in":"90"}`, http.StatusBadRequest},
+		{"expires_in number", `{"name":"ci","scopes":["read"],"expires_in":90}`, http.StatusBadRequest},
+		{"expires_in null", `{"name":"ci","scopes":["read"],"expires_in":null}`, http.StatusBadRequest},
+		{"expires_in too long", `{"name":"ci","scopes":["read"],"expires_in":"200000d"}`, http.StatusBadRequest},
 		{"too large", `{"name":"` + strings.Repeat("a", maxTokenRequestBytes) + `","scopes":["read"]}`, http.StatusRequestEntityTooLarge},
 	}
 	for _, tt := range tests {
@@ -71,6 +81,108 @@ func TestCreateToken_Invalid(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("Expected only the admin token, got %d tokens", count)
+	}
+}
+
+func TestCreateToken_ExpiresIn(t *testing.T) {
+	tests := []struct {
+		name     string
+		field    string
+		lifetime time.Duration
+	}{
+		{"7 days", `,"expires_in":"7d"`, 7 * 24 * time.Hour},
+		{"minutes", `,"expires_in":"90m"`, 90 * time.Minute},
+		{"missing", "", 0},
+		{"empty", `,"expires_in":""`, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, s := setupTestServer(t)
+			defer s.Close()
+			_, admin := createToken(t, s, store.ScopeAdmin)
+
+			w := send(srv, http.MethodPost, "/api/v1/tokens", admin, `{"name":"ci","scopes":["read"]`+tt.field+`}`)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("Expected 201, got %d: %s", w.Code, w.Body)
+			}
+			var created map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+				t.Fatal(err)
+			}
+			var listed []map[string]any
+			if err := json.Unmarshal(send(srv, http.MethodGet, "/api/v1/tokens", admin, "").Body.Bytes(), &listed); err != nil || len(listed) != 2 {
+				t.Fatalf("Expected 2 tokens, got %v, %v", listed, err)
+			}
+
+			got, ok := created["expires_at"]
+			if ok != (tt.lifetime > 0) || got != listed[1]["expires_at"] {
+				t.Fatalf("Expected the same end in the answer and the list, got %v and %v", created, listed[1])
+			}
+			if tt.lifetime == 0 {
+				return
+			}
+			var times [2]time.Time
+			for i, field := range []string{"created_at", "expires_at"} {
+				var err error
+				if times[i], err = time.Parse(time.RFC3339, listed[1][field].(string)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if lifetime := times[1].Sub(times[0]); lifetime != tt.lifetime || !strings.HasSuffix(got.(string), "Z") {
+				t.Errorf("Expected an end in UTC after %s, got %v after %s", tt.lifetime, got, lifetime)
+			}
+		})
+	}
+}
+
+func setExpiry(t *testing.T, s *store.Store, id string, expires time.Time) {
+	t.Helper()
+	if _, err := s.DB().Exec("UPDATE api_tokens SET expires_at = ? WHERE id = ?", expires.UTC(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExpiredToken(t *testing.T) {
+	srv, s := setupTestServer(t)
+	defer s.Close()
+	srv.cfg.Auth.Mode = "required"
+	token, secret := createToken(t, s, store.ScopeAdmin)
+
+	setExpiry(t, s, token.ID, time.Now().Add(time.Minute))
+	if w := send(srv, http.MethodGet, "/api/v1/runners", secret, ""); w.Code != http.StatusOK {
+		t.Errorf("Expected 200 before the end, got %d", w.Code)
+	}
+	setExpiry(t, s, token.ID, time.Now().Add(-time.Second))
+	checkError(t, send(srv, http.MethodGet, "/api/v1/runners", secret, ""), http.StatusUnauthorized)
+	checkError(t, send(srv, http.MethodPost, "/api/v1/tokens", secret, `{"scopes":["admin"]}`), http.StatusUnauthorized)
+}
+
+func TestExpiredToken_FollowingLogsGoesOn(t *testing.T) {
+	srv, s, b := setupLogsWith(t, withDashboard("required"))
+	token, secret := createToken(t, s, store.ScopeRead)
+	setExpiry(t, s, token.ID, time.Now().Add(time.Hour))
+	b.Append("before\n")
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, serve(t, srv)+"/api/v1/runners/r1/logs?follow=true", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	r := bufio.NewReader(resp.Body)
+	if line, err := r.ReadString('\n'); err != nil || line != "[runner] before\n" {
+		t.Fatalf("Expected the first line, got %q, %v", line, err)
+	}
+
+	setExpiry(t, s, token.ID, time.Now().Add(-time.Second))
+	checkError(t, send(srv, http.MethodGet, "/api/v1/runners/r1/logs", secret, ""), http.StatusUnauthorized)
+	b.Append("after\n")
+	if line, err := r.ReadString('\n'); err != nil || line != "[runner] after\n" {
+		t.Errorf("Expected the stream to go on, got %q, %v", line, err)
 	}
 }
 
@@ -95,7 +207,7 @@ func TestListTokens(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 	adminToken, admin := createToken(t, s, store.ScopeAdmin)
-	revoked, revokedSecret, err := s.CreateToken("", []string{store.ScopeRead, store.ScopeWrite})
+	revoked, revokedSecret, err := s.CreateToken("", []string{store.ScopeRead, store.ScopeWrite}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

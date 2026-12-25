@@ -104,7 +104,20 @@ Example output:
 {"id":"c2d7a1f0-3b6e-4d58-9e1c-7f4a8b2d6e90","name":"monitoring","scopes":["read"],"token":"arvm_<64 hexadecimal digits>"}
 ```
 
-Tokens do not expire. They work until you revoke them.
+A token works until you revoke it, unless you say how long it is valid. For a token that expires, add `expires_in` with a duration such as `90m`, `12h`, `7d` or `1d12h`:
+
+```bash
+curl -X POST -H "Authorization: Bearer $ARVM_TOKEN" \
+  -d '{"name":"release-test","scopes":["read"],"expires_in":"7d"}' \
+  http://localhost:8443/api/v1/tokens
+```
+
+The answer then also has `expires_at`, the exact end in UTC. If `expires_in` is missing or empty, the token does not expire. Anything else that is not a duration above zero, also `null`, is refused with `400 Bad Request`, and no token is created.
+
+- The clock of the server decides. After the end, the token no longer works from the next request on. Logs that are being followed keep streaming, as with a revoked token.
+- The end of an `admin` token does not limit someone who has it, since it can create other tokens that stay valid. Revoke a token that must never work again, and check the [list of tokens](#token-fields) for others that it may have created.
+- The end cannot be changed later. Create a new token instead.
+- Every token can expire, also the last one with the `admin` scope. You can always create a new one on the host with [`arvm token create`](#create-the-first-token), without the API.
 
 ### Remote access
 
@@ -131,7 +144,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | POST | `/api/v1/pools/{name}/disable` | Stop creating runners in a pool. |
 | GET | `/api/v1/jobs` | List jobs. Filter with `pool`, and with `since` as a duration such as `24h`, the default, `7d` or `1d12h`. |
 | GET | `/api/v1/metrics` | Get the [metrics](#metrics) in the Prometheus format. |
-| POST | `/api/v1/tokens` | Create a token from a `name` and a list of `scopes`. Returns `201 Created` with the token, which is not shown again. |
+| POST | `/api/v1/tokens` | Create a token from a `name`, a list of `scopes` and, if it should [expire](#use-a-token), `expires_in`. Returns `201 Created` with the token, which is not shown again. |
 | GET | `/api/v1/tokens` | List [tokens](#token-fields), without the tokens themselves. |
 | DELETE | `/api/v1/tokens/{id}` | Revoke a token. |
 
@@ -226,7 +239,7 @@ Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued
 
 ## Token fields
 
-`/api/v1/tokens` returns a list of every token, oldest first, including revoked ones. `arvm token list` prints the same list. Neither shows the token or its hash. Example token:
+`/api/v1/tokens` returns a list of every token, oldest first, including revoked and expired ones. `arvm token list` prints the same list. Neither shows the token or its hash. Example token:
 
 ```json
 {
@@ -246,7 +259,7 @@ Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued
 | `scopes` | What the token [allows](#scopes). |
 | `created_at` | When the token was created. |
 | `last_used_at` | When the token was last used, saved at most once a minute. |
-| `expires_at` | When the token stops working. Tokens that arvm creates do not expire. |
+| `expires_at` | When the token stops working. Left out if it does not expire. |
 | `revoked` | Whether the token was revoked. |
 
 Every token has `id`, `scopes`, `created_at` and `revoked`. The other fields are left out when they have no value, such as `last_used_at` for a token that was never used.

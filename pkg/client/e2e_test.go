@@ -259,12 +259,12 @@ func TestEndToEnd(t *testing.T) {
 	// Create a token for monitoring with the first token of the server
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_, secret, err := s.CreateToken("first", []string{"admin"})
+	_, secret, err := s.CreateToken("first", []string{"admin"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	admin := client.New(server.URL, secret)
-	token, err := admin.CreateToken(ctx, "monitoring", []string{"read"})
+	token, err := admin.CreateToken(ctx, "monitoring", []string{"read"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
