@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -110,6 +111,63 @@ func CheckDiskTooSmall(t *testing.T, b types.Backend, spec types.InstanceSpec) {
 	_, err := b.Create(ctx, spec)
 	if err == nil || !strings.Contains(err.Error(), "disk_gb: 1 is too small") {
 		t.Errorf("Expected an error about disk_gb, got %v", err)
+	}
+}
+
+// CheckUserData checks that an instance has the package and file from its user
+// data once it is ready, and that one whose cloud-init fails is not created.
+func CheckUserData(t *testing.T, b types.Backend, spec types.InstanceSpec) {
+	t.Helper()
+	name := spec.Name
+	t.Run("user data", func(t *testing.T) {
+		spec.Name = name + "-ok"
+		create(t, b, spec, `#cloud-config
+package_update: true
+packages:
+  - hello
+write_files:
+  - path: /root/user-data.txt
+    content: from user data
+`, "")
+		WaitReady(t, b, spec.Name, 5*time.Minute)
+		if got := MustExec(t, b, spec.Name, "cat", "/root/user-data.txt"); got != "from user data" {
+			t.Errorf("Expected the file from the user data, got %q", got)
+		}
+		MustExec(t, b, spec.Name, "hello")
+		// cloud-init must leave the network working
+		MustExec(t, b, spec.Name, "timeout", "10", "bash", "-c", "exec 3<>/dev/tcp/1.1.1.1/53")
+	})
+	t.Run("failing user data", func(t *testing.T) {
+		spec.Name = name + "-fail"
+		create(t, b, spec, "#cloud-config\nruncmd:\n  - exit 3\n", "cloud-init failed with exit code 1")
+	})
+}
+
+// CheckNoCloudInit checks that user data is refused for an image without
+// cloud-init.
+func CheckNoCloudInit(t *testing.T, b types.Backend, spec types.InstanceSpec) {
+	t.Helper()
+	create(t, b, spec, "#cloud-config\npackage_update: true\n", "the image does not contain cloud-init")
+}
+
+// create creates an instance with user data, and deletes it after the test.
+// With wantErr, creating it must fail with an error that contains it.
+func create(t *testing.T, b types.Backend, spec types.InstanceSpec, userData, wantErr string) {
+	t.Helper()
+	spec.UserData = filepath.Join(t.TempDir(), "user-data.yaml")
+	if err := os.WriteFile(spec.UserData, []byte(userData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Delete(context.Background(), spec.Name, true) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	_, err := b.Create(ctx, spec)
+	if wantErr == "" && err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)) {
+		t.Fatalf("Expected an error with %q, got %v", wantErr, err)
 	}
 }
 

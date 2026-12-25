@@ -82,6 +82,20 @@ RUN apt-get update \
 
 arvm writes `/root/.ssh/authorized_keys`, `/etc/resolv.conf`, `/etc/hostname` and `/etc/hosts` into each copy, replacing what the image has there.
 
+### cloud-init
+
+To use [`instance.user_data`](backends.md#installing-packages-with-cloud-init), the image must also contain cloud-init. On Ubuntu, it needs `lsb-release` to install packages, which `--no-install-recommends` leaves out:
+
+```dockerfile
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends cloud-init lsb-release \
+ && rm -rf /var/lib/apt/lists/*
+```
+
+For pools with `user_data`, arvm writes the file into each copy as a [NoCloud](https://cloudinit.readthedocs.io/en/latest/reference/datasources/nocloud.html) seed. It also writes `/etc/cloud/cloud.cfg.d/99-arvm.cfg`, which keeps cloud-init from configuring `eth0` and from resizing the root filesystem, since arvm has already done both.
+
+### Docker in the VM
+
 For workflows that use Docker, set `instance.nested: true` to install it in each VM, or include it in the image.
 
 ## Networking

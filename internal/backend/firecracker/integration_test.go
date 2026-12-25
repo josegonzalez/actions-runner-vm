@@ -8,6 +8,7 @@ package firecracker
 //	ARVM_FC_KERNEL     path to the guest kernel (required)
 //	ARVM_FC_ROOTFS     path to an ext4 rootfs with sshd enabled (required)
 //	ARVM_FC_OCI_IMAGE  local OCI image to test conversion with (optional)
+//	ARVM_FC_CLOUD_INIT_IMAGE  local OCI image with cloud-init, for user data (optional)
 //	ARVM_FC_BINARY     path to the firecracker binary (optional)
 //	ARVM_FC_DATA_DIR   parent dir for the backend's data_dir (optional)
 //	ARVM_FC_LOG_DIR    dir that console logs of failed tests are copied to (optional)
@@ -137,6 +138,18 @@ func TestIntegrationOCIImage(t *testing.T) {
 	if len(matches) != 1 {
 		t.Errorf("Expected one cached image, got %v", matches)
 	}
+}
+
+func TestIntegrationUserData(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_FC_CLOUD_INIT_IMAGE")
+	b := integrationBackend(t)
+	backendtest.CheckUserData(t, b, types.InstanceSpec{Name: "arvm-it-ud", Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 4})
+}
+
+func TestIntegrationNoCloudInit(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_FC_OCI_IMAGE")
+	b := integrationBackend(t)
+	backendtest.CheckNoCloudInit(t, b, types.InstanceSpec{Name: "arvm-it-noci", Image: image, MemoryMB: 1024})
 }
 
 func TestIntegrationConcurrentCreate(t *testing.T) {

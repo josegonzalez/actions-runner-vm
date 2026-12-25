@@ -3,6 +3,7 @@ package firecracker
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -539,4 +540,36 @@ func TestCmdlineMatches(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
+}
+
+func TestCloudInitFiles(t *testing.T) {
+	spec := types.InstanceSpec{Name: "runner"}
+	if files, err := cloudInitFiles(spec); len(files) != 0 || err != nil {
+		t.Errorf("Expected no files without user data, got %v and %v", files, err)
+	}
+
+	spec.UserData = filepath.Join(t.TempDir(), "user-data.yaml")
+	if _, err := cloudInitFiles(spec); err == nil || !strings.Contains(err.Error(), "failed to read user_data") {
+		t.Errorf("Expected an error for a missing file, got %v", err)
+	}
+
+	if err := os.WriteFile(spec.UserData, []byte("#cloud-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := cloudInitFiles(spec)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	got := map[string]string{}
+	for _, f := range files {
+		got[f.path] = f.data
+	}
+	want := map[string]string{
+		"etc/cloud/cloud.cfg.d/99-arvm.cfg":    cloudInitConfig,
+		"var/lib/cloud/seed/nocloud/meta-data": "instance-id: runner\nlocal-hostname: runner\n",
+		"var/lib/cloud/seed/nocloud/user-data": "#cloud-config\n",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
 }

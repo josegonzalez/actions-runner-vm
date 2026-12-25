@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cloudinit"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -139,7 +140,7 @@ func (b *Backend) Name() string {
 
 // InstanceSettings returns the instance settings that the backend applies.
 func (b *Backend) InstanceSettings() []types.InstanceSetting {
-	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB}
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
 }
 
 func (b *Backend) keyPath() string      { return filepath.Join(b.dataDir, "id_ed25519") }
@@ -248,6 +249,13 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 		return nil, err
 	}
 
+	// A VM that fails here is kept, since its console log can have the reason
+	if spec.UserData != "" {
+		if err := cloudinit.WaitFromBoot(ctx, b.Exec, spec.Name); err != nil {
+			return nil, err
+		}
+	}
+
 	return b.Get(ctx, spec.Name)
 }
 
@@ -267,7 +275,7 @@ func (b *Backend) provision(ctx context.Context, spec types.InstanceSpec, m *met
 	if err := growRootfs(ctx, rootfs, targetSize(spec.DiskGB)); err != nil {
 		return err
 	}
-	if err := b.injectFiles(ctx, dir, rootfs, spec.Name); err != nil {
+	if err := b.injectFiles(ctx, dir, rootfs, spec); err != nil {
 		return err
 	}
 	if err := setupTap(ctx, m); err != nil {
@@ -517,11 +525,50 @@ func growRootfs(ctx context.Context, rootfs string, size int64) error {
 	return nil
 }
 
-// injectFiles writes the SSH key and network identity into the rootfs.
-func (b *Backend) injectFiles(ctx context.Context, dir, rootfs, name string) error {
+// guestFile is a file that is written into a VM's rootfs.
+type guestFile struct {
+	path    string
+	data    string
+	mode    os.FileMode
+	dirMode os.FileMode
+}
+
+// cloudInitConfig makes cloud-init use the seed in the rootfs. It must leave
+// eth0 alone, which the kernel has already configured, and the filesystem, which
+// arvm has already grown and cloud-init fails to resize.
+const cloudInitConfig = `datasource_list: [NoCloud, None]
+network:
+  config: disabled
+resize_rootfs: false
+`
+
+// cloudInitFiles returns the files that pass user data to cloud-init as a
+// NoCloud seed. The instance ID makes it run even if it already did in the image.
+func cloudInitFiles(spec types.InstanceSpec) ([]guestFile, error) {
+	if spec.UserData == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(spec.UserData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read user_data: %w", err)
+	}
+	metaData := fmt.Sprintf("instance-id: %s\nlocal-hostname: %s\n", spec.Name, spec.Name)
+	return []guestFile{
+		{"etc/cloud/cloud.cfg.d/99-arvm.cfg", cloudInitConfig, 0o644, 0o755},
+		{"var/lib/cloud/seed/nocloud/meta-data", metaData, 0o644, 0o755},
+		{"var/lib/cloud/seed/nocloud/user-data", string(data), 0o600, 0o755},
+	}, nil
+}
+
+// injectFiles writes the SSH key, network identity and user data into the rootfs.
+func (b *Backend) injectFiles(ctx context.Context, dir, rootfs string, spec types.InstanceSpec) error {
 	pub, err := os.ReadFile(b.keyPath() + ".pub")
 	if err != nil {
 		return fmt.Errorf("failed to read ssh public key: %w", err)
+	}
+	userData, err := cloudInitFiles(spec)
+	if err != nil {
+		return err
 	}
 
 	mnt := filepath.Join(dir, "mnt")
@@ -536,17 +583,12 @@ func (b *Backend) injectFiles(ctx context.Context, dir, rootfs, name string) err
 	}
 	defer run(context.Background(), "umount", mnt)
 
-	files := []struct {
-		path    string
-		data    string
-		mode    os.FileMode
-		dirMode os.FileMode
-	}{
+	files := append([]guestFile{
 		{"root/.ssh/authorized_keys", string(pub), 0o600, 0o700},
 		{"etc/resolv.conf", "nameserver " + b.nameserver + "\n", 0o644, 0o755},
-		{"etc/hostname", name + "\n", 0o644, 0o755},
-		{"etc/hosts", "127.0.0.1 localhost " + name + "\n", 0o644, 0o755},
-	}
+		{"etc/hostname", spec.Name + "\n", 0o644, 0o755},
+		{"etc/hosts", "127.0.0.1 localhost " + spec.Name + "\n", 0o644, 0o755},
+	}, userData...)
 	for _, f := range files {
 		if err := writeGuestFile(mnt, f.path, []byte(f.data), f.mode, f.dirMode); err != nil {
 			return fmt.Errorf("failed to write /%s: %w", f.path, err)

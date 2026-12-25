@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cloudinit"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -102,7 +103,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	}
 
 	if spec.UserData != "" {
-		if err := b.checkCloudInit(ctx, spec.Name); err != nil {
+		if err := cloudinit.Wait(ctx, b.Exec, spec.Name); err != nil {
 			return nil, err
 		}
 	}
@@ -263,32 +264,6 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 	}
 
 	return fmt.Errorf("timeout waiting for machine to be ready")
-}
-
-// cloudInitTimeout limits how long cloud-init may take after orb create, which
-// normally returns once it is done.
-const cloudInitTimeout = 5 * time.Minute
-
-// checkCloudInit waits for cloud-init to apply the user data, so that a runner
-// missing its packages does not take jobs.
-func (b *Backend) checkCloudInit(ctx context.Context, id string) error {
-	ctx, cancel := context.WithTimeout(ctx, cloudInitTimeout)
-	defer cancel()
-
-	result, err := b.Exec(ctx, id, []string{"cloud-init", "status", "--wait", "--long"}, nil)
-	if err != nil {
-		return fmt.Errorf("failed to wait for cloud-init: %w", err)
-	}
-	return cloudInitError(result)
-}
-
-// cloudInitError returns an error unless cloud-init succeeded. Its exit code is
-// 2 when it finished with recoverable errors, such as an unknown key.
-func cloudInitError(result *types.ExecResult) error {
-	if result.ExitCode == 0 || result.ExitCode == 2 {
-		return nil
-	}
-	return fmt.Errorf("cloud-init failed with exit code %d: %s%s", result.ExitCode, result.Stdout, result.Stderr)
 }
 
 func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {

@@ -2,6 +2,7 @@ package incus
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -120,5 +121,49 @@ func TestLaunchArgs(t *testing.T) {
 	got = strings.Join(vm.launchArgs(types.InstanceSpec{Name: "runner", Image: "images:ubuntu/22.04"}), " ")
 	if want = "launch images:ubuntu/22.04 runner --vm"; got != want {
 		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+func TestCreateUserData(t *testing.T) {
+	// Stands in for the CLI, and keeps what launch reads from stdin
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$1" in
+launch) cat >"$FAKE_DIR/stdin" ;;
+list) echo '[{"name": "runner", "status": "Running"}]' ;;
+exec) case "$*" in *cloud-init*--wait*) echo "status: $FAKE_STATUS"; exit "$FAKE_EXIT" ;; esac ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("FAKE_DIR", dir)
+	t.Setenv("FAKE_STATUS", "done")
+	t.Setenv("FAKE_EXIT", "0")
+
+	userData := filepath.Join(dir, "user-data.yaml")
+	if err := os.WriteFile(userData, []byte("#cloud-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := NewContainer(config.BackendConfig{Name: "test"}, logging.New("debug"))
+	spec := types.InstanceSpec{Name: "runner", Image: "images:ubuntu/24.04/cloud", UserData: userData}
+
+	if _, err := b.Create(t.Context(), spec); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"config":{"cloud-init.user-data":"#cloud-config\n"}}`; string(got) != want {
+		t.Errorf("Expected %s, got %s", want, got)
+	}
+
+	// A runner whose user data failed must not take jobs
+	t.Setenv("FAKE_STATUS", "error")
+	t.Setenv("FAKE_EXIT", "1")
+	if _, err := b.Create(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "status: error") {
+		t.Errorf("Expected cloud-init's error, got %v", err)
 	}
 }

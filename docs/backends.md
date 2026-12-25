@@ -21,7 +21,7 @@ The backends on Linux can also be used from another machine through `remote`, ex
 
 arvm installs the runner into each new instance, so an image does not have to contain it. It must provide `bash`, `curl` and `tar`, and have internet access. Commands and jobs run as root, in `/home/runner` if that directory exists and in `/root` otherwise.
 
-Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them.
+Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them, or [install them with cloud-init](#installing-packages-with-cloud-init).
 
 ## Resource limits
 
@@ -42,6 +42,48 @@ arvm takes the root disk from the instance's profiles and changes its size, so t
 - The root disk must be named `root` in the profile, as it is in the default one. Otherwise runners fail to start while `disk_gb` is set.
 - The disk must be large enough for the image. If it is not, creating the runner fails with an error that mentions `disk_gb`.
 - Containers in a `dir` storage pool are only limited if the host's file system is ext4 or XFS with project quotas enabled. Otherwise Incus ignores the size, and arvm cannot detect that. Use a pool with another driver, such as `zfs` or `btrfs`. VMs are not affected.
+
+## Installing packages with cloud-init
+
+The images that runners start from are often minimal. They have no `git`, `make` or C compiler, for example, which GitHub's own runners do. Set a pool's `instance.user_data` to the path of a [cloud-init](https://cloudinit.readthedocs.io/) file to install what its jobs need:
+
+```yaml
+pools:
+  - name: linux-x64
+    backend: orbstack-local
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: ubuntu:24.04
+      user_data: /etc/arvm/user-data.yaml
+    max_runners: 4
+    ephemeral: true
+```
+
+For example, this file installs a few packages:
+
+```yaml
+#cloud-config
+package_update: true
+packages:
+  - build-essential
+  - git
+  - jq
+```
+
+- cloud-init runs for every runner, before the runner is registered, so each package adds to the startup time. [`min_runners`](configuration.md#pools) hides that delay.
+- If cloud-init fails or takes longer than 15 minutes, so does the runner, and the error is in its logs. Errors that cloud-init can recover from, such as an unknown key, do not count.
+- Keep `#cloud-config` as the first line. Without it, cloud-init ignores the file, and arvm does not detect that.
+- arvm refuses to start if it cannot read the file, and reads it again for each runner.
+
+The image must contain cloud-init. Otherwise runners fail with an error that says so:
+
+| Type | Images with cloud-init |
+|------|------------------------|
+| `orbstack` | Orbstack's Ubuntu images |
+| `incus-container`, `incus-vm` | On the `images:` server, only the variants that end in `/cloud`, such as `images:ubuntu/24.04/cloud` |
+| `lxd` | All images on the `ubuntu:` server from 22.04 on, and the variants on `images:` that end in `/cloud` |
+| `firecracker` | Your own, see [Firecracker](firecracker.md#cloud-init) |
+| `docker` | Not supported, since containers do not run cloud-init. arvm logs a warning at startup. Build an image with the packages instead. |
 
 ## Orbstack
 
@@ -90,38 +132,6 @@ Docker still works inside isolated runners, with [`nested: true`](nested-contain
 
 All Orbstack machines share one Linux kernel, even isolated ones, so a kernel exploit in a job can still escape. Do not use this backend for code you do not trust. See [Orbstack's security model](https://docs.orbstack.dev/machines/isolated).
 
-### Installing packages with cloud-init
-
-The Ubuntu machines that Orbstack creates are minimal. They have no `git`, `make` or C compiler, for example, which GitHub's own runners do. Set a pool's `instance.user_data` to the path of a [cloud-init](https://cloudinit.readthedocs.io/) file to install what its jobs need:
-
-```yaml
-pools:
-  - name: linux-x64
-    backend: orbstack-local
-    labels: [self-hosted, linux, x64]
-    instance:
-      image: ubuntu:24.04
-      user_data: /etc/arvm/user-data.yaml
-    max_runners: 4
-    ephemeral: true
-```
-
-For example, this file installs a few packages:
-
-```yaml
-#cloud-config
-package_update: true
-packages:
-  - build-essential
-  - git
-  - jq
-```
-
-- cloud-init runs for every runner, before the runner is registered, so each package adds to the startup time. [`min_runners`](configuration.md#pools) hides that delay.
-- If cloud-init fails, so does the runner, and the error is in its logs.
-- arvm refuses to start if it cannot read the file, and reads it again for each runner.
-- Only Orbstack supports it. arvm logs a warning at startup for pools with other backends.
-
 ## Incus
 
 Incus runs both containers and VMs. `incus-container` is the lightest option and works on small machines. `incus-vm` isolates jobs better and needs KVM.
@@ -145,9 +155,10 @@ pools:
 ```
 
 - `image` is anything `incus launch` accepts, including the image server's name.
-- Each entry in `settings` is passed to `incus launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb` and `security.nesting` from `nested`.
+- Each entry in `settings` is passed to `incus launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb`, `security.nesting` from `nested` and `cloud-init.user-data` from `user_data`.
 - `remote` selects an Incus remote. See [Multiple hosts](multiple-hosts.md).
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
+- `user_data` needs an image with cloud-init. See [Installing packages with cloud-init](#installing-packages-with-cloud-init).
 
 ## LXD
 
@@ -174,11 +185,12 @@ pools:
 
 - An image without a server name is taken from `images:`.
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
-- Each entry in `settings` is passed to `lxc launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus` and `limits.memory` from `memory_mb`.
+- `user_data` needs an image with cloud-init. See [Installing packages with cloud-init](#installing-packages-with-cloud-init).
+- Each entry in `settings` is passed to `lxc launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb` and `cloud-init.user-data` from `user_data`.
 
 ## When an instance is ready
 
-arvm waits up to five minutes for an instance before it installs the runner. Starting earlier can fail, because an instance accepts commands before its network works.
+arvm waits up to five minutes for an instance before it installs the runner. Starting earlier can fail, because an instance accepts commands before its network works. With [`user_data`](#installing-packages-with-cloud-init), it first waits up to 15 minutes for cloud-init.
 
 - Incus and LXD instances with systemd are ready once `systemctl is-system-running` reports `running` or `degraded`. Services that start slowly delay every runner, so disable the ones you do not need in the image.
 - Docker containers whose image includes Docker are ready once the inner Docker daemon responds.

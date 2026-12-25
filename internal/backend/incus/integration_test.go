@@ -6,8 +6,12 @@ package incus
 // Incus with a working default profile, whose storage pool must support quotas
 // for the container test, and one of:
 //
-//	ARVM_IT_INCUS_IMAGE     image for the container test, e.g. images:ubuntu/24.04
-//	ARVM_IT_INCUS_VM_IMAGE  image for the VM test, e.g. images:ubuntu/24.04 (needs KVM)
+//	ARVM_IT_INCUS_IMAGE           image for the container test, e.g. images:ubuntu/24.04
+//	ARVM_IT_INCUS_VM_IMAGE        image for the VM test, e.g. images:ubuntu/24.04 (needs KVM)
+//	ARVM_IT_INCUS_CLOUD_IMAGE     image for the container user data test, e.g. images:ubuntu/24.04/cloud
+//	ARVM_IT_INCUS_VM_CLOUD_IMAGE  image for the VM user data test, e.g. images:ubuntu/24.04/cloud (needs KVM)
+//
+// The first two must not contain cloud-init, the others must.
 
 import (
 	"context"
@@ -90,4 +94,34 @@ func TestIntegrationVM(t *testing.T) {
 		},
 	})
 	backendtest.CheckDiskTooSmall(t, b, spec)
+}
+
+func TestIntegrationUserDataContainer(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_INCUS_CLOUD_IMAGE")
+	b, err := NewContainer(config.BackendConfig{Name: "incus-it", Type: "incus-container"}, logging.New("debug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialize(t, b)
+	backendtest.CheckUserData(t, b, types.InstanceSpec{Name: "arvm-it-ct-ud", Image: image})
+}
+
+func TestIntegrationNoCloudInitContainer(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_INCUS_IMAGE")
+	b, err := NewContainer(config.BackendConfig{Name: "incus-it", Type: "incus-container"}, logging.New("debug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialize(t, b)
+	backendtest.CheckNoCloudInit(t, b, types.InstanceSpec{Name: "arvm-it-ct-noci", Image: image})
+}
+
+func TestIntegrationUserDataVM(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_INCUS_VM_CLOUD_IMAGE")
+	b, err := NewVM(config.BackendConfig{Name: "incus-vm-it", Type: "incus-vm"}, logging.New("debug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialize(t, b)
+	backendtest.CheckUserData(t, b, types.InstanceSpec{Name: "arvm-it-vm-ud", Image: image, CPUs: 2, MemoryMB: 2048})
 }

@@ -5,7 +5,7 @@ package lxd
 // Integration tests create real LXD virtual machines. They need an
 // initialized LXD with KVM and:
 //
-//	ARVM_IT_LXD_IMAGE  image for the VM test, e.g. ubuntu:24.04
+//	ARVM_IT_LXD_IMAGE  image for the VM tests, with cloud-init, e.g. ubuntu:24.04
 
 import (
 	"context"
@@ -20,8 +20,8 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
-func TestIntegrationVM(t *testing.T) {
-	image := backendtest.RequireEnv(t, "ARVM_IT_LXD_IMAGE")
+func integrationBackend(t *testing.T) *Backend {
+	t.Helper()
 	b, err := New(config.BackendConfig{
 		Name:     "lxd-it",
 		Type:     "lxd",
@@ -36,6 +36,13 @@ func TestIntegrationVM(t *testing.T) {
 	if err := b.Initialize(ctx); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
+
+	return b
+}
+
+func TestIntegrationVM(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_LXD_IMAGE")
+	b := integrationBackend(t)
 
 	// Larger than the default of 10 GiB
 	spec := types.InstanceSpec{Name: "arvm-it-lxd-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15}
@@ -58,4 +65,10 @@ func TestIntegrationVM(t *testing.T) {
 		},
 	})
 	backendtest.CheckDiskTooSmall(t, b, spec)
+}
+
+func TestIntegrationUserData(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_LXD_IMAGE")
+	b := integrationBackend(t)
+	backendtest.CheckUserData(t, b, types.InstanceSpec{Name: "arvm-it-lxd-ud", Image: image, CPUs: 2, MemoryMB: 2048})
 }

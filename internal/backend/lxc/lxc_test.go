@@ -1,13 +1,17 @@
 package lxc
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -162,5 +166,79 @@ func TestSettingsArgs(t *testing.T) {
 	got := strings.Join(SettingsArgs(map[string]string{"user.b": "2", "user.a": "x=y", "boot.autostart": "false"}), " ")
 	if want := "-c boot.autostart=false -c user.a=x=y -c user.b=2"; got != want {
 		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+func TestLaunchConfig(t *testing.T) {
+	if r, err := LaunchConfig(types.InstanceSpec{}); r != nil || err != nil {
+		t.Errorf("Expected no config, got %v and %v", r, err)
+	}
+
+	file := filepath.Join(t.TempDir(), "user-data.yaml")
+	if _, err := LaunchConfig(types.InstanceSpec{UserData: file}); err == nil || !strings.Contains(err.Error(), "failed to read user_data") {
+		t.Errorf("Expected an error for a missing file, got %v", err)
+	}
+
+	// The CLIs parse it as YAML
+	content := "#cloud-config\nruncmd:\n  - echo \"<a> & 'b'\" \\ \u00e9\t\n\n"
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := LaunchConfig(types.InstanceSpec{UserData: file})
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Config map[string]string `yaml:"config"`
+	}
+	if err := yaml.Unmarshal(data, &got); err != nil {
+		t.Fatalf("Expected YAML, got %v", err)
+	}
+	if len(got.Config) != 1 || got.Config["cloud-init.user-data"] != content {
+		t.Errorf("Expected the file's content, got %q", got.Config)
+	}
+
+	if err := os.WriteFile(file, []byte{0x1f, 0x8b, 0xff}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LaunchConfig(types.InstanceSpec{UserData: file}); err == nil || !strings.Contains(err.Error(), "must be a text file") {
+		t.Errorf("Expected an error for a binary file, got %v", err)
+	}
+}
+
+func TestWaitForUserData(t *testing.T) {
+	exitCode := 0
+	calls := 0
+	exec := func(_ context.Context, _ string, cmd []string, _ io.Reader) (*types.ExecResult, error) {
+		calls++
+		if cmd[0] == "sh" {
+			return &types.ExecResult{ExitCode: exitCode}, nil
+		}
+		return &types.ExecResult{}, nil
+	}
+
+	spec := types.InstanceSpec{Name: "runner", Image: "images:ubuntu/24.04"}
+	if err := WaitForUserData(t.Context(), exec, spec); err != nil || calls != 0 {
+		t.Errorf("Expected no commands without user data, got %d and %v", calls, err)
+	}
+
+	spec.UserData = "/u.yaml"
+	if err := WaitForUserData(t.Context(), exec, spec); err != nil {
+		t.Errorf("Unexpected error: %v", err)
+	}
+
+	exitCode = 1
+	if err := WaitForUserData(t.Context(), exec, spec); err == nil || strings.Contains(err.Error(), "/cloud") {
+		t.Errorf("Expected an error without a hint about the image, got %v", err)
+	}
+
+	exitCode = 127
+	err := WaitForUserData(t.Context(), exec, spec)
+	if err == nil || !strings.Contains(err.Error(), "does not contain cloud-init") || !strings.Contains(err.Error(), "images:ubuntu/24.04") {
+		t.Errorf("Expected an error that names the image, got %v", err)
 	}
 }
