@@ -26,7 +26,7 @@ func TestValidate_GitHubErrors(t *testing.T) {
 		{"instance scope", func(c *Config) { c.GitHub.Scope.Type = "instance" }, "github.scope.type must be 'organization' or 'repository'"},
 		{"no scope.name", func(c *Config) { c.GitHub.Scope.Name = "" }, "github.scope.name is required"},
 		{"several errors", func(c *Config) { c.GitHub.InstallationID = 0; c.Pools = nil }, "github.installation_id is required"},
-		{"no labels", func(c *Config) { c.Pools[0].Labels = nil }, "pool linux must have at least one label"},
+		{"no labels", func(c *Config) { c.Pools[0].Labels = nil }, `pool "linux" must have at least one label`},
 		{"label with a colon", func(c *Config) { c.Pools[0].Labels = []string{"ubuntu:24.04"} }, ""},
 	} {
 		cfg, err := Parse([]byte(parseSample), "yaml")
@@ -95,11 +95,11 @@ func TestProviders(t *testing.T) {
 		{"GitHub and a poll interval", githubSection + "gitea: {poll_interval: 5s}\n", "labels: [linux]", "github", ""},
 		{"GitHub with only app_id", "github: {app_id: 1}\n", "labels: [linux]", "github", "github.installation_id"},
 		{"Gitea and GitHub with only app_id", "github: {app_id: 1}\n" + giteaSection, "labels: [linux]", "github", "github.installation_id"},
-		{"Gitea pool without a section", githubSection, "provider: gitea, labels: [linux]", "gitea", "pool p1 uses the provider gitea"},
-		{"GitHub pool without a section", giteaSection, "provider: github, labels: [linux]", "github", "pool p1 uses the provider github"},
-		{"label with a colon on Gitea", giteaSection, "labels: ['ubuntu:24.04']", "gitea", `pool p1 has the label "ubuntu:24.04"`},
+		{"Gitea pool without a section", githubSection, "provider: gitea, labels: [linux]", "gitea", `pool "p1" uses the provider gitea`},
+		{"GitHub pool without a section", giteaSection, "provider: github, labels: [linux]", "github", `pool "p1" uses the provider github`},
+		{"label with a colon on Gitea", giteaSection, "labels: ['ubuntu:24.04']", "gitea", `pool "p1" has the label "ubuntu:24.04"`},
 		{"label with a colon on GitHub", githubSection + giteaSection, "labels: ['ubuntu:24.04']", "github", ""},
-		{"label with a comma on Gitea", giteaSection, "labels: ['a,b']", "gitea", `pool p1 has the label "a,b"`},
+		{"label with a comma on Gitea", giteaSection, "labels: ['a,b']", "gitea", `pool "p1" has the label "a,b"`},
 		{"label with a comma on GitHub", githubSection + giteaSection, "labels: ['a,b']", "github", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,7 +127,7 @@ func TestProviders_WithoutParse(t *testing.T) {
 
 	// An empty provider means github, whatever is configured
 	cfg.Pools[0].Provider = ""
-	checkValidate(t, cfg, "pool p1 uses the provider github")
+	checkValidate(t, cfg, `pool "p1" uses the provider github`)
 }
 
 func TestValidate_Gitea(t *testing.T) {
@@ -218,13 +218,55 @@ func TestValidate_InvalidProviderValues(t *testing.T) {
 		change func(*Config)
 		want   string
 	}{
-		{func(c *Config) { c.Pools[0].Provider = "gitlab" }, "pool p1 has the unknown provider"},
+		{func(c *Config) { c.Pools[0].Provider = "gitlab" }, `pool "p1" has an unknown provider`},
 		{func(c *Config) { c.Gitea.Scope.Type = "user" }, "gitea.scope.type must be"},
 		{func(c *Config) { c.Gitea.RunnerVersion = "latest" }, "gitea.runner_version"},
 	} {
 		cfg := parseProviders(t, giteaSection, "labels: [linux]")
 		tt.change(cfg)
 		checkValidate(t, cfg, tt.want)
+	}
+}
+
+// A secret can be in the wrong setting, and a name can have control characters.
+func TestValidate_HidesDurations(t *testing.T) {
+	for _, value := range []string{"FAKEs3cret", "'-FAKEs3cret'", "0h", "-5h"} {
+		for _, content := range []string{
+			strings.Replace(giteaSection, "scope:", "poll_interval: "+value+", scope:", 1) + "backends: [{name: b1, type: docker}]\n",
+			giteaSection + "backends: [{name: b1, type: docker, clone: {base_max_age: " + value + "}}]\n",
+		} {
+			err := mustParse(t, content+"pools: [{name: p1, backend: b1, labels: [l], instance: {image: i}}]\n", "yaml").Validate()
+			if err == nil || !strings.Contains(err.Error(), "must be a duration above zero") || strings.Contains(err.Error(), strings.Trim(value, "'")) {
+				t.Errorf("Expected an error without the value %s, got %v", value, err)
+			}
+		}
+	}
+}
+
+func TestValidate_QuotesNames(t *testing.T) {
+	const name = "\x1b[2Jb"
+	valid := func() *Config { return parseProviders(t, githubSection, "labels: [linux]") }
+	for i, change := range []func(*Config){
+		func(c *Config) {
+			c.Backends = append(c.Backends, BackendConfig{Name: name, Type: "docker"}, BackendConfig{Name: name})
+		},
+		func(c *Config) { c.Backends[0] = BackendConfig{Name: name} },
+		func(c *Config) { c.Backends[0] = BackendConfig{Name: name, Type: "firecracker"} },
+		func(c *Config) {
+			c.Backends[0] = BackendConfig{Name: name, Type: "docker", Clone: CloneConfig{BaseMaxAge: "x"}}
+		},
+		func(c *Config) {
+			c.Backends[0] = BackendConfig{Name: name, Type: "docker", Clone: CloneConfig{Enabled: true}}
+		},
+		func(c *Config) { c.Pools[0] = PoolConfig{Name: name} },
+		func(c *Config) { c.Pools[0].Backend = name },
+		func(c *Config) { c.Pools[0].Name = name },
+	} {
+		cfg := valid()
+		change(cfg)
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), `\x1b[2Jb`) || strings.Contains(err.Error(), name) {
+			t.Errorf("%d: expected an error with the quoted name, got %q", i, err)
+		}
 	}
 }
 

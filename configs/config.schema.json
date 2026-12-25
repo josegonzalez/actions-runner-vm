@@ -110,11 +110,23 @@
       "else": {
         "anyOf": [
           {
+            "properties": {
+              "private_key_path": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
             "required": [
               "private_key_path"
             ]
           },
           {
+            "properties": {
+              "private_key": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
             "required": [
               "private_key"
             ]
@@ -128,10 +140,16 @@
       },
       "properties": {
         "app_id": {
+          "not": {
+            "const": 0
+          },
           "type": "integer",
           "description": "The GitHub App's ID."
         },
         "installation_id": {
+          "not": {
+            "const": 0
+          },
           "type": "integer",
           "description": "The ID of the app's installation on the organization or repository."
         },
@@ -208,11 +226,23 @@
       "else": {
         "anyOf": [
           {
+            "properties": {
+              "token_path": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
             "required": [
               "token_path"
             ]
           },
           {
+            "properties": {
+              "token": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
             "required": [
               "token"
             ]
@@ -244,6 +274,29 @@
           ]
         },
         "scope": {
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "instance"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "name": {
+                    "maxLength": 0
+                  }
+                }
+              }
+            }
+          ],
           "if": {
             "properties": {
               "type": {
@@ -258,6 +311,12 @@
             ]
           },
           "then": {
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
             "required": [
               "name"
             ]

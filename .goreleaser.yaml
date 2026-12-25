@@ -43,6 +43,8 @@ release:
 
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: configs/config.schema.json
 
 # GitHub writes the notes, one line per merged pull request with its
 # number, grouped by label as .github/release.yml sets out.

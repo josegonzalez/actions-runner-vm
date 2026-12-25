@@ -57,11 +57,9 @@ func (c GiteaConfig) Interval() (time.Duration, error) {
 		c.PollInterval = defaultPollInterval
 	}
 	interval, err := duration.Parse(c.PollInterval)
-	if err != nil {
-		return 0, err
-	}
-	if interval <= 0 {
-		return 0, fmt.Errorf("must be greater than zero, got %q", c.PollInterval)
+	if err != nil || interval <= 0 {
+		// Without the value, since the setting can have a secret by mistake
+		return 0, errors.New("must be a duration above zero, such as 10s")
 	}
 	return interval, nil
 }
@@ -162,7 +160,7 @@ func (c GiteaConfig) validate() error {
 		return fmt.Errorf("invalid gitea.poll_interval: %w", err)
 	}
 	if v := c.RunnerVersion; v != "" && !runnerVersionPattern.MatchString(v) {
-		return fmt.Errorf("gitea.runner_version must look like 6.2.1, got %q", v)
+		return errors.New("gitea.runner_version must look like 6.2.1")
 	}
 	return nil
 }
@@ -172,21 +170,21 @@ func (c *Config) validatePoolProvider(p PoolConfig) error {
 	switch p.Provider {
 	case "", ProviderGitHub:
 		if !c.GitHub.Configured() {
-			return fmt.Errorf("pool %s uses the provider github, which is not configured", p.Name)
+			return fmt.Errorf("pool %q uses the provider github, which is not configured", p.Name)
 		}
 	case ProviderGitea:
 		if !c.Gitea.Configured() {
-			return fmt.Errorf("pool %s uses the provider gitea, which is not configured", p.Name)
+			return fmt.Errorf("pool %q uses the provider gitea, which is not configured", p.Name)
 		}
 		for _, label := range p.Labels {
 			// gitea-runner splits labels at the first colon, and a comma would
 			// give different labels the same group key
 			if strings.ContainsAny(label, ":,") {
-				return fmt.Errorf("pool %s has the label %q, but labels of Gitea pools must not contain a colon or comma", p.Name, label)
+				return fmt.Errorf("pool %q has the label %q, but labels of Gitea pools must not contain a colon or comma", p.Name, label)
 			}
 		}
 	default:
-		return fmt.Errorf("pool %s has the unknown provider %q, use 'github' or 'gitea'", p.Name, p.Provider)
+		return fmt.Errorf("pool %q has an unknown provider, use 'github' or 'gitea'", p.Name)
 	}
 	return nil
 }

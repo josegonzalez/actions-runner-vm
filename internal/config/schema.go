@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -20,11 +19,11 @@ import (
 )
 
 //go:embed config.schema.json
-var schemaJSON []byte
+var schemaJSON string
 
 // Schema returns the JSON Schema of the configuration file.
 func Schema() []byte {
-	return bytes.Clone(schemaJSON)
+	return []byte(schemaJSON)
 }
 
 // CheckError is returned for a configuration that does not match the schema.
@@ -32,13 +31,19 @@ type CheckError struct {
 	// Problems has a line for each mistake, which starts with its path. They do
 	// not contain values from the file, since those can be secrets.
 	Problems []string
+	// total counts all of them, since Problems has at most maxProblems and one
+	// more line for the rest.
+	total int
 }
+
+// maxProblems limits the list, since a file can have thousands of mistakes.
+const maxProblems = 100
 
 func (e *CheckError) Error() string {
 	if len(e.Problems) == 1 {
 		return e.Problems[0]
 	}
-	return fmt.Sprintf("%d problems:\n%s", len(e.Problems), strings.Join(e.Problems, "\n"))
+	return fmt.Sprintf("%d problems:\n%s", max(e.total, len(e.Problems)), strings.Join(e.Problems, "\n"))
 }
 
 // configSchema is the schema in both forms that the check needs.
@@ -47,21 +52,13 @@ type configSchema struct {
 	compiled *jsonschema.Schema
 }
 
-// noLoader keeps the schema library from reading anything by itself.
-type noLoader struct{}
-
-func (noLoader) Load(string) (any, error) {
-	return nil, errors.New("not part of the configuration schema")
-}
-
 var loadSchema = sync.OnceValue(func() configSchema {
 	const name = "config.schema.json"
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaJSON))
+	doc, err := jsonschema.UnmarshalJSON(strings.NewReader(schemaJSON))
 	if err != nil {
 		panic(err)
 	}
 	c := jsonschema.NewCompiler()
-	c.UseLoader(noLoader{})
 	if err := c.AddResource(name, doc); err != nil {
 		panic(err)
 	}
@@ -75,12 +72,15 @@ const (
 	tooLarge = 1.5
 )
 
+// maxExact is the first whole number that a float64 also uses for another one.
+const maxExact = 1 << 53
+
 // normalizeFloat returns a whole number as an integer.
 func normalizeFloat(f float64) any {
 	switch {
 	case math.IsNaN(f) || f != math.Trunc(f) && !math.IsInf(f, 0):
 		return notWhole
-	case f >= -(1<<63) && f < 1<<63:
+	case math.Abs(f) < maxExact:
 		return int64(f)
 	default:
 		return tooLarge
@@ -91,20 +91,15 @@ func normalizeFloat(f float64) any {
 type problem struct {
 	path    []any
 	message string
-	rank    int
+	// hidden is set if the last key can be part of a value
+	hidden bool
 }
-
-// The rank of a problem. Only the lowest one of each path is reported.
-const (
-	rankFormat = iota
-	rankType
-	rankValue
-)
 
 // check compares the plain values of a file with the schema. Missing and empty
 // settings are left to Validate. If quoted is set, the values of backend
 // settings must be text, since the format does not keep how others are written.
-func check(root map[string]any, quoted bool) error {
+// lineOf returns the line of a key, or 0. It is nil if no line is known.
+func check(root map[string]any, quoted bool, lineOf func(path []any) int) error {
 	var problems []problem
 	if quoted {
 		problems = unquotedSettings(root)
@@ -120,24 +115,42 @@ func check(root map[string]any, quoted bool) error {
 		return nil
 	}
 
+	// Only the first problem of each setting is kept. That is the most helpful
+	// one, since the library compares the type first.
 	slices.SortStableFunc(problems, func(a, b problem) int {
-		if c := slices.CompareFunc(a.path, b.path, compareElements); c != 0 {
-			return c
-		}
-		return a.rank - b.rank
+		return slices.CompareFunc(a.path, b.path, compareElements)
 	})
 	problems = slices.CompactFunc(problems, func(a, b problem) bool {
 		return slices.Equal(a.path, b.path)
 	})
-	result := &CheckError{}
-	for _, p := range problems {
-		line := p.message
-		if len(p.path) > 0 {
-			line = formatPath(p.path) + ": " + p.message
-		}
-		result.Problems = append(result.Problems, line)
+	result := &CheckError{total: len(problems)}
+	for _, p := range problems[:min(len(problems), maxProblems)] {
+		result.Problems = append(result.Problems, p.format(lineOf))
+	}
+	if more := len(problems) - maxProblems; more > 0 {
+		result.Problems = append(result.Problems, fmt.Sprintf("and %d more", more))
 	}
 	return result
+}
+
+// format returns the line for a problem. If the last key can be part of a
+// value, it has the path of the section and the line of the key instead.
+func (p problem) format(lineOf func(path []any) int) string {
+	path, message := p.path, p.message
+	if p.hidden {
+		path = path[:len(path)-1]
+		message += " ("
+		if lineOf != nil {
+			if line := lineOf(p.path); line > 0 {
+				message += fmt.Sprintf("line %d, ", line)
+			}
+		}
+		message += "name not shown)"
+	}
+	if len(path) == 0 {
+		return message
+	}
+	return formatPath(path) + ": " + message
 }
 
 func compareElements(a, b any) int {
@@ -146,12 +159,35 @@ func compareElements(a, b any) int {
 	if aIsIndex && bIsIndex {
 		return i - j
 	}
-	return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
+	// The same path has either names or indexes
+	first, _ := a.(string)
+	second, _ := b.(string)
+	return strings.Compare(first, second)
 }
 
-// safeKey matches the part of a key that can be printed. A missing space after
-// a colon makes the value part of the key.
-var safeKey = regexp.MustCompile(`^[A-Za-z0-9_.$/-]*`)
+// Values can end up in unknown keys, such as the part of a token after a comma
+// in a YAML section in braces. So only keys that look like the name of a setting
+// are printed, which a short value in lowercase letters does too.
+var (
+	settingName = regexp.MustCompile(`^[a-z]+([_-][a-z]+)*$`)
+	// Backends that pass settings on have names such as limits.cpu
+	backendSettingName = regexp.MustCompile(`^[a-z]+([._-][a-z]+)*$`)
+	// safeKey matches the part of a misspelled name that can be printed
+	safeKey = regexp.MustCompile(`^[A-Za-z0-9_.$/-]*`)
+)
+
+const maxNameLength = 30
+
+// canPrint reports whether the last key of a path, which is not a setting in
+// the schema, looks like the name of one.
+func canPrint(path []any) bool {
+	key, _ := path[len(path)-1].(string)
+	pattern := settingName
+	if len(path) == 4 && path[0] == "backends" && path[2] == "settings" {
+		pattern = backendSettingName
+	}
+	return len(key) <= maxNameLength && pattern.MatchString(key)
+}
 
 func formatPath(path []any) string {
 	var b strings.Builder
@@ -191,7 +227,8 @@ func unquotedSettings(root map[string]any) []problem {
 		for name, value := range settings {
 			switch value.(type) {
 			case bool, int64, float64:
-				problems = append(problems, problem{[]any{"backends", i, "settings", name}, wantQuotes, rankFormat})
+				path := []any{"backends", i, "settings", name}
+				problems = append(problems, problem{path, wantQuotes, !canPrint(path)})
 			}
 		}
 	}
@@ -231,46 +268,50 @@ func schemaProblems(root map[string]any, err *jsonschema.ValidationError) []prob
 	}
 
 	path, value := resolve(root, err.InstanceLocation)
-	at := func(message string, rank int) []problem {
-		return []problem{{path, message, rank}}
+	at := func(message string) []problem {
+		// Only the names of settings that are passed on are not in the schema
+		passedOn := strings.HasSuffix(err.SchemaURL, "/additionalProperties")
+		return []problem{{path, message, passedOn && !canPrint(path)}}
 	}
 	switch k := err.ErrorKind.(type) {
-	case *kind.Required, *kind.MinItems, *kind.MinLength:
+	// Validate reports these
+	case *kind.Required, *kind.MinItems, *kind.MinLength, *kind.MaxLength, *kind.Not:
 		return nil
 	case *kind.AdditionalProperties:
 		names := propertyNames(schemaAt(err.SchemaURL))
 		var problems []problem
 		for _, key := range k.Properties {
-			message := "unknown setting"
-			if name := closest(key, names); name != "" {
+			message, keyPath := "unknown setting", append(slices.Clone(path), key)
+			name := closest(key, names)
+			if name != "" {
 				message += ", did you mean " + name + "?"
 			}
-			problems = append(problems, problem{append(slices.Clone(path), key), message, rankValue})
+			problems = append(problems, problem{keyPath, message, name == "" && !canPrint(keyPath)})
 		}
 		return problems
 	case *kind.Type:
 		if value == nil {
 			return nil
 		}
-		return at(typeMessage(k.Want, value), rankType)
+		return at(typeMessage(k.Want, value))
 	case *kind.Enum:
 		if value == nil || value == "" {
 			return nil
 		}
-		return at(enumMessage(k.Want), rankValue)
+		return at(enumMessage(k.Want))
 	case *kind.Pattern:
 		if schema, ok := schemaAt(err.SchemaURL).(map[string]any); ok {
 			if examples, ok := schema["examples"].([]any); ok && len(examples) > 0 {
-				return at(fmt.Sprintf("must look like %v", examples[0]), rankValue)
+				return at(fmt.Sprintf("must look like %v", examples[0]))
 			}
 		}
 	case *kind.Minimum:
 		if k.Want.Sign() == 0 {
-			return at("must not be negative", rankValue)
+			return at("must not be negative")
 		}
-		return at("must be at least "+k.Want.RatString(), rankValue)
+		return at("must be at least " + k.Want.RatString())
 	}
-	return at("invalid value", rankValue)
+	return at("invalid value")
 }
 
 // resolve returns the path and the value at a location of the library.
@@ -376,8 +417,10 @@ func knownSetting(path string) bool {
 }
 
 // closest returns the name that differs from key by the fewest characters, or
-// an empty name if they all differ by more than two.
+// an empty name if they all differ by more than two. Upper and lower case do
+// not count.
 func closest(key string, names []string) string {
+	key = strings.ToLower(key)
 	best, result := 3, ""
 	for _, name := range names {
 		if diff := len(key) - len(name); diff > 2 || diff < -2 {

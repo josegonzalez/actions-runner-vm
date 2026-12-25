@@ -803,7 +803,7 @@ func TestValidate_PoolName(t *testing.T) {
 			t.Errorf("%s: unexpected error: %v", backendType, err)
 		}
 		err := base(backendType, "team/linux").Validate()
-		if err == nil || !strings.Contains(err.Error(), `pool "team/linux" cannot use backend b`) {
+		if err == nil || !strings.Contains(err.Error(), `pool "team/linux" cannot use backend "b"`) {
 			t.Errorf("%s: expected an error naming the pool and backend, got %v", backendType, err)
 		}
 	}

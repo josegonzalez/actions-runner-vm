@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -61,7 +63,7 @@ func mustParse(t *testing.T, content, format string) *Config {
 // it, including required settings.
 func matchesSchema(t *testing.T, content string) bool {
 	t.Helper()
-	root, err := decodeYAML([]byte(content))
+	root, _, err := decodeYAML([]byte(content))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +306,7 @@ func TestCheck_RequiredSettings(t *testing.T) {
 
 func TestCheck_UnknownKeys(t *testing.T) {
 	checkProblems(t, "databse: {}\npools: [{max_runner: 1, instance: {cpu: 1}, x-defaults: {}}]\n1: a\n", "yaml",
-		"1: unknown setting",
+		"unknown setting (line 3, name not shown)",
 		"databse: unknown setting, did you mean database?",
 		"pools[0].instance.cpu: unknown setting, did you mean cpus?",
 		"pools[0].max_runner: unknown setting, did you mean max_runners?",
@@ -595,7 +597,7 @@ func TestCheck_HidesValues(t *testing.T) {
 		{"yaml", "github: {private_key: [secret-value]}", "github.private_key: "},
 		{"yaml", "global: {log_level: secret-value}", "global.log_level: "},
 		{"yaml", "global: {runner_version: secret-value}", "global.runner_version: "},
-		{"yaml", "github: {app_id: 1, private_key:secret-value}", "github.private_key...: unknown setting"},
+		{"yaml", "github: {app_id: 1, private_key:secret-value}", "github: unknown setting (line 1, name not shown)"},
 		{"yaml", "secret-value", "the configuration must have"},
 		{"yaml", backend("type: orbstack, settings: {isolated: secret-value}"), "backends[0].settings.isolated: "},
 		{"json", `{"github": {"app_id": 99999999999999999999}}`, "github.app_id: "},
@@ -606,7 +608,10 @@ func TestCheck_HidesValues(t *testing.T) {
 		{"yaml", "github:\n  app_id: 1\n  private_key: *secret-value\napi: {}\n", "line 3: "},
 		{"yaml", "github: *secret-value", "line 1: "},
 		{"yaml", "github:\n  secret-value: 1\n  secret-value: 2\n", "line 3: "},
-		{"yaml", "api: {}\ngithub: &secret-value\n  scope: *secret-value\n", "line "},
+		{"yaml", "api: {}\ngithub: &secret-value\n  scope: *secret-value\n", "line 3: "},
+		{"yaml", "# *secret-value\ngithub:\n  app_id: *secret-value\napi: *secret-value\n", "line 3: "},
+		{"yaml", "api: {}\ngithub: \"secret-value\x01\"\n", "line 2: "},
+		{"yaml", "api: {}\ngithub: !!binary secret-value\n", "line 2: "},
 		{"yaml", "github:\n  app_id: !!int secret-value\n", "line 2: "},
 		{"yaml", "github:\n  {secret-value: 1}: 2\n", "line 2: "},
 		{"yaml", "api: {}\ngithub:\n  private_key: \"secret-value", "line "},
@@ -629,16 +634,260 @@ func TestCheck_HidesValues(t *testing.T) {
 	}
 }
 
-// An alias can make a small file very large.
-func TestParse_ExcessiveAliases(t *testing.T) {
-	content := "x-a: &a [x, x, x, x, x, x, x, x, x, x]\n"
-	for _, name := range []string{"b", "c", "d", "e", "f", "g"} {
-		previous := string(name[0] - 1)
-		content += "x-" + name + ": &" + name + " [" + strings.Repeat("*"+previous+", ", 10) + "]\n"
+// A value ends at a comma in a YAML section in braces, and a string can be
+// closed too early. The rest of the value is then an unknown setting.
+func TestCheck_HidesValuesInKeys(t *testing.T) {
+	const token = "FAKEs3cretTAIL"
+	yamlHidden := ": unknown setting (line 1, name not shown)"
+	for _, tt := range []struct {
+		format, content string
+		want            []string
+	}{
+		{"yaml", "gitea: {url: https://git.example.com, token: abc," + token + "}", []string{"gitea" + yamlHidden}},
+		{"yaml", "gitea: {url: https://user:pa," + token + "@host}", []string{"gitea" + yamlHidden}},
+		{"yaml", "github:\n  app_id: 1\n  ? FAKEprivatekeyMIIEabc/def\n", []string{"github: unknown setting (line 3, name not shown)"}},
+		{"yaml", "gitea: {" + token + "}", []string{"gitea" + yamlHidden}},
+		{"yaml", "gitea: {" + token + ": token}", []string{"gitea" + yamlHidden}},
+		{"yaml", "gitea: {token/" + token + ": 1}", []string{"gitea" + yamlHidden}},
+		{"yaml", "gitea: {token" + token + ": 1}", []string{"gitea" + yamlHidden}},
+		{"yaml", token + ": 1", []string{"unknown setting (line 1, name not shown)"}},
+		{"yaml", "x-a: &a\n  " + token + ": 1\ngitea:\n  <<: *a\n", []string{"gitea: unknown setting (line 2, name not shown)"}},
+		{"yaml", "gitea: {" + strings.Repeat("a", 31) + ": 1}", []string{"gitea" + yamlHidden}},
+		{"yaml", backend("type: docker, settings: {runtime: a," + token + "}"), []string{"backends[0].settings" + yamlHidden}},
+		{"yaml", backend("type: lxd, settings: {user.a: a," + token + ": []}"), []string{"backends[0].settings: must be text (line 1, name not shown)"}},
+		{"json", `{"gitea": {"token` + token + `": 1}}`, []string{"gitea: unknown setting (name not shown)"}},
+		{"json", `{"gitea": {"` + token + `": "token"}}`, []string{"gitea: unknown setting (name not shown)"}},
+		{"json", `{"gitea": {"token/` + token + `": 1}}`, []string{"gitea: unknown setting (name not shown)"}},
+		{"json", `{"` + token + `": 1}`, []string{"unknown setting (name not shown)"}},
+		{"json", `{"backends": [{"type": "lxd", "settings": {"` + token + `": 1}}]}`, []string{"backends[0].settings: must be text, so put it in quotes (name not shown)"}},
+		{"toml", "[gitea]\ntoken = \"\"\"abc\"\"\"\n" + token + "= 1\n", []string{"gitea: unknown setting (name not shown)"}},
+		{"toml", "[gitea]\n" + token + " = \"token\"\n", []string{"gitea: unknown setting (name not shown)"}},
+		{"toml", "[gitea]\n\"token/" + token + "\" = 1\n", []string{"gitea: unknown setting (name not shown)"}},
+	} {
+		checkProblems(t, tt.content, tt.format, tt.want...)
 	}
-	_, err := Parse([]byte(content+"pools: *g\n"), "yaml")
-	if err == nil || !strings.Contains(err.Error(), "too many aliases") {
-		t.Errorf("Expected an error for the aliases, got %v", err)
+
+	// A suggestion shows that it is a misspelled name
+	for _, key := range []string{"GitHub", "GITHUB", "git_hub"} {
+		checkProblems(t, `{"`+key+`": {}}`, "json", key+": unknown setting, did you mean github?")
+	}
+	// Every setting can be printed
+	var visit func(schema any)
+	visit = func(schema any) {
+		for _, name := range propertyNames(schema) {
+			if name != "$schema" && !canPrint([]any{name}) {
+				t.Errorf("Expected %s to look like a setting", name)
+			}
+		}
+		switch v := schema.(type) {
+		case map[string]any:
+			for _, value := range v {
+				visit(value)
+			}
+		case []any:
+			for _, value := range v {
+				visit(value)
+			}
+		}
+	}
+	visit(loadSchema().doc)
+}
+
+func TestCheck_LimitsProblems(t *testing.T) {
+	_, err := Parse([]byte("pools: ["+strings.Repeat("{a: 1, b: 1}, ", 100)+"]"), "yaml")
+	var mismatch *CheckError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Expected a CheckError, got %v", err)
+	}
+	if n := len(mismatch.Problems); n != maxProblems+1 || mismatch.Problems[n-1] != "and 100 more" {
+		t.Errorf("Expected %d problems and the number of others, got %q", maxProblems, mismatch.Problems)
+	}
+	if !strings.HasPrefix(err.Error(), "200 problems:\n") {
+		t.Errorf("Expected the number of all problems, got %v", err)
+	}
+}
+
+// Lines after the mistake must not change the line that is reported.
+func TestParse_YAMLErrorLines(t *testing.T) {
+	const rest = "x: [\n  a,\n  b\n]\ny: \"a\n  b\"\n"
+	for content, want := range map[string]string{
+		"global: {log_level: info}\npools:\n  - <<: defaults\n    name: a\n":   "line 3: << needs a section, such as the alias *name",
+		"global: {log_level: info}\npools:\n  - <<: [defaults]\n    name: a\n": "line 3: << needs a section, such as the alias *name",
+		"api: {}\ngithub: !!int foo\n":                                         "line 2: the value does not fit its tag",
+		"api: {}\ngithub: {private_key: !!binary //79}\n":                      "line 2: the value of !!binary must be text in UTF-8",
+		"api: {}\n? {a: b}\n: 1\n":                                             "line 2: a name must be text",
+		"api: {}\npools: &a\n  - *a\n":                                         "line 3: the anchor contains itself",
+		"api: {}\npools:\n  - *a\n":                                            "line 3: the alias refers to an anchor that does not exist",
+		"api: {}\npools: []\napi: {}\n":                                        "line 3: the same key is already in line 1",
+	} {
+		_, err := Parse([]byte(content+rest), "yaml")
+		if err == nil || err.Error() != "failed to parse YAML config: "+want {
+			t.Errorf("Expected %q for:\n%s\ngot %v", want, content, err)
+		}
+	}
+}
+
+func TestParse_JSONErrorLine(t *testing.T) {
+	_, err := Parse([]byte("{\n\"api\": {]},\n\"pools\": []\n}\n"), "json")
+	if err == nil || err.Error() != "failed to parse JSON config: line 2: invalid syntax" {
+		t.Errorf("Expected an error in line 2, got %v", err)
+	}
+}
+
+func TestParse_Numbers(t *testing.T) {
+	for number, want := range map[string]int64{
+		"9223372036854775807": 9223372036854775807,
+		"9007199254740991.0":  9007199254740991,
+		"-3.0":                -3,
+		"9007199254740993.0":  0,
+		"-9007199254740993.0": 0,
+		"1e300":               0,
+	} {
+		for format, content := range map[string]string{
+			"yaml": "github: {app_id: " + number + "}",
+			"json": `{"github": {"app_id": ` + number + `}}`,
+			"toml": "[github]\napp_id = " + number,
+		} {
+			if want == 0 {
+				checkProblems(t, content, format, "github.app_id: the number is too large or too small")
+			} else if got := mustParse(t, content, format).GitHub.AppID; got != want {
+				t.Errorf("%s: expected %d for %s, got %d", format, want, number, got)
+			}
+		}
+	}
+}
+
+// Several rules can refuse the same value. The message is the most helpful one.
+func TestCheck_OneMessagePerSetting(t *testing.T) {
+	checkProblems(t, `{"backends": [{"name": "b", "type": "orbstack", "settings": {"isolated": 5}}]}`, "json",
+		"backends[0].settings.isolated: must be text, so put it in quotes")
+	checkProblems(t, `{"global": {"log_level": 5}}`, "json", "global.log_level: must be text, so put it in quotes")
+}
+
+// The first of several merged sections has precedence.
+func TestParse_MergedBackends(t *testing.T) {
+	cfg := mustParse(t, `
+x-a: &a {backends: [{name: a, type: lxd, settings: {limits.cpu: 1.10}}]}
+x-b: &b {backends: [{name: b, type: lxd, settings: {limits.cpu: 2.10}}, {name: c, type: lxd}]}
+<<: [*a, *b]
+`, "yaml")
+	if len(cfg.Backends) != 1 || cfg.Backends[0].Settings["limits.cpu"] != "1.10" {
+		t.Errorf("Expected the settings of the first section, got %+v", cfg.Backends)
+	}
+}
+
+func TestCheck_Suggestions(t *testing.T) {
+	// Replacing every character is not a misspelling
+	checkProblems(t, `{"api": {"tx": 1}}`, "json", "api.tx: unknown setting")
+	// The first of several that are as close
+	for range 20 {
+		checkProblems(t, `{"api": {"tls": {"ce_file": "a"}}}`, "json", "api.tls.ce_file: unknown setting, did you mean cert_file?")
+	}
+}
+
+// Editors only have the schema, so it must refuse what Validate does.
+func TestSchema_Providers(t *testing.T) {
+	const rest = "\nbackends: [{name: b, type: docker}]\npools: [{name: p, backend: b, labels: [l], instance: {image: i}}]\n"
+	for content, valid := range map[string]bool{
+		"github: {app_id: 1, installation_id: 1, private_key: k, scope: {type: organization, name: o}}":                       true,
+		"github: {app_id: 1, installation_id: 1, private_key: '', private_key_path: k, scope: {type: organization, name: o}}": true,
+		"github: {app_id: 0, installation_id: 1, private_key: k, scope: {type: organization, name: o}}":                       false,
+		"github: {app_id: 1, installation_id: 0, private_key: k, scope: {type: organization, name: o}}":                       false,
+		"github: {app_id: 1, installation_id: 1, private_key: '', scope: {type: organization, name: o}}":                      false,
+		"github: {app_id: 1, installation_id: 1, private_key: , scope: {type: organization, name: o}}":                        false,
+		"github: {app_id: 1, installation_id: 1, private_key_path: '', scope: {type: organization, name: o}}":                 false,
+		"gitea: {url: 'https://g', token: t, scope: {type: instance}}":                                                        true,
+		"gitea: {url: 'https://g', token: t, scope: {type: instance, name: ''}}":                                              true,
+		"gitea: {url: 'https://g', token: t, scope: {type: instance, name: }}":                                                true,
+		"gitea: {url: 'https://g', token: t, scope: {type: instance, name: x}}":                                               false,
+		"gitea: {url: 'https://g', token: t, scope: {type: organization, name: ''}}":                                          false,
+		"gitea: {url: 'https://g', token: t, scope: {type: organization, name: o}}":                                           true,
+		"gitea: {url: 'https://g', token: '', scope: {type: instance}}":                                                       false,
+		"gitea: {url: 'https://g', token_path: , scope: {type: instance}}":                                                    false,
+	} {
+		if got := matchesSchema(t, content+rest); got != valid {
+			t.Errorf("Expected the schema to accept it to be %t, got %t: %s", valid, got, content)
+		}
+		// Parse leaves these to Validate, which has better messages
+		if err := mustParse(t, content+rest, "yaml").Validate(); (err == nil) != valid {
+			t.Errorf("Expected Validate to accept it to be %t, got %v: %s", valid, err, content)
+		}
+	}
+}
+
+func TestParse_ExcessiveAliases(t *testing.T) {
+	content := "x-a: &a [" + strings.Repeat("l, ", 240) + "]\npools: [" + strings.Repeat("*a, ", 240) + "]\n"
+	if _, err := Parse([]byte(content), "yaml"); err == nil || !strings.Contains(err.Error(), "too many aliases") {
+		t.Errorf("Expected an error for too many aliases, got %v", err)
+	}
+}
+
+// The dashboard checks files of up to 1 MB from anyone who can reach it.
+func TestParse_Resources(t *testing.T) {
+	// numbered repeats a text with a number until it has the size
+	numbered := func(size int, format string) string {
+		var b strings.Builder
+		for i := 0; b.Len() < size; i++ {
+			fmt.Fprintf(&b, format, i)
+		}
+		return b.String()
+	}
+	nested := "x-a: &a [x, x, x, x, x, x, x, x, x, x]\n"
+	for name := 'b'; name <= 'z'; name++ {
+		nested += fmt.Sprintf("x-%c: &%c [%s]\n", name, name, strings.Repeat(fmt.Sprintf("*%c, ", name-1), 10))
+	}
+
+	for _, size := range []int{50 << 10, 1000 << 10} {
+		long := strings.Repeat("a", size*4/5)
+		aliases := size / 5 / len("*a, ")
+		for _, tt := range []struct{ name, format, content, want string }{
+			{"aliases of a long string", "yaml", "x-a: &a " + long + "\npools: [{labels: [" + strings.Repeat("*a, ", aliases) + "]}]\n", "too many aliases"},
+			{"aliases of a long key", "yaml", "x-a: &a {? " + long + " : 1}\npools: [" + strings.Repeat("*a, ", aliases) + "]\n", "too many aliases"},
+			{"aliases of a long backend setting", "yaml", "x-a: &a {type: lxd, settings: {a: " + long + "}}\nbackends: [" + strings.Repeat("*a, ", aliases) + "]\n", "too many aliases"},
+			{"merges of a long key", "yaml", "x-a: &a {? " + long + " : 1}\npools: [" + strings.Repeat("{<<: *a}, ", aliases/3) + "]\n", "too many aliases"},
+			{"nested aliases", "yaml", nested + "pools: *z\n", "too many aliases"},
+			{"unused nested aliases", "yaml", nested, ""},
+			{"unknown alias after many keys", "yaml", numbered(size, "k%d: 1\n") + "api: *missing\n", "alias refers to an anchor"},
+			{"many unknown aliases", "yaml", numbered(size, "k%d: *missing\n"), "alias refers to an anchor"},
+			{"many keys", "yaml", numbered(size, "k%d: 1\n"), "at most 1000 settings"},
+			{"many keys in a section", "yaml", "api:\n" + numbered(size, "  k%d: 1\n"), "at most 1000 settings"},
+			{"the same key", "yaml", "api: {" + strings.Repeat("a, ", 1000) + "}\n", "and 899 more"},
+			{"many unknown settings", "yaml", "pools:\n" + numbered(size, "- {nam%d: 1}\n"), "more"},
+			{"many unknown settings", "json", `{"a": 1` + numbered(size, `, "max_runner%d": 1`) + "}", "more"},
+			{"many unknown settings", "toml", numbered(size, "max_runner%d = 1\n"), "more"},
+			{"a long key", "yaml", "? " + long + "A\n: 1", "name not shown"},
+			{"a long key", "json", `{"` + long + `A": 1}`, "name not shown"},
+			{"many lists", "json", `{"pools": [` + strings.Repeat("[], ", size/4) + `[]]}`, "more"},
+			{"valid labels", "yaml", "pools: [{labels: [" + numbered(size, "l%d, ") + "]}]", ""},
+		} {
+			t.Run(fmt.Sprintf("%s %s %d", tt.name, tt.format, size), func(t *testing.T) {
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				start := time.Now()
+				_, err := Parse([]byte(tt.content), tt.format)
+				elapsed := time.Since(start)
+				runtime.ReadMemStats(&after)
+
+				message := ""
+				if err != nil {
+					message = err.Error()
+				}
+				if tt.want == "" && err != nil || !strings.Contains(message, tt.want) {
+					t.Errorf("Expected an error with %q, got %.200s", tt.want, message)
+				}
+				if len(message) > 20<<10 {
+					t.Errorf("Expected a short error, got %d bytes", len(message))
+				}
+				allocated := (after.TotalAlloc - before.TotalAlloc) >> 20
+				t.Logf("%s, %d MB", elapsed, allocated)
+				if elapsed > 30*time.Second {
+					t.Errorf("Expected it to be quick, took %s", elapsed)
+				}
+				if allocated > 1000 {
+					t.Errorf("Expected at most 1000 MB to be allocated, got %d", allocated)
+				}
+			})
+		}
 	}
 }
 

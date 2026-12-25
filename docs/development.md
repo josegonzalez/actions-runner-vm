@@ -117,7 +117,7 @@ Releases are cut from `main` by the Release workflow: Actions → Release → Ru
 1. runs the tests
 2. tags the tested commit with the next version, so a failed test run leaves no tag behind
 3. builds the Linux and macOS archives with [GoReleaser](https://goreleaser.com/) and publishes the release, with the configuration schema
-4. attests the archives
+4. attests the archives and the schema
 
 It does not run the integration tests. The integration workflow runs them for every push to `main`, so check that it passed first.
 

@@ -142,7 +142,10 @@ func addProviders(root *jsonschema.Schema) {
 
 	scope := property(github, "scope")
 	setEnum(property(scope, "type"), "organization", "repository")
-	github.AnyOf = []*jsonschema.Schema{{Required: []string{"private_key_path"}}, {Required: []string{"private_key"}}}
+	github.AnyOf = []*jsonschema.Schema{notEmpty("private_key_path"), notEmpty("private_key")}
+	for _, name := range []string{"app_id", "installation_id"} {
+		property(github, name).Not = &jsonschema.Schema{Const: 0}
+	}
 
 	scope = property(gitea, "scope")
 	setEnum(property(scope, "type"), "instance", "organization", "repository")
@@ -152,8 +155,13 @@ func addProviders(root *jsonschema.Schema) {
 	nullable(name)
 	scope.Required = []string{"type"}
 	scope.If = matching("type", "organization", "repository")
-	scope.Then = &jsonschema.Schema{Required: []string{"name"}}
-	gitea.AnyOf = []*jsonschema.Schema{{Required: []string{"token_path"}}, {Required: []string{"token"}}}
+	scope.Then = notEmpty("name")
+	noText := uint64(0)
+	scope.AllOf = []*jsonschema.Schema{{
+		If:   matching("type", "instance"),
+		Then: properties("name", &jsonschema.Schema{MaxLength: &noText}),
+	}}
+	gitea.AnyOf = []*jsonschema.Schema{notEmpty("token_path"), notEmpty("token")}
 
 	// A section that only has settings with a default counts as missing, as in
 	// GitHubConfig.Configured and GiteaConfig.Configured.
@@ -181,6 +189,13 @@ func addProviders(root *jsonschema.Schema) {
 
 func setEnum(s *jsonschema.Schema, values ...any) {
 	s.Enum, s.MinLength = values, nil
+}
+
+// notEmpty returns a schema that requires a setting with text.
+func notEmpty(name string) *jsonschema.Schema {
+	s := properties(name, &jsonschema.Schema{Type: "string", MinLength: one()})
+	s.Required = []string{name}
+	return s
 }
 
 // matching returns a condition for a property that has one of the values.

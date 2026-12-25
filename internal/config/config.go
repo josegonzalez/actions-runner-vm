@@ -124,11 +124,9 @@ func (c CloneConfig) MaxAge() (time.Duration, error) {
 		c.BaseMaxAge = defaultBaseMaxAge
 	}
 	age, err := duration.Parse(c.BaseMaxAge)
-	if err != nil {
-		return 0, err
-	}
-	if age <= 0 {
-		return 0, fmt.Errorf("must be greater than zero, got %q", c.BaseMaxAge)
+	if err != nil || age <= 0 {
+		// Without the value, since the setting can have a secret by mistake
+		return 0, errors.New("must be a duration above zero, such as 7d")
 	}
 	return age, nil
 }
@@ -356,7 +354,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("global.dispatch_concurrency must not be negative")
 	}
 	if v := c.Global.RunnerVersion; v != "" && !runnerVersionPattern.MatchString(v) {
-		return fmt.Errorf("global.runner_version must look like 2.339.1, got %q", v)
+		return errors.New("global.runner_version must look like 2.339.1")
 	}
 
 	if len(c.Backends) == 0 {
@@ -368,20 +366,20 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("backend name is required")
 		}
 		if _, ok := backendTypes[b.Name]; ok {
-			return fmt.Errorf("duplicate backend name: %s", b.Name)
+			return fmt.Errorf("duplicate backend name: %q", b.Name)
 		}
 		backendTypes[b.Name] = b.Type
 		if b.Type == "" {
-			return fmt.Errorf("backend type is required for %s", b.Name)
+			return fmt.Errorf("backend type is required for %q", b.Name)
 		}
 		if types.BackendType(b.Type) == types.BackendFirecracker && b.Settings["kernel"] == "" {
-			return fmt.Errorf("backend %s must have settings.kernel, since its type is firecracker", b.Name)
+			return fmt.Errorf("backend %q must have settings.kernel, since its type is firecracker", b.Name)
 		}
 		if _, err := b.Clone.MaxAge(); err != nil {
-			return fmt.Errorf("backend %s has an invalid clone.base_max_age: %w", b.Name, err)
+			return fmt.Errorf("backend %q has an invalid clone.base_max_age: %w", b.Name, err)
 		}
 		if b.Clone.Enabled && types.BackendType(b.Type) != types.BackendOrbstack {
-			return fmt.Errorf("backend %s cannot set clone.enabled, since its type is %s and only orbstack supports it", b.Name, b.Type)
+			return fmt.Errorf("backend %q cannot set clone.enabled, since its type is %s and only orbstack supports it", b.Name, b.Type)
 		}
 	}
 
@@ -394,30 +392,30 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("pool name is required")
 		}
 		if poolNames[p.Name] {
-			return fmt.Errorf("duplicate pool name: %s", p.Name)
+			return fmt.Errorf("duplicate pool name: %q", p.Name)
 		}
 		poolNames[p.Name] = true
 		if p.Backend == "" {
-			return fmt.Errorf("pool backend is required for %s", p.Name)
+			return fmt.Errorf("pool backend is required for %q", p.Name)
 		}
 		backendType, ok := backendTypes[p.Backend]
 		if !ok {
-			return fmt.Errorf("pool %s references unknown backend: %s", p.Name, p.Backend)
+			return fmt.Errorf("pool %q references unknown backend: %q", p.Name, p.Backend)
 		}
 		if err := naming.CheckPoolName(types.BackendType(backendType), p.Name); err != nil {
-			return fmt.Errorf("pool %q cannot use backend %s: %w", p.Name, p.Backend, err)
+			return fmt.Errorf("pool %q cannot use backend %q: %w", p.Name, p.Backend, err)
 		}
 		if len(p.Labels) == 0 {
-			return fmt.Errorf("pool %s must have at least one label", p.Name)
+			return fmt.Errorf("pool %q must have at least one label", p.Name)
 		}
 		if p.Instance.Image == "" {
-			return fmt.Errorf("pool %s must have an instance.image", p.Name)
+			return fmt.Errorf("pool %q must have an instance.image", p.Name)
 		}
 		if err := c.validatePoolProvider(p); err != nil {
 			return err
 		}
 		if p.MinRunners < 0 || p.MinRunners > p.MaxRunners {
-			return fmt.Errorf("pool %s min_runners must be between 0 and max_runners", p.Name)
+			return fmt.Errorf("pool %q min_runners must be between 0 and max_runners", p.Name)
 		}
 	}
 

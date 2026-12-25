@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -101,6 +103,59 @@ func TestDescriptions(t *testing.T) {
 	})
 	if count < 50 {
 		t.Errorf("Expected to find every setting, got %d", count)
+	}
+}
+
+// TestFieldTags checks the tags that the generator would read differently
+// without an error: it names a setting after a field without a tag, and cuts a
+// pattern at a comma.
+func TestFieldTags(t *testing.T) {
+	name := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
+	option := regexp.MustCompile(`^(required|(enum|default|minimum|minItems|pattern|example)=.+)$`)
+	fields := 0
+	var visit func(reflect.Type)
+	visit = func(typ reflect.Type) {
+		switch typ.Kind() {
+		case reflect.Slice, reflect.Pointer:
+			visit(typ.Elem())
+			return
+		case reflect.Struct:
+		default:
+			return
+		}
+		for i := range typ.NumField() {
+			field := typ.Field(i)
+			if !field.IsExported() {
+				continue
+			}
+			fields++
+			tag := field.Tag.Get("json")
+			if !name.MatchString(tag) || strings.ReplaceAll(tag, "_", "") != strings.ToLower(field.Name) {
+				t.Errorf("%s.%s: expected the json tag to be the field's name in snake case, got %q", typ.Name(), field.Name, tag)
+			}
+			for _, format := range []string{"yaml", "toml"} {
+				if got := field.Tag.Get(format); got != tag {
+					t.Errorf("%s.%s: expected the %s tag %q, got %q", typ.Name(), field.Name, format, tag, got)
+				}
+			}
+			if options := field.Tag.Get("jsonschema"); options != "" {
+				for part := range strings.SplitSeq(options, ",") {
+					if !option.MatchString(part) {
+						t.Errorf("%s.%s: unknown schema option %q", typ.Name(), field.Name, part)
+					}
+					if pattern, ok := strings.CutPrefix(part, "pattern="); ok {
+						if _, err := regexp.Compile(pattern); err != nil {
+							t.Errorf("%s.%s: %v", typ.Name(), field.Name, err)
+						}
+					}
+				}
+			}
+			visit(field.Type)
+		}
+	}
+	visit(reflect.TypeFor[config.Config]())
+	if fields < 50 {
+		t.Errorf("Expected to find every field, got %d", fields)
 	}
 }
 

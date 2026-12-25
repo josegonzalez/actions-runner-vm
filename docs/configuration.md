@@ -16,6 +16,8 @@ global.log_level: must be one of trace, debug, info, warn, warning, error, fatal
 pools[0].max_runner: unknown setting, did you mean max_runners?
 ```
 
+A mistake in the punctuation can make a part of a value look like a setting. arvm therefore does not show an unknown name that does not look like the name of a setting, and has its line in YAML files instead. It cannot recognize a short value in lowercase letters.
+
 [`configs/config.example.yaml`](../configs/config.example.yaml) is a commented example that covers most settings.
 
 ## Rules for all settings
@@ -25,6 +27,7 @@ pools[0].max_runner: unknown setting, did you mean max_runners?
 - **Text** that looks like a number, `true`, `false` or a date needs quotes, such as `labels: ["24.04"]`. In YAML, the `settings` of a backend do not need them.
 - **Booleans** are `true` or `false`. YAML's `yes`, `no`, `on` and `off` are errors.
 - **Numbers** must be whole.
+- **Large YAML files** have limits: 1000 settings in a section, and 4 MB of values that aliases repeat.
 
 Top-level names that start with `x-` are ignored. Use them in YAML for anchors that several pools share:
 
