@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 // Store is the SQLite storage layer.
@@ -20,9 +20,13 @@ type Store struct {
 	db *sql.DB
 }
 
+// dsnOptions configure each connection. julianday() cannot read the driver's
+// default time format, so _time_format is needed for queries to work.
+const dsnOptions = "?_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL&_time_format=sqlite"
+
 // New creates a new Store and runs migrations.
 func New(path string) (*Store, error) {
-	db, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_busy_timeout=5000")
+	db, err := sql.Open("sqlite", path+dsnOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}

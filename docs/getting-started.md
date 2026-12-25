@@ -15,7 +15,6 @@ arvm creates a fresh VM or container for each job and deletes it afterwards, on 
 There are no prebuilt binaries yet, so build arvm from source. You need:
 
 - Go 1.27.5 or later
-- A C compiler, since the SQLite driver uses cgo
 - One of the supported [backends](backends.md)
 
 ```bash
@@ -28,10 +27,10 @@ This creates two programs in `./bin`: `arvm`, the server, and `arvmctl`, which m
 
 ### ARM hosts
 
-On an arm64 host such as a Raspberry Pi 4, build on the host itself or cross-compile with an aarch64 C toolchain. A plain `GOARCH=arm64` build is not enough because of cgo:
+On an arm64 host such as a Raspberry Pi 4, build on the host itself or cross-compile:
 
 ```bash
-GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc make build
+GOOS=linux GOARCH=arm64 make build
 ```
 
 - Use `arm64` instead of `x64` in pool labels and in `runs-on`.

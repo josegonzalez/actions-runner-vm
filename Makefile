@@ -25,11 +25,11 @@ build: $(BUILD_DIR)/$(DAEMON_BINARY) $(BUILD_DIR)/$(CLI_BINARY)
 
 $(BUILD_DIR)/$(DAEMON_BINARY): $(shell find . -name '*.go' -type f)
 	@mkdir -p $(BUILD_DIR)
-	go build $(GOFLAGS) $(LDFLAGS) -o $@ ./cmd/arvm
+	CGO_ENABLED=0 go build $(GOFLAGS) $(LDFLAGS) -o $@ ./cmd/arvm
 
 $(BUILD_DIR)/$(CLI_BINARY): $(shell find . -name '*.go' -type f)
 	@mkdir -p $(BUILD_DIR)
-	go build $(GOFLAGS) $(LDFLAGS) -o $@ ./cmd/arvmctl
+	CGO_ENABLED=0 go build $(GOFLAGS) $(LDFLAGS) -o $@ ./cmd/arvmctl
 
 install: build
 	cp $(BUILD_DIR)/$(DAEMON_BINARY) $(GOPATH)/bin/

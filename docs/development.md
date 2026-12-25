@@ -1,6 +1,6 @@
 # Development
 
-This page is for people who change arvm itself. You need Go 1.27.5 or later, a C compiler and `make`.
+This page is for people who change arvm itself. You need Go 1.27.5 or later and `make`. The tests also need a C compiler on Linux, for race detection.
 
 ## Build and test
 
