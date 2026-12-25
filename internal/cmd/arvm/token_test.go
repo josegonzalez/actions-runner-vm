@@ -3,9 +3,11 @@ package arvm
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -195,3 +197,32 @@ func TestTokenCreateFlags(t *testing.T) {
 		t.Errorf("Expected an 'expires-in' flag without a default, got %+v", flag)
 	}
 }
+
+func TestTokenCreate_CannotPrint(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	setConfigFlag(t, writeFile(t, databaseConfig(dbPath), t.TempDir(), "config.yaml"))
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = null.Close()
+		tokenCreateCmd.SetOut(nil)
+		tokenCreateCmd.SilenceUsage = false
+	})
+
+	tokenCreateCmd.SetOut(null)
+	if err := tokenCreateCmd.RunE(tokenCreateCmd, nil); err == nil || !strings.Contains(err.Error(), "no token was created") {
+		t.Errorf("Expected an error, got %v", err)
+	}
+	checkMissing(t, dbPath)
+
+	tokenCreateCmd.SetOut(writerFunc(func([]byte) (int, error) { return 0, syscall.ENOSPC }))
+	if err := tokenCreateCmd.RunE(tokenCreateCmd, nil); !errors.Is(err, syscall.ENOSPC) || !strings.Contains(err.Error(), "revoke it") || !tokenCreateCmd.SilenceUsage {
+		t.Errorf("Expected an error that says to revoke the token, got %v", err)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

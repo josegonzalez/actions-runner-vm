@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/cmd/tokenoutput"
 	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/spf13/cobra"
@@ -55,6 +56,10 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}
 
+	if err := tokenoutput.Check(cmd.OutOrStdout()); err != nil {
+		return err
+	}
+
 	// Only the database path is used, so the configuration is not validated.
 	cfg, _, err := loadConfig(cmd)
 	if err != nil {
@@ -88,12 +93,9 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 		return fmt.Errorf("failed to create token: %w", err)
 	}
 
-	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Token ID: %s\n", token.ID)
-	fmt.Fprintf(out, "Token: %s\n", secret)
-	if token.ExpiresAt.Valid {
-		fmt.Fprintf(out, "Expires: %s\n", token.ExpiresAt.Time.Format(time.RFC3339))
+	if err := tokenoutput.Write(cmd.OutOrStdout(), token.ID, secret, token.ExpiresAt.Time); err != nil {
+		cmd.SilenceUsage = true // It would hide the ID
+		return err
 	}
-	fmt.Fprintln(out, "Save this token - it will not be shown again.")
 	return nil
 }

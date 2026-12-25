@@ -1,12 +1,16 @@
 package arvmctl
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
+	"github.com/josegonzalez/actions-runner-vm/internal/cmd/tokenoutput"
 	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
@@ -71,8 +75,21 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}
 
+	if err := tokenoutput.Check(cmd.OutOrStdout()); err != nil {
+		return err
+	}
+	// With the first Ctrl-C, the error can still say that a token may exist. The
+	// second one ends the program.
+	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop)
+
 	c := client.New(serverURL, apiToken)
-	token, err := c.CreateToken(cmd.Context(), tokenName, tokenScopes, expiresIn)
+	token, err := c.CreateToken(ctx, tokenName, tokenScopes, expiresIn)
+	if errors.Is(err, client.ErrTokenMayExist) {
+		cmd.SilenceUsage = true // It would hide the hint
+		return fmt.Errorf("failed to create token: %w; if arvmctl token list shows it, revoke it", err)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to create token: %w", err)
 	}
@@ -81,17 +98,18 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 		return errors.New("the server sent an ID or token with characters that cannot be printed, so the token is not shown; find it with arvmctl token list and revoke it")
 	}
 
-	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Token ID: %s\n", token.ID)
-	if expiresIn > 0 && token.ExpiresAt.IsZero() {
+	noEnd := expiresIn > 0 && token.ExpiresAt.IsZero()
+	if noEnd {
+		token.Token = ""
+	}
+	if err := tokenoutput.Write(cmd.OutOrStdout(), token.ID, token.Token, token.ExpiresAt); err != nil {
+		cmd.SilenceUsage = true
+		return err
+	}
+	if noEnd {
 		cmd.SilenceUsage = true // It would hide the ID
 		return errors.New("the server created a token without an end, so the token is not shown: revoke it by its ID with arvmctl token revoke")
 	}
-	fmt.Fprintf(out, "Token: %s\n", token.Token)
-	if !token.ExpiresAt.IsZero() {
-		fmt.Fprintf(out, "Expires: %s\n", token.ExpiresAt.UTC().Format(time.RFC3339))
-	}
-	fmt.Fprintln(out, "Save this token - it will not be shown again.")
 	return nil
 }
 

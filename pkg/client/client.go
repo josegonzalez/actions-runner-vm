@@ -6,10 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -161,6 +164,11 @@ func clean(err error) error {
 	return &cleanError{err}
 }
 
+// decode reads the JSON of an answer into v. Its errors can quote the answer.
+func decode(resp *http.Response, v any) error {
+	return clean(json.NewDecoder(resp.Body).Decode(v))
+}
+
 // cleanBody cleans the errors of reading an answer.
 type cleanBody struct{ io.ReadCloser }
 
@@ -193,7 +201,7 @@ func (c *Client) ListRunners(ctx context.Context, pool, state string) ([]Runner,
 	}
 
 	var runners []Runner
-	if err := json.NewDecoder(resp.Body).Decode(&runners); err != nil {
+	if err := decode(resp, &runners); err != nil {
 		return nil, err
 	}
 	return runners, nil
@@ -212,7 +220,7 @@ func (c *Client) GetRunner(ctx context.Context, id string) (*Runner, error) {
 	}
 
 	var runner Runner
-	if err := json.NewDecoder(resp.Body).Decode(&runner); err != nil {
+	if err := decode(resp, &runner); err != nil {
 		return nil, err
 	}
 	return &runner, nil
@@ -300,7 +308,7 @@ func (c *Client) ListPools(ctx context.Context) ([]Pool, error) {
 	}
 
 	var pools []Pool
-	if err := json.NewDecoder(resp.Body).Decode(&pools); err != nil {
+	if err := decode(resp, &pools); err != nil {
 		return nil, err
 	}
 	return pools, nil
@@ -319,7 +327,7 @@ func (c *Client) GetPoolStatus(ctx context.Context, name string) (*PoolStatus, e
 	}
 
 	var status PoolStatus
-	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+	if err := decode(resp, &status); err != nil {
 		return nil, err
 	}
 	return &status, nil
@@ -373,14 +381,20 @@ func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string)
 	}
 
 	var jobs []Job
-	if err := json.NewDecoder(resp.Body).Decode(&jobs); err != nil {
+	if err := decode(resp, &jobs); err != nil {
 		return nil, err
 	}
 	return jobs, nil
 }
 
+// ErrTokenMayExist means that the server may have created a token, although
+// CreateToken did not get it. ListTokens shows whether it did.
+var ErrTokenMayExist = errors.New("a token may have been created")
+
 // CreateToken creates a new API token, which expires after expiresIn, or never
-// if that is 0. It needs a token with the admin scope.
+// if that is 0. It needs a token with the admin scope. Its error matches
+// ErrTokenMayExist, besides its cause, unless the server refused the request or
+// was never reached.
 func (c *Client) CreateToken(ctx context.Context, name string, scopes []string, expiresIn time.Duration) (*Token, error) {
 	request := map[string]any{"name": name, "scopes": scopes}
 	// Servers that do not know the field refuse it.
@@ -392,21 +406,74 @@ func (c *Client) CreateToken(ctx context.Context, name string, scopes []string, 
 		return nil, err
 	}
 
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/tokens", nil, bytes.NewReader(body))
+	transport := &tokenTransport{next: c.httpClient.Transport}
+	httpClient := *c.httpClient
+	httpClient.Transport = transport
+	token, refused, err := c.createToken(ctx, &httpClient, body)
+	if err != nil && !refused && transport.reached.Load() {
+		err = fmt.Errorf("%w: %w", err, ErrTokenMayExist)
+	}
+	return token, err
+}
+
+// createToken also reports whether an error means that the server refused.
+func (c *Client) createToken(ctx context.Context, httpClient *http.Client, body []byte) (token *Token, refused bool, err error) {
+	resp, err := c.doRequestWith(ctx, httpClient, http.MethodPost, "/api/v1/tokens", nil, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated {
-		return nil, statusError(resp)
+		reason := errorReason(resp)
+		return nil, refusedToken(resp.StatusCode, reason), newStatusError(resp, reason)
 	}
 
-	var token Token
-	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
-		return nil, err
+	token = &Token{}
+	if err := decode(resp, token); err != nil {
+		return nil, false, err
 	}
-	return &token, nil
+	if token.ID == "" || token.Token == "" {
+		return nil, false, errors.New("the server sent no ID or no token")
+	}
+	return token, false, nil
+}
+
+// refusedToken reports whether a status means that there is no new token. A proxy
+// can also answer after the server created one, but usually not with a reason
+// like the server gives for its own errors.
+func refusedToken(status int, reason string) bool {
+	switch status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return false // The server never sends these
+	}
+	return status >= 400 && status < 500 || status >= 500 && reason != ""
+}
+
+// tokenTransport notes whether the last request can have reached a server that
+// created a token.
+type tokenTransport struct {
+	next    http.RoundTripper
+	reached atomic.Bool
+}
+
+func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	// Some redirects turn the request into one that creates nothing
+	if r.Method != http.MethodPost {
+		return next.RoundTrip(r)
+	}
+	ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { t.reached.Store(true) },
+	})
+	resp, err := next.RoundTrip(r.WithContext(ctx))
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		t.reached.Store(false) // The server sent the request elsewhere instead
+	}
+	return resp, err
 }
 
 // ListTokens returns every API token, oldest first, including revoked ones. It
@@ -423,7 +490,7 @@ func (c *Client) ListTokens(ctx context.Context) ([]TokenInfo, error) {
 	}
 
 	var tokens []TokenInfo
-	if err := json.NewDecoder(resp.Body).Decode(&tokens); err != nil {
+	if err := decode(resp, &tokens); err != nil {
 		return nil, err
 	}
 	return tokens, nil
@@ -435,17 +502,27 @@ const maxErrorBytes = 16 << 10
 // statusError describes a failed request with the reason that the server gave,
 // if there is one.
 func statusError(resp *http.Response) error {
-	var body struct {
-		Error string `json:"error"`
-	}
+	return newStatusError(resp, errorReason(resp))
+}
+
+func newStatusError(resp *http.Response, reason string) error {
 	status := "unexpected status: " + printable(resp.Status)
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorBytes)).Decode(&body); err != nil {
-		return errors.New(status)
-	}
-	if reason := printable(body.Error); reason != "" {
+	if reason != "" {
 		return errors.New(status + ": " + reason)
 	}
 	return errors.New(status)
+}
+
+// errorReason returns the reason that the server gave for an error, or nothing
+// if it cannot be read.
+func errorReason(resp *http.Response) string {
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorBytes)).Decode(&body); err != nil {
+		return ""
+	}
+	return printable(body.Error)
 }
 
 // printable returns text of the server on one line, without the characters that

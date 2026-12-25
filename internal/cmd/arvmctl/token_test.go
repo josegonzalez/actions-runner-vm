@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -258,6 +262,153 @@ func TestTokenCreate_UnprintableAnswer(t *testing.T) {
 			}
 			if !printableASCII(err.Error()) || strings.Contains(err.Error(), "arvm_") || strings.Contains(err.Error(), "t1") {
 				t.Errorf("Expected an error without the text of the server, got %q", err)
+			}
+		})
+	}
+}
+
+func TestTokenCreate_Hint(t *testing.T) {
+	const hint = ": a token may have been created; if arvmctl token list shows it, revoke it"
+	closed := func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) }
+	for _, tt := range []struct {
+		name     string
+		status   int
+		body     string
+		handler  http.HandlerFunc // Instead of an answer
+		mayExist bool
+	}{
+		{"cut off", 201, `{"id":"t1","token":"arvm_se`, nil, true},
+		{"closed", 0, "", closed, true},
+		{"broken end", 201, `{"id":"t1","token":"arvm_secret","expires_at":"soon"}`, nil, true},
+		{"nothing", 201, `{}`, nil, true},
+		{"no token", 201, `{"id":"t1"}`, nil, true},
+		{"proxy", 504, "", nil, true},
+		{"bad request", 400, `{"error":"x"}`, nil, false},
+		{"no valid token", 401, `{"error":"x"}`, nil, false},
+		{"scope", 403, `{"error":"x"}`, nil, false},
+		{"server error", 500, `{"error":"x"}`, nil, false},
+		{"connection refused", 0, "", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := tt.handler
+			if handler == nil {
+				handler = func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tt.status)
+					io.WriteString(w, tt.body)
+				}
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			if tt.name == "connection refused" {
+				server.Close()
+			}
+			oldURL := serverURL
+			serverURL = server.URL
+			defer func() { serverURL = oldURL }()
+
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			cmd.SetOut(&out)
+			err := runTokenCreate(cmd, nil)
+			if err == nil || !strings.HasPrefix(err.Error(), "failed to create token: ") || strings.HasSuffix(err.Error(), hint) != tt.mayExist {
+				t.Errorf("Expected an error with the hint: %t, got %v", tt.mayExist, err)
+			}
+			if out.Len() > 0 {
+				t.Errorf("Expected no output, got %q", out.String())
+			}
+			if cmd.SilenceUsage != tt.mayExist {
+				t.Errorf("Expected the usage to hide no hint, got %t", cmd.SilenceUsage)
+			}
+		})
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, syscall.ENOSPC }
+
+// Nobody sees a token that cannot be printed.
+func TestTokenCreate_CannotPrint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"t1","token":"arvm_secret"}`)
+	}))
+	defer server.Close()
+	oldURL := serverURL
+	serverURL = server.URL
+	defer func() { serverURL = oldURL }()
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(brokenWriter{})
+	err := runTokenCreate(cmd, nil)
+	if !errors.Is(err, syscall.ENOSPC) || !strings.Contains(err.Error(), "revoke it by its ID t1 ") || strings.Contains(err.Error(), "arvm_secret") {
+		t.Errorf("Expected the ID and to revoke it, got %v", err)
+	}
+	if !cmd.SilenceUsage {
+		t.Error("Expected no usage")
+	}
+
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = null.Close() }()
+	server.Close() // Nothing may be sent
+	cmd.SetOut(null)
+	if err := runTokenCreate(cmd, nil); err == nil || !strings.Contains(err.Error(), "no token was created") {
+		t.Errorf("Expected an error before the request, got %v", err)
+	}
+}
+
+// The command runs in a process of its own, since the second signal ends it.
+func TestTokenCreate_Interrupted(t *testing.T) {
+	if url := os.Getenv("ARVM_TEST_INTERRUPT"); url != "" {
+		rootCmd.SetArgs([]string{"token", "create", "--server", url})
+		if Execute() != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			asked := make(chan struct{}, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body) // To notice when the client is gone
+				asked <- struct{}{}
+				select {
+				case <-r.Context().Done():
+				case <-ctx.Done():
+				}
+			}))
+			defer server.Close()
+
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTokenCreate_Interrupted$")
+			cmd.Env = append(os.Environ(), "ARVM_TEST_INTERRUPT="+server.URL)
+			var out bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(exited)
+			}()
+			select {
+			case <-asked:
+				if err := cmd.Process.Signal(sig); err != nil {
+					t.Error(err)
+				}
+			case <-exited:
+				t.Error("Expected a request")
+			}
+			<-exited
+			if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(out.String(), "a token may have been created") {
+				t.Errorf("Expected exit code 1 and the hint, got %s and %s", cmd.ProcessState, out.String())
 			}
 		})
 	}
