@@ -73,3 +73,49 @@ func TestTokenList_Error(t *testing.T) {
 		t.Errorf("Expected the server's reason, got %v", err)
 	}
 }
+
+func TestTokenCreate_UnprintableAnswer(t *testing.T) {
+	tests := []struct {
+		name      string
+		id, token string
+		ok        bool
+	}{
+		{"printable", "t1", "arvm_secret", true},
+		{"escape in the ID", "t1\x1b[2J", "arvm_secret", false},
+		{"line break in the ID", "t1\nToken: other", "arvm_secret", false},
+		{"C1 in the token", "t1", "arvm_\u009b31m", false},
+		{"direction in the token", "t1", "arvm_\u202esecret", false},
+		{"delete in the token", "t1", "arvm_\u007f", false},
+		{"other letters in the token", "t1", "arvm_é", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				json.NewEncoder(w).Encode(map[string]string{"id": tt.id, "token": tt.token})
+			}))
+			defer server.Close()
+			oldURL := serverURL
+			serverURL = server.URL
+			defer func() { serverURL = oldURL }()
+
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			cmd.SetOut(&out)
+			err := runTokenCreate(cmd, nil)
+			if tt.ok {
+				if err != nil || !strings.HasPrefix(out.String(), "Token ID: t1\nToken: arvm_secret\n") {
+					t.Errorf("Expected the token, got %q, %v", out.String(), err)
+				}
+				return
+			}
+			if err == nil || out.Len() > 0 {
+				t.Fatalf("Expected an error and no output, got %q, %v", out.String(), err)
+			}
+			if !printableASCII(err.Error()) || strings.Contains(err.Error(), "arvm_") || strings.Contains(err.Error(), "t1") {
+				t.Errorf("Expected an error without the text of the server, got %q", err)
+			}
+		})
+	}
+}

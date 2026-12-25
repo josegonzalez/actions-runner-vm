@@ -35,8 +35,8 @@ func Write(w io.Writer, v any) error {
 	return err
 }
 
-// mustEscape leaves out other invisible characters, such as the joiners that emoji
-// and some languages need.
+// mustEscape leaves out other invisible characters, such as the joiners that
+// emoji and some languages need.
 func mustEscape(r rune) bool {
 	return r >= 0x7f && r <= 0x9f || unicode.Is(unicode.Bidi_Control, r)
 }
