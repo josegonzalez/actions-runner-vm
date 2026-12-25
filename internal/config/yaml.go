@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -15,9 +17,12 @@ import (
 // decodeYAML returns the plain values of a file, and a function that returns
 // the line of a key, or 0 if it is not known.
 func decodeYAML(data []byte) (any, func(path []any) int, error) {
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil {
+	document, another, err := parseYAML(data)
+	if err != nil {
 		return nil, nil, yamlSyntaxError(data, err)
+	}
+	if another > 0 {
+		return nil, nil, fmt.Errorf("line %d: this is after the end of the first document, and a file can have only one", another)
 	}
 	if len(document.Content) == 0 {
 		return nil, nil, nil // The file is empty
@@ -27,7 +32,7 @@ func decodeYAML(data []byte) (any, func(path []any) int, error) {
 	if top.Kind == yaml.MappingNode {
 		var kept []*yaml.Node
 		for i := 0; i+1 < len(top.Content); i += 2 {
-			if !strings.HasPrefix(top.Content[i].Value, extensionPrefix) {
+			if !strings.HasPrefix(resolveAlias(top.Content[i]).Value, extensionPrefix) {
 				kept = append(kept, top.Content[i], top.Content[i+1])
 			}
 		}
@@ -60,6 +65,41 @@ func decodeYAML(data []byte) (any, func(path []any) int, error) {
 		}
 	}
 	return root, func(path []any) int { return yamlKeyLine(top, path) }, nil
+}
+
+// yamlDocumentStart is the error for text after the end of a document that does
+// not start with ---. It has the number of the line before, or none for 0.
+var yamlDocumentStart = regexp.MustCompile(`^yaml: (?:line (\d+): )?did not find expected <document start>$`)
+
+// parseYAML returns the first document of a file, which has no content if the
+// file is empty. If there is another one, it returns the line of that. One
+// empty document can follow, since --- at the end of a file starts it.
+func parseYAML(data []byte) (first *yaml.Node, another int, err error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	first = new(yaml.Node)
+	if err := decoder.Decode(first); err != nil && !errors.Is(err, io.EOF) {
+		return nil, 0, err
+	}
+	for more := range 2 {
+		var next yaml.Node
+		err := decoder.Decode(&next)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if m := yamlDocumentStart.FindStringSubmatch(err.Error()); m != nil {
+				before, _ := strconv.Atoi(m[1])
+				return first, before + 1, nil
+			}
+			return nil, 0, err
+		}
+		value := next.Content[0]
+		empty := value.Kind == yaml.ScalarNode && value.Value == "" && value.Style == 0 && value.Anchor == ""
+		if !empty || more > 0 {
+			return first, next.Line, nil
+		}
+	}
+	return first, 0, nil
 }
 
 // yamlBackends has the settings of each backend, as they are written.
@@ -206,8 +246,19 @@ func (c *yamlChecker) checkKeys(mapping *yaml.Node) error {
 		if isMerge(key) && !canMerge(value) {
 			return yamlError(key, "<< needs a section, such as the alias *name")
 		}
-		id := keyID{key.Kind, key.Value}
+		id := keyID{yaml.ScalarNode, resolveAlias(key).Value}
 		first, ok := lines[id]
+		if key.Kind == yaml.AliasNode {
+			// The parser refuses an alias that is there twice, also if its
+			// anchor has another text by then
+			alias := keyID{yaml.AliasNode, key.Value}
+			if !ok {
+				first, ok = lines[alias]
+			}
+			if !ok {
+				lines[alias] = key.Line
+			}
+		}
 		switch {
 		case !ok:
 			lines[id] = key.Line
@@ -343,8 +394,7 @@ func unknownAnchorLine(data []byte, name, text string) int {
 	}
 	// The parser stops at the first one, so the file has the error up to there
 	return lines[sort.Search(len(lines)-1, func(i int) bool {
-		var document yaml.Node
-		err := yaml.Unmarshal(data[:ends[i]:ends[i]], &document)
+		_, _, err := parseYAML(data[:ends[i]:ends[i]])
 		return err != nil && err.Error() == text
 	})]
 }
@@ -361,7 +411,8 @@ func invalidCharacterLine(data []byte) int {
 			line++
 		case r == utf8.RuneError && size == 1,
 			r < ' ' && r != '\t' && r != '\r',
-			r >= 0x7F && r < 0xA0 && r != 0x85:
+			r >= 0x7F && r < 0xA0 && r != 0x85,
+			r == 0xFFFE || r == 0xFFFF:
 			return line
 		}
 		data = data[size:]
