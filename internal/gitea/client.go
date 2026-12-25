@@ -190,7 +190,7 @@ func (c *Client) GetRunner(ctx context.Context, id int64) (*Runner, error) {
 	var runner Runner
 	err := c.api(ctx, http.MethodGet, c.runnerPath(id), http.StatusOK, decodeInto(&runner, maxAnswerSize))
 	if isMissing(err) {
-		err = c.confirmGone(ctx, c.scopePath+"/runners")
+		err = c.confirmGone(ctx, c.scopePath+"/runners", "runners")
 	}
 	if err == nil && runner.ID != id {
 		err = errInvalidResponse
@@ -209,7 +209,7 @@ func (c *Client) DeleteRunner(ctx context.Context, id int64) error {
 func (c *Client) deleteRunner(ctx context.Context, id int64, secrets ...string) error {
 	err := c.api(ctx, http.MethodDelete, c.runnerPath(id), http.StatusNoContent, nil, secrets...)
 	if isMissing(err) {
-		err = c.confirmGone(ctx, c.scopePath+"/runners", secrets...)
+		err = c.confirmGone(ctx, c.scopePath+"/runners", "runners", secrets...)
 	}
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("failed to delete Gitea runner %d: %w", id, err)
@@ -224,16 +224,20 @@ func (c *Client) runnerPath(id int64) string {
 // confirmGone finds out what a 404 for a runner or job means. Gitea also sends
 // one if the token may not see the scope or repository, for example because its
 // user was removed from it. The list that the runner or job would be in needs
-// the same access, so only if that works the error is ErrNotFound.
-func (c *Client) confirmGone(ctx context.Context, listPath string, secrets ...string) error {
-	var list struct {
-		Jobs    json.RawMessage `json:"jobs"`
-		Runners json.RawMessage `json:"runners"`
-	}
-	err := c.api(ctx, http.MethodGet, listPath+"?limit=1", http.StatusOK, decodeInto(&list, c.maxJobsSize), secrets...)
-	if err == nil && !bytes.HasPrefix(list.Jobs, []byte("[")) && !bytes.HasPrefix(list.Runners, []byte("[")) {
-		err = errInvalidResponse
-	}
+// the same access, so only if that works the error is ErrNotFound. field is the
+// name of the list in the answer, of which only the start is read, since its
+// entries can be of any size.
+func (c *Client) confirmGone(ctx context.Context, listPath, field string, secrets ...string) error {
+	err := c.api(ctx, http.MethodGet, listPath+"?limit=1", http.StatusOK, func(r *answerReader) error {
+		r.left = maxAnswerSize
+		dec := json.NewDecoder(r)
+		for _, want := range []json.Token{json.Delim('{'), field, json.Delim('[')} {
+			if token, err := dec.Token(); err != nil || token != want {
+				return errInvalidResponse
+			}
+		}
+		return nil
+	}, secrets...)
 	if err != nil {
 		return fmt.Errorf("cannot tell whether it exists: %w", err)
 	}
@@ -330,6 +334,9 @@ type statusError struct {
 	// missing is set if Gitea itself answered 404. A reverse proxy can do so
 	// too, for example while Gitea restarts.
 	missing bool
+	// refused is set if the runner service itself answered, which means that it
+	// is done with the request
+	refused bool
 	text    string
 }
 
@@ -344,12 +351,14 @@ func isMissing(err error) bool {
 // newStatusError describes a response with an unexpected status. It only quotes
 // the body if that is an error of Gitea.
 func newStatusError(status int, content []byte, secrets []string) error {
-	var body struct {
+	type errorBody struct {
 		Message string `json:"message"`
 		URL     string `json:"url"`
+		Code    string `json:"code"`
 	}
+	var body errorBody
 	if json.Unmarshal(content, &body) != nil {
-		body.Message, body.URL = "", ""
+		body = errorBody{}
 	}
 
 	text := strings.TrimSpace(fmt.Sprintf("the server answered %d %s", status, http.StatusText(status)))
@@ -365,7 +374,7 @@ func newStatusError(status int, content []byte, secrets []string) error {
 	if missing {
 		text += ", check gitea.scope and what the token has access to"
 	}
-	return &statusError{missing: missing, text: text}
+	return &statusError{missing: missing, refused: body.Message != "" && body.Code != "", text: text}
 }
 
 // redactedError is an error without secrets. It can be compared with errors.Is,

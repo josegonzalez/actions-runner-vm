@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -106,11 +107,11 @@ func testClient(t *testing.T, address string) *Client {
 func TestNewClientToken(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return path
+		return file
 	}
 	missing := filepath.Join(dir, "missing")
 
@@ -228,7 +229,12 @@ func TestNotFound(t *testing.T) {
 		jobs     = "/api/v1/repos/org1/repo1/actions/jobs"
 		notFound = `{"message":"not found","url":"http://gitea.example.com/api/swagger"}`
 	)
-	lists := respond(http.StatusOK, `{"runners":[],"jobs":[],"total_count":0}`)
+	// Another runner or job can be the one in the list, and be of any size
+	huge := strings.Repeat("x", maxAnswerSize)
+	lists := func(w http.ResponseWriter, r *http.Request) {
+		field := path.Base(r.URL.Path)
+		respond(http.StatusOK, `{"`+field+`":[{"id":1,"labels":["`+huge+`"]}],"total_count":1}`)(w, r)
+	}
 	for _, tt := range []struct {
 		name, body     string
 		list           http.HandlerFunc

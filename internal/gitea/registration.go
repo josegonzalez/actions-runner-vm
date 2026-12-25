@@ -13,7 +13,10 @@ import (
 // registerPath is Gitea's runner service, which accepts plain JSON.
 const registerPath = "/api/actions/runner.v1.RunnerService/Register"
 
-// Registration is a new runner with the credentials it needs for its job.
+// Registration is a new runner with the credentials it needs for its job. Other
+// types should store the pointer: fmt does not use Format for unexported fields,
+// so %v would print the credentials of a stored value, but only the address of a
+// pointer. %s and %q follow pointers too, so never use them for such a type.
 type Registration struct {
 	ID   int64
 	Name string
@@ -168,18 +171,19 @@ func (c *Client) discardLost(ctx context.Context, name string, reason error, sec
 		return c.discard(ctx, id, reason, secrets...)
 	}
 	var status *statusError
-	if err == nil && errors.As(reason, &status) {
-		// Gitea is done with the request, so the runner cannot appear later
+	if err == nil && errors.As(reason, &status) && status.refused {
+		// The runner cannot appear later, as it could after a proxy's error
 		return reason
 	}
 	return fmt.Errorf("%w; a runner with this name may be left in Gitea", reason)
 }
 
 // findUnused returns the ID of the ephemeral runner with a name if it never
-// connected to Gitea, or 0 if there is none.
+// connected to Gitea, or 0 if there is none. More than one is an error.
 func (c *Client) findUnused(ctx context.Context, name string, secrets []string) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+	var found int64
 	// Gitea lists these runners last and cannot filter by name
 	for page := 1; ; page++ {
 		var list struct {
@@ -190,12 +194,16 @@ func (c *Client) findUnused(ctx context.Context, name string, secrets []string) 
 			return 0, err
 		}
 		for _, runner := range list.Runners {
-			if runner.Name == name && runner.Ephemeral && !runner.Online() {
-				return runner.ID, nil
+			if runner.Name != name || !runner.Ephemeral || runner.Online() || runner.ID == found {
+				continue
 			}
+			if found != 0 {
+				return 0, errors.New("more than one runner has this name")
+			}
+			found = runner.ID
 		}
 		if len(list.Runners) == 0 {
-			return 0, nil
+			return found, nil
 		}
 	}
 }

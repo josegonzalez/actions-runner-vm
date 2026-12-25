@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -148,11 +149,14 @@ func TestRegisterLost(t *testing.T) {
 	}{
 		{"created", lost, runners(`{"id":42,"name":"r","ephemeral":true,"status":"offline"}`), true, false},
 		{"created with an invalid answer", respond(http.StatusOK, "{}"), runners(`{"id":42,"name":"r","ephemeral":true,"status":"offline"}`), true, false},
+		{"two with the name", lost, runners(`{"id":42,"name":"r","ephemeral":true,"status":"offline"},{"id":43,"name":"r","ephemeral":true,"status":"offline"}`), false, true},
 		{"already connected", lost, runners(`{"id":42,"name":"r","ephemeral":true,"status":"online"}`), false, true},
 		{"not ephemeral", lost, runners(`{"id":42,"name":"r","ephemeral":false,"status":"offline"}`), false, true},
 		{"not in the list yet", lost, runners(""), false, true},
 		{"list fails", lost, respond(http.StatusInternalServerError, ""), false, true},
 		{"refused", respond(http.StatusInternalServerError, `{"code":"unknown","message":"runner registration token not found"}`), runners(""), false, false},
+		{"proxy times out", respond(http.StatusGatewayTimeout, "<html>"), runners(""), false, true},
+		{"proxy times out with json", respond(http.StatusBadGateway, `{"message":"upstream timed out"}`), runners(""), false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeGitea(t, map[string]http.HandlerFunc{
@@ -179,6 +183,15 @@ func TestPrintRegistration(t *testing.T) {
 	registration := Registration{ID: 42, Name: "name-r", Token: "runnertoken", File: []byte(`{"token":"runnertoken"}`)}
 	checkPrint(t, registration, "name-r", "runnertoken", string(registration.File))
 	checkPrint(t, &registration, "name-r", "runnertoken", string(registration.File))
+	type holder struct {
+		Name         string
+		registration *Registration
+	}
+	for _, format := range []string{"%v", "%+v", "%#v"} {
+		if text := fmt.Sprintf(format, holder{"name-h", &registration}); strings.Contains(text, "runnertoken") {
+			t.Errorf("Expected no token in %q", text)
+		}
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

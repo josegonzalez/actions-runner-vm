@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -22,13 +23,23 @@ const (
 	// maxLabelsSize is far above the labels of any pool. Without it, the users
 	// of one repository could fill arvm's memory.
 	maxLabelsSize = 1 << 10
-	maxNameLength = 255
+	// The longest texts that are kept, in characters
+	maxNameLength       = 255
+	maxRepositoryLength = 512
 
-	// The limits of one listing, over all of its passes
+	// The limits of one listing. The first pass may use half of each, so that
+	// there is something left to read the newest jobs first.
 	listTimeout     = time.Minute
 	maxListPasses   = 5
 	maxListRequests = 1000
 	maxListJobs     = 20000
+)
+
+var (
+	// errListLimit means that a listing reached one of its limits
+	errListLimit = errors.New("the list is too long")
+	// errTextTooLong means that a job has a text that is too long to keep
+	errTextTooLong = errors.New("a text of the job is too long")
 )
 
 // Job is a workflow job. A re-run creates jobs with new IDs.
@@ -57,9 +68,14 @@ type Job struct {
 type JobList struct {
 	// Jobs is sorted by ID
 	Jobs []Job
-	// Skipped has an error for each job that is too large to read. Its ID and
-	// runner are not known, so a runner without a job in Jobs may have it.
+	// Skipped has an error for each job that is too large or has a text that is
+	// too long. A runner without a job in Jobs may have it.
 	Skipped []error
+	// Incomplete is set, with the reason, if jobs may be missing because there
+	// are too many, they changed too often or reading them took too long. The
+	// list can still be used for demand, but not to decide that a runner has no
+	// job.
+	Incomplete error
 }
 
 // jobAnswer is a job as Gitea sends it.
@@ -90,12 +106,20 @@ func (a jobAnswer) job() (Job, error) {
 		}
 	}
 
+	for _, text := range []string{job.Status, job.Conclusion, job.RunnerName} {
+		if utf8.RuneCountInString(text) > maxNameLength {
+			return Job{}, errTextTooLong
+		}
+	}
 	// Only the path counts, since Gitea may know itself by another address. It
 	// ends in /repos/{owner}/{name}/actions/jobs/{id}.
 	if u, err := url.Parse(a.URL); err == nil {
 		parts := strings.Split(u.Path, "/")
 		if n := len(parts); n >= 6 && parts[n-6] == "repos" && parts[n-3] == "actions" && parts[n-2] == "jobs" {
 			repository := parts[n-5] + "/" + parts[n-4]
+			if utf8.RuneCountInString(repository) > maxRepositoryLength {
+				return Job{}, errTextTooLong
+			}
 			if _, err := repositoryPath(repository); err == nil {
 				job.Repository = repository
 				return job, nil
@@ -125,7 +149,7 @@ func (c *Client) getJob(ctx context.Context, repository string, id int64) (*Job,
 	var answer jobAnswer
 	err = c.api(ctx, http.MethodGet, path+"/"+strconv.FormatInt(id, 10), http.StatusOK, decodeInto(&answer, c.maxJobsSize))
 	if isMissing(err) {
-		err = c.confirmGone(ctx, path)
+		err = c.confirmGone(ctx, path, "jobs")
 		if isMissing(err) {
 			err = ErrRepositoryNotFound
 		}
@@ -149,88 +173,148 @@ func (c *Client) getJob(ctx context.Context, repository string, id int64) (*Job,
 // changes its status. A list of more than one page is therefore read until a
 // pass finds no job that the earlier ones missed. This makes it unlikely that
 // a job is missing, but not impossible, so callers must not delete anything
-// because of a single list. Jobs can also be in the list although their status
-// has changed since.
+// because of a single list, and not at all because of one that is Incomplete or
+// has Skipped jobs. Jobs can also be in the list although their status has
+// changed since.
 func (c *Client) ListJobs(ctx context.Context, status string) (*JobList, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.listTimeout)
-	defer cancel()
-	l := listing{client: c, status: status, jobs: map[int64]Job{}}
-	if err := l.read(ctx); err != nil {
+	l := listing{client: c, status: status, jobs: map[int64]Job{}, skipped: map[int64]error{}}
+	incomplete, err := l.read(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("failed to list %s Gitea jobs: %w", status, err)
 	}
 	jobs := slices.SortedFunc(maps.Values(l.jobs), func(a, b Job) int { return cmp.Compare(a.ID, b.ID) })
-	return &JobList{Jobs: jobs, Skipped: l.skipped}, nil
+	var skipped []error
+	for _, id := range slices.Sorted(maps.Keys(l.skipped)) {
+		skipped = append(skipped, l.skipped[id])
+	}
+	for range l.tooLarge {
+		skipped = append(skipped, fmt.Errorf("skipped one of the %s Gitea jobs: %w", status, errTooLarge))
+	}
+	return &JobList{Jobs: jobs, Skipped: skipped, Incomplete: incomplete}, nil
 }
 
 // listing collects the jobs of several passes.
 type listing struct {
-	client   *Client
-	status   string
-	jobs     map[int64]Job
-	skipped  []error
+	client *Client
+	status string
+	jobs   map[int64]Job
+	// skipped has the errors of the jobs that are not in jobs, by their ID
+	skipped map[int64]error
+	// tooLarge is the number of jobs whose ID is not known
+	tooLarge int
 	requests int
+	// maxJobs and maxRequests are the limits of all passes up to this one
+	maxJobs     int
+	maxRequests int
 	// highest is the highest ID of the passes before the current one
 	highest int64
 	// missed is set if the current pass found a job that is not just newer
 	missed bool
 }
 
-func (l *listing) read(ctx context.Context) error {
-	for pass := 1; pass <= maxListPasses; pass++ {
-		l.missed = false
-		pages, err := l.readPass(ctx)
-		if err != nil {
-			return err
+// read reads the list in turns from the oldest and from the newest job. Then a
+// repository with very many jobs cannot hide the newest ones of all others.
+//
+// It returns an error if the first pass fails, or if there are no jobs because
+// of a limit. Otherwise the jobs are good enough for demand, and incomplete has
+// the reason why some may be missing.
+func (l *listing) read(ctx context.Context) (incomplete, err error) {
+	listCtx, cancel := context.WithTimeout(ctx, l.client.listTimeout)
+	defer cancel()
+	firstCtx, cancelFirst := context.WithTimeout(ctx, l.client.listTimeout/2)
+	defer cancelFirst()
+
+	l.maxJobs, l.maxRequests = maxListJobs/2, maxListRequests/2
+	pages, limitErr := l.readPass(firstCtx, "asc")
+	if limitErr != nil {
+		isLimit := errors.Is(limitErr, errListLimit) || errors.Is(limitErr, context.DeadlineExceeded)
+		if !isLimit || ctx.Err() != nil || (l.requests == 1 && len(l.jobs) == 0) {
+			return nil, limitErr
 		}
-		if pages <= 1 || (pass > 1 && !l.missed) {
-			return nil
-		}
+	} else if pages == 1 {
+		return nil, nil
+	}
+
+	l.maxJobs, l.maxRequests = maxListJobs, maxListRequests
+	incomplete = errors.New("the jobs changed too often while they were read")
+	for pass := 2; pass <= maxListPasses; pass++ {
 		for id := range l.jobs {
 			l.highest = max(l.highest, id)
 		}
+		l.missed = false
+		order := "desc"
+		if pass%2 == 1 {
+			order = "asc"
+		}
+		pages, err := l.readPass(listCtx, order)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err := cmp.Or(limitErr, err); err != nil {
+			incomplete = err
+			break
+		}
+		if pages == 1 || !l.missed {
+			return nil, nil
+		}
 	}
-	return errors.New("the jobs changed too often while they were read")
+	if len(l.jobs) == 0 {
+		return nil, incomplete
+	}
+	return fmt.Errorf("the list of %s Gitea jobs is incomplete: %w", l.status, incomplete), nil
 }
 
 // readPass reads all pages once and returns their number.
-func (l *listing) readPass(ctx context.Context) (int, error) {
-	var skipped []error
+//
+// If a page is larger than the server allows, the server makes it smaller, and
+// then also starts it at another job than expected. Only a full page shows that
+// the server allows its size, so past the first page, which always starts at
+// the first job, a page that is not full only counts if its size is proven.
+func (l *listing) readPass(ctx context.Context, order string) (int, error) {
+	tooLarge := 0
 	pages, offset, total := 0, 0, -1
-	limit, largest := pageSize, pageSize
+	limit, largest, proven := pageSize, pageSize, 1
 	for total < 0 || offset < total {
-		if l.requests == maxListRequests {
-			return 0, fmt.Errorf("the list has too many pages, stopped after %d requests", maxListRequests)
+		if l.requests == l.maxRequests {
+			return 0, fmt.Errorf("%w, stopped after %d requests", errListLimit, l.requests)
 		}
 		l.requests++
 		pages++
-		count, newTotal, err := l.readPage(ctx, offset/limit+1, limit)
+		count, newTotal, err := l.readPage(ctx, order, offset/limit+1, limit)
 		if errors.Is(err, errTooLarge) {
 			if limit > 1 {
 				limit = pageLimit(offset, limit/2)
 				continue
 			}
-			skipped = append(skipped, fmt.Errorf("skipped job %d of the list of %s Gitea jobs: %w", offset+1, l.status, err))
+			tooLarge++
 			offset++
 			continue
 		}
 		if err != nil {
 			return 0, err
 		}
+		if count == limit {
+			proven = max(proven, limit)
+		} else if limit > proven {
+			if offset > 0 {
+				largest = proven
+				limit = pageLimit(offset, largest)
+				continue
+			}
+			if count > 0 {
+				// The server's own limit, unless these are all jobs
+				largest, proven = count, count
+			}
+		}
 		if count == 0 {
 			break
-		}
-		if count < limit {
-			// The server uses smaller pages than asked for, or this is the last one
-			largest = count
 		}
 		offset += count
 		total = newTotal
 		limit = pageLimit(offset, min(limit*2, largest))
 	}
 	// Another pass can miss such a job, like any other
-	if len(skipped) > len(l.skipped) {
-		l.skipped = skipped
-	}
+	l.tooLarge = max(l.tooLarge, tooLarge)
 	return pages, nil
 }
 
@@ -244,11 +328,11 @@ func pageLimit(offset, limit int) int {
 }
 
 // readPage adds the jobs of a page. It returns their number and that of all jobs.
-func (l *listing) readPage(ctx context.Context, page, limit int) (count, total int, err error) {
+func (l *listing) readPage(ctx context.Context, order string, page, limit int) (count, total int, err error) {
 	query := url.Values{
 		"status": {l.status},
 		"sort":   {"id"},
-		"order":  {"asc"},
+		"order":  {order},
 		"limit":  {strconv.Itoa(limit)},
 		"page":   {strconv.Itoa(page)},
 	}
@@ -264,10 +348,18 @@ func (l *listing) readPage(ctx context.Context, page, limit int) (count, total i
 	return count, total, err
 }
 
-func (l *listing) add(job Job) error {
+func (l *listing) add(answer jobAnswer) error {
+	job, err := answer.job()
+	if errors.Is(err, errTextTooLong) {
+		l.skipped[answer.ID] = fmt.Errorf("skipped Gitea job %d: %w", answer.ID, err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	if _, ok := l.jobs[job.ID]; !ok {
-		if len(l.jobs) == maxListJobs {
-			return fmt.Errorf("there are more than %d jobs", maxListJobs)
+		if len(l.jobs) >= l.maxJobs {
+			return fmt.Errorf("%w, stopped after %d jobs", errListLimit, len(l.jobs))
 		}
 		l.missed = l.missed || job.ID < l.highest
 	}
@@ -277,7 +369,7 @@ func (l *listing) add(job Job) error {
 
 // decodeJobs passes the jobs of a page to add one at a time, so that a page
 // that expands to a lot of memory is noticed early.
-func decodeJobs(r io.Reader, limit int, add func(Job) error) (count, total int, err error) {
+func decodeJobs(r io.Reader, limit int, add func(jobAnswer) error) (count, total int, err error) {
 	dec := json.NewDecoder(r)
 	isNext := func(want json.Delim) bool {
 		token, err := dec.Token()
@@ -307,11 +399,7 @@ func decodeJobs(r io.Reader, limit int, add func(Job) error) (count, total int, 
 				if dec.Decode(&answer) != nil {
 					return 0, 0, errInvalidResponse
 				}
-				job, err := answer.job()
-				if err != nil {
-					return 0, 0, err
-				}
-				if err := add(job); err != nil {
+				if err := add(answer); err != nil {
 					return 0, 0, err
 				}
 				count++
