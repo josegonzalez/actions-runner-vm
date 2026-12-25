@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 )
 
 // registerPath is Gitea's runner service, which accepts plain JSON.
@@ -16,9 +18,14 @@ type Registration struct {
 	ID   int64
 	Name string
 	// Token is the runner's own token, which is also in File
-	Token string
+	Token string `json:"-"`
 	// File is the content of gitea-runner's .runner file
-	File []byte
+	File []byte `json:"-"`
+}
+
+// Format prints the registration without its credentials.
+func (r Registration) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "{%d %s}", r.ID, r.Name)
 }
 
 // runnerFile is the .runner file, as gitea-runner writes it.
@@ -38,6 +45,9 @@ type runnerFile struct {
 // It is not stopped when ctx is canceled once the runner may exist, since Gitea
 // never removes an ephemeral runner that had no job. The caller must then
 // delete the returned runner if it has no use for it.
+//
+// The name must be new for each call, since a runner whose registration gets no
+// usable answer is looked up by its name and deleted.
 func (c *Client) Register(ctx context.Context, name string, labels []string) (*Registration, error) {
 	registration, err := c.register(ctx, name, labels)
 	if err != nil {
@@ -79,21 +89,24 @@ func (c *Client) register(ctx context.Context, name string, labels []string) (*R
 	ctx = context.WithoutCancel(ctx)
 	header := http.Header{"Content-Type": {"application/json"}, "Connect-Protocol-Version": {"1"}}
 	// The registration token in the body is all that this request needs
-	if err := c.send(ctx, http.MethodPost, registerPath, header, body, http.StatusOK, &resp, c.token, registrationToken); err != nil {
-		return nil, err
+	if err := c.send(ctx, http.MethodPost, registerPath, header, body, http.StatusOK, decodeInto(&resp, maxAnswerSize), c.token, registrationToken); err != nil {
+		return nil, c.discardLost(ctx, name, err, registrationToken)
 	}
 
 	runner := resp.Runner
 	id, err := runner.ID.Int64()
 	if err != nil || id <= 0 {
-		return nil, errInvalidResponse
+		return nil, c.discardLost(ctx, name, errInvalidResponse, registrationToken)
 	}
+	secrets := []string{registrationToken, runner.Token}
 	if !runner.Ephemeral {
 		// It would take more than one job
-		return nil, c.discard(ctx, id, fmt.Errorf("the server did not make the runner ephemeral, arvm needs Gitea %s or later", MinimumVersion))
+		return nil, c.discard(ctx, id, fmt.Errorf("the server did not make the runner ephemeral, arvm needs Gitea %s or later", MinimumVersion), secrets...)
 	}
-	if runner.UUID == "" || runner.Token == "" || runner.Name == "" {
-		return nil, c.discard(ctx, id, errInvalidResponse)
+	if runner.UUID == "" || runner.Name == "" || !tokenPattern.MatchString(runner.Token) ||
+		runner.Token == registrationToken || runner.Token == c.token {
+		// A job can read the runner's token, so it must not be another one
+		return nil, c.discard(ctx, id, errInvalidResponse, secrets...)
 	}
 
 	hostLabels := make([]string, len(labels))
@@ -111,7 +124,7 @@ func (c *Client) register(ctx context.Context, name string, labels []string) (*R
 		Ephemeral: true,
 	}, "", "  ")
 	if err != nil {
-		return nil, c.discard(ctx, id, errors.New("failed to encode the runner's registration"))
+		return nil, c.discard(ctx, id, errors.New("failed to encode the runner's registration"), secrets...)
 	}
 	return &Registration{ID: id, Name: runner.Name, Token: runner.Token, File: append(file, '\n')}, nil
 }
@@ -122,7 +135,7 @@ func (c *Client) createRegistrationToken(ctx context.Context) (string, error) {
 	var resp struct {
 		Token string `json:"token"`
 	}
-	err := c.api(ctx, http.MethodPost, c.scopePath+"/runners/registration-token", http.StatusOK, &resp)
+	err := c.api(ctx, http.MethodPost, c.scopePath+"/runners/registration-token", http.StatusOK, decodeInto(&resp, maxAnswerSize))
 	if err == nil && !tokenPattern.MatchString(resp.Token) {
 		err = errInvalidResponse
 	}
@@ -133,9 +146,56 @@ func (c *Client) createRegistrationToken(ctx context.Context) (string, error) {
 }
 
 // discard deletes a new runner that cannot be used, and returns the reason.
-func (c *Client) discard(ctx context.Context, id int64, reason error) error {
-	if err := c.DeleteRunner(ctx, id); err != nil {
+func (c *Client) discard(ctx context.Context, id int64, reason error, secrets ...string) error {
+	if err := c.deleteRunner(ctx, id, secrets...); err != nil {
 		return fmt.Errorf("%w; %w", reason, err)
 	}
 	return reason
+}
+
+// discardLost deletes the runner of a registration that got no usable answer,
+// and returns the reason. The error says if the runner may still exist.
+func (c *Client) discardLost(ctx context.Context, name string, reason error, secrets ...string) error {
+	var redacted *redactedError
+	var netErr *net.OpError
+	if errors.As(reason, &redacted) && errors.As(redacted.err, &netErr) && netErr.Op == "dial" {
+		// The request was never sent
+		return reason
+	}
+
+	id, err := c.findUnused(ctx, name, secrets)
+	if err == nil && id != 0 {
+		return c.discard(ctx, id, reason, secrets...)
+	}
+	var status *statusError
+	if err == nil && errors.As(reason, &status) {
+		// Gitea is done with the request, so the runner cannot appear later
+		return reason
+	}
+	return fmt.Errorf("%w; a runner with this name may be left in Gitea", reason)
+}
+
+// findUnused returns the ID of the ephemeral runner with a name if it never
+// connected to Gitea, or 0 if there is none.
+func (c *Client) findUnused(ctx context.Context, name string, secrets []string) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	// Gitea lists these runners last and cannot filter by name
+	for page := 1; ; page++ {
+		var list struct {
+			Runners []Runner `json:"runners"`
+		}
+		path := c.scopePath + "/runners?limit=" + strconv.Itoa(pageSize) + "&page=" + strconv.Itoa(page)
+		if err := c.api(ctx, http.MethodGet, path, http.StatusOK, decodeInto(&list, maxAnswerSize), secrets...); err != nil {
+			return 0, err
+		}
+		for _, runner := range list.Runners {
+			if runner.Name == name && runner.Ephemeral && !runner.Online() {
+				return runner.ID, nil
+			}
+		}
+		if len(list.Runners) == 0 {
+			return 0, nil
+		}
+	}
 }

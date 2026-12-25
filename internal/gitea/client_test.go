@@ -3,10 +3,14 @@ package gitea
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,15 +73,17 @@ func (f *fakeGitea) checkRequests(t *testing.T, want ...string) {
 	}
 }
 
+func (f *fakeGitea) requested(request string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.requests, request)
+}
+
 func respond(status int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
 	}
-}
-
-func jobJSON(id int64, address string) string {
-	return fmt.Sprintf(`{"id":%d,"url":"%s/api/v1/repos/org1/repo1/actions/jobs/%d","status":"queued","runner_id":0,"started_at":"1970-01-01T00:00:00Z"}`, id, address, id)
 }
 
 func testConfig(address string) config.GiteaConfig {
@@ -171,94 +177,6 @@ func TestNewClientInvalid(t *testing.T) {
 	}
 }
 
-// TestListJobsPages checks that all pages are read when the server's pages are
-// smaller than asked for, and that a job on two pages is returned once.
-func TestListJobsPages(t *testing.T) {
-	pages := map[string][]int64{"1": {7, 3}, "2": {7, 9}, "3": {12}}
-	f := newFakeGitea(t, map[string]http.HandlerFunc{
-		"GET /api/v1/orgs/org1/actions/jobs": func(w http.ResponseWriter, r *http.Request) {
-			if got := r.URL.Query().Get("status"); got != JobQueued {
-				t.Errorf("Expected status queued, got %q", got)
-			}
-			var jobs []string
-			for _, id := range pages[r.URL.Query().Get("page")] {
-				jobs = append(jobs, jobJSON(id, "http://other.example.com"))
-			}
-			// Following this link would send the token to another server
-			w.Header().Set("Link", `<http://other.example.com/api/v1/orgs/org1/actions/jobs?page=2>; rel="next"`)
-			_, _ = fmt.Fprintf(w, `{"jobs":[%s],"total_count":5}`, strings.Join(jobs, ","))
-		},
-	})
-
-	jobs, err := testClient(t, f.URL).ListJobs(t.Context(), JobQueued)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []int64
-	for _, job := range jobs {
-		ids = append(ids, job.ID)
-		if job.Repository != "org1/repo1" {
-			t.Errorf("Expected repository org1/repo1, got %q", job.Repository)
-		}
-		if !job.StartedAt.IsZero() {
-			t.Errorf("Expected no start time, got %v", job.StartedAt)
-		}
-	}
-	if want := []int64{3, 7, 9, 12}; !slices.Equal(ids, want) {
-		t.Errorf("Expected jobs %v, got %v", want, ids)
-	}
-	list := "GET /api/v1/orgs/org1/actions/jobs"
-	f.checkRequests(t, list, list, list)
-}
-
-// TestListJobsInvalid checks that an answer that is not Gitea's does not look
-// like an empty list, which would remove all demand.
-func TestListJobsInvalid(t *testing.T) {
-	for _, tt := range []struct {
-		name, body string
-		valid      bool
-	}{
-		{"no jobs", `{"jobs":[],"total_count":0}`, true},
-		{"html", "<html>", false},
-		{"no list", "{}", false},
-		{"job without url", `{"jobs":[{"id":1}],"total_count":1}`, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeGitea(t, map[string]http.HandlerFunc{
-				"GET /api/v1/orgs/org1/actions/jobs": respond(http.StatusOK, tt.body),
-			})
-			jobs, err := testClient(t, f.URL).ListJobs(t.Context(), JobQueued)
-			if (err == nil) != tt.valid || len(jobs) != 0 {
-				t.Errorf("Expected valid to be %v, got jobs %v and error %v", tt.valid, jobs, err)
-			}
-		})
-	}
-}
-
-// TestGetJobOtherHost checks that a job is fetched from gitea.url, also if both
-// addresses have different paths.
-func TestGetJobOtherHost(t *testing.T) {
-	const list, get = "GET /git/api/v1/orgs/org1/actions/jobs", "GET /git/api/v1/repos/org1/repo1/actions/jobs/7"
-	f := newFakeGitea(t, map[string]http.HandlerFunc{
-		list: respond(http.StatusOK, `{"jobs":[`+jobJSON(7, "https://other.example.com/sub")+`],"total_count":1}`),
-		get: respond(http.StatusOK,
-			`{"id":7,"url":"https://other.example.com/sub/api/v1/repos/org1/repo1/actions/jobs/7","status":"completed","conclusion":"success","runner_id":42}`),
-	})
-	c := testClient(t, f.URL+"/git/")
-	jobs, err := c.ListJobs(t.Context(), JobQueued)
-	if err != nil {
-		t.Fatal(err)
-	}
-	job, err := c.GetJob(t.Context(), jobs[0].Repository, jobs[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if job.Status != JobCompleted || job.Conclusion != "success" || job.RunnerID != 42 || job.RunnerName != "" || job.Repository != "org1/repo1" {
-		t.Errorf("Unexpected job %+v", job)
-	}
-	f.checkRequests(t, list, get)
-}
-
 func TestScopes(t *testing.T) {
 	for _, tt := range []struct {
 		scope config.ScopeConfig
@@ -302,34 +220,98 @@ func TestScopes(t *testing.T) {
 	}
 }
 
-// TestNotFound checks that only Gitea's own 404 means that something is gone.
+// TestNotFound checks that a runner or job is only gone if Gitea itself says so
+// and the token still has access to the place where it would be.
 func TestNotFound(t *testing.T) {
-	const runner, job = "/api/v1/orgs/org1/actions/runners/42", "/api/v1/repos/org1/repo1/actions/jobs/7"
+	const (
+		runners  = "/api/v1/orgs/org1/actions/runners"
+		jobs     = "/api/v1/repos/org1/repo1/actions/jobs"
+		notFound = `{"message":"not found","url":"http://gitea.example.com/api/swagger"}`
+	)
+	lists := respond(http.StatusOK, `{"runners":[],"jobs":[],"total_count":0}`)
 	for _, tt := range []struct {
-		name, body string
-		gone       bool
+		name, body     string
+		list           http.HandlerFunc
+		gone, noAccess bool
 	}{
-		{"gitea", `{"message":"runner with id 42: resource does not exist","url":"http://gitea.example.com/api/swagger"}`, true},
-		{"plain text", "404 page not found\n", false},
-		{"empty", "", false},
-		{"json without url", `{"message":"not found"}`, false},
-		{"json without message", `{"url":"http://gitea.example.com/api/swagger"}`, false},
+		{"gone", notFound, lists, true, false},
+		{"access lost", notFound, respond(http.StatusNotFound, notFound), false, true},
+		{"access denied", notFound, respond(http.StatusForbidden, notFound), false, false},
+		{"list fails", notFound, respond(http.StatusInternalServerError, ""), false, false},
+		{"list is a login page", notFound, respond(http.StatusOK, "<html>"), false, false},
+		{"list is something else", notFound, respond(http.StatusOK, "{}"), false, false},
+		{"plain text", "404 page not found\n", lists, false, false},
+		{"empty", "", lists, false, false},
+		{"json without url", `{"message":"not found"}`, lists, false, false},
+		{"json without message", `{"url":"http://gitea.example.com/api/swagger"}`, lists, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			answer := respond(http.StatusNotFound, tt.body)
-			f := newFakeGitea(t, map[string]http.HandlerFunc{"GET " + runner: answer, "DELETE " + runner: answer, "GET " + job: answer})
+			f := newFakeGitea(t, map[string]http.HandlerFunc{
+				"GET " + runners + "/42": answer, "DELETE " + runners + "/42": answer, "GET " + jobs + "/7": answer,
+				"GET " + runners: tt.list, "GET " + jobs: tt.list,
+			})
 			c := testClient(t, f.URL)
 
 			if _, err := c.GetRunner(t.Context(), 42); err == nil || errors.Is(err, ErrNotFound) != tt.gone {
 				t.Errorf("GetRunner: expected not found to be %v, got %v", tt.gone, err)
 			}
-			if _, err := c.GetJob(t.Context(), "org1/repo1", 7); err == nil || errors.Is(err, ErrNotFound) != tt.gone {
-				t.Errorf("GetJob: expected not found to be %v, got %v", tt.gone, err)
+			_, err := c.GetJob(t.Context(), "org1/repo1", 7)
+			if err == nil || errors.Is(err, ErrNotFound) != tt.gone || errors.Is(err, ErrRepositoryNotFound) != tt.noAccess {
+				t.Errorf("GetJob: expected not found to be %v and no access to be %v, got %v", tt.gone, tt.noAccess, err)
 			}
 			if err := c.DeleteRunner(t.Context(), 42); (err == nil) != tt.gone {
 				t.Errorf("DeleteRunner: expected success to be %v, got %v", tt.gone, err)
 			}
 		})
+	}
+}
+
+// TestScopeNotFound checks that a wrong scope is explained.
+func TestScopeNotFound(t *testing.T) {
+	answer := respond(http.StatusNotFound, `{"message":"not found","url":"http://gitea.example.com/api/swagger"}`)
+	f := newFakeGitea(t, map[string]http.HandlerFunc{"GET /api/v1/orgs/org1/actions/jobs": answer, tokenRequest: answer})
+	c := testClient(t, f.URL)
+	_, listErr := c.ListJobs(t.Context(), JobQueued)
+	_, registerErr := c.Register(t.Context(), "r", []string{"linux"})
+	for _, err := range []error{listErr, registerErr} {
+		if err == nil || errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "check gitea.scope and what the token has access to") {
+			t.Errorf("Expected an error about the scope, got %v", err)
+		}
+	}
+}
+
+// TestPrintClient checks that no way of printing the client shows its token.
+func TestPrintClient(t *testing.T) {
+	checkPrint(t, testClient(t, "http://gitea.example.com"), "gitea.example.com", testToken)
+}
+
+// checkPrint prints and logs v in all common ways.
+func checkPrint(t *testing.T, v any, want string, secrets ...string) {
+	t.Helper()
+	var logs bytes.Buffer
+	slog.New(slog.NewTextHandler(&logs, nil)).Info("test", "v", v)
+	var jsonLogs bytes.Buffer
+	slog.New(slog.NewJSONHandler(&jsonLogs, nil)).Info("test", "v", v)
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	printed := []string{logs.String()}
+	for _, format := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x"} {
+		printed = append(printed, fmt.Sprintf(format, v))
+	}
+	for _, text := range printed {
+		if !strings.Contains(text, want) {
+			t.Errorf("Expected %q in %q", want, text)
+		}
+	}
+	for _, text := range append(printed, string(encoded), jsonLogs.String()) {
+		for _, secret := range secrets {
+			if strings.Contains(text, secret) || strings.Contains(text, hex.EncodeToString([]byte(secret))) || strings.Contains(text, base64.StdEncoding.EncodeToString([]byte(secret))) {
+				t.Errorf("Expected no secret in %q", text)
+			}
+		}
 	}
 }
 
@@ -350,14 +332,42 @@ func TestUnexpectedSuccess(t *testing.T) {
 	}
 }
 
+func TestGetJobOtherID(t *testing.T) {
+	f := newFakeGitea(t, map[string]http.HandlerFunc{
+		"GET /api/v1/repos/org1/repo1/actions/jobs/7": respond(http.StatusOK, jobJSON(8, "http://gitea.example.com")),
+	})
+	if job, err := testClient(t, f.URL).GetJob(t.Context(), "org1/repo1", 7); err == nil {
+		t.Errorf("Expected an error, got job %+v", job)
+	}
+}
+
+// lockedBuffer can be written while a test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // TestSecretsHidden checks that neither errors nor logs have the access token or
 // the registration token, also if the server sends back what it received.
 func TestSecretsHidden(t *testing.T) {
 	// net/http can only log to the standard logger
-	var logs bytes.Buffer
+	var logs lockedBuffer
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)
 
+	closed := make(chan struct{}, 2)
 	raw := func(response string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			conn, _, err := http.NewResponseController(w).Hijack()
@@ -367,6 +377,21 @@ func TestSecretsHidden(t *testing.T) {
 			}
 			_, _ = io.WriteString(conn, response)
 			_ = conn.Close()
+		}
+	}
+	// afterwards sends more than the answer, and returns once the client has
+	// closed the connection, before which it would log that
+	afterwards := func(secrets string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			conn, buf, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = io.WriteString(conn, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"+secrets)
+			_, _ = io.Copy(io.Discard, buf)
+			_ = conn.Close()
+			closed <- struct{}{}
 		}
 	}
 	redirect := func(location string) http.HandlerFunc {
@@ -399,12 +424,13 @@ func TestSecretsHidden(t *testing.T) {
 		"500 from the service": func(s string) http.HandlerFunc {
 			return respond(http.StatusInternalServerError, `{"code":"unknown","message":"`+s+`"}`)
 		},
-		"invalid json":       func(s string) http.HandlerFunc { return respond(http.StatusOK, `{"token": `+s) },
-		"unexpected types":   func(s string) http.HandlerFunc { return respond(http.StatusOK, `{"jobs":"`+s+`","runner":"`+s+`"}`) },
-		"not http":           func(s string) http.HandlerFunc { return raw(s + "\r\n\r\n") },
-		"closed connection":  func(s string) http.HandlerFunc { return raw("") },
-		"redirect":           func(s string) http.HandlerFunc { return redirect("http://127.0.0.1:1/?token=" + s) },
-		"malformed redirect": func(s string) http.HandlerFunc { return redirect("http://[" + s) },
+		"invalid json":        func(s string) http.HandlerFunc { return respond(http.StatusOK, `{"token": `+s) },
+		"unexpected types":    func(s string) http.HandlerFunc { return respond(http.StatusOK, `{"jobs":"`+s+`","runner":"`+s+`"}`) },
+		"not http":            func(s string) http.HandlerFunc { return raw(s + "\r\n\r\n") },
+		"closed connection":   func(s string) http.HandlerFunc { return raw("") },
+		"more than an answer": afterwards,
+		"redirect":            func(s string) http.HandlerFunc { return redirect("http://127.0.0.1:1/?token=" + s) },
+		"malformed redirect":  func(s string) http.HandlerFunc { return redirect("http://[" + s) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeGitea(t, map[string]http.HandlerFunc{
@@ -430,6 +456,9 @@ func TestSecretsHidden(t *testing.T) {
 		check(t, err)
 	})
 
+	// The connections of "more than an answer"
+	<-closed
+	<-closed
 	if s := logs.String(); strings.Contains(s, testToken[:8]) || strings.Contains(s, testRegistrationToken[:8]) {
 		t.Errorf("Expected a log without tokens, got %q", s)
 	}
@@ -481,6 +510,9 @@ func TestRedirects(t *testing.T) {
 	}
 	if err := c.DeleteRunner(t.Context(), 42); err == nil {
 		t.Error("Expected an error for a deletion that is redirected")
+	}
+	if f.requested("GET " + renamed) {
+		t.Error("Expected no other request instead of the deletion")
 	}
 	if _, err := c.GetRunner(t.Context(), 42); err != nil {
 		t.Errorf("Expected a redirect on the same server to be followed, got %v", err)

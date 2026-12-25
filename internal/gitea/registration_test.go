@@ -14,6 +14,7 @@ const (
 	tokenRequest    = "POST /api/v1/orgs/org1/actions/runners/registration-token"
 	registerRequest = "POST " + registerPath
 	deleteRequest   = "DELETE /api/v1/orgs/org1/actions/runners/42"
+	runnersRequest  = "GET /api/v1/orgs/org1/actions/runners"
 
 	registeredRunner = `{"runner":{"id":"42","uuid":"u-1","token":"runnertoken","name":"r","labels":["linux","x64"],"ephemeral":true}}`
 )
@@ -81,6 +82,7 @@ func TestRegisterUnusable(t *testing.T) {
 		missingEphemeral = `{"runner":{"id":"42","uuid":"u-1","token":"runnertoken","name":"r"}}`
 		notEphemeral     = `{"runner":{"id":"42","uuid":"u-1","token":"runnertoken","name":"r","ephemeral":false}}`
 		noCredentials    = `{"runner":{"id":"42","name":"r","ephemeral":true}}`
+		sharedToken      = `{"runner":{"id":"42","uuid":"u-1","token":"` + testRegistrationToken + `","name":"r","ephemeral":true}}`
 	)
 	deleted := respond(http.StatusNoContent, "")
 	for _, tt := range []struct {
@@ -90,8 +92,10 @@ func TestRegisterUnusable(t *testing.T) {
 	}{
 		{"ephemeral false", notEphemeral, deleted, []string{MinimumVersion}},
 		{"ephemeral missing", missingEphemeral, deleted, []string{MinimumVersion}},
-		{"deletion fails", notEphemeral, respond(http.StatusInternalServerError, ""), []string{MinimumVersion, "failed to delete Gitea runner 42"}},
+		{"deletion fails", notEphemeral, respond(http.StatusInternalServerError, `{"message":"runnertoken `+testRegistrationToken+` `+testToken+`"}`),
+			[]string{MinimumVersion, "failed to delete Gitea runner 42"}},
 		{"no credentials", noCredentials, deleted, []string{"invalid response"}},
+		{"registration token", sharedToken, deleted, []string{"invalid response"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeGitea(t, map[string]http.HandlerFunc{
@@ -108,12 +112,73 @@ func TestRegisterUnusable(t *testing.T) {
 					t.Errorf("Expected an error with %q, got %v", want, err)
 				}
 			}
-			if strings.Contains(err.Error(), "runnertoken") {
-				t.Errorf("Expected an error without the runner's token, got %v", err)
+			for _, secret := range []string{"runnertoken", testRegistrationToken, testToken} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("Expected an error without tokens, got %v", err)
+				}
 			}
 			f.checkRequests(t, tokenRequest, registerRequest, deleteRequest)
 		})
 	}
+}
+
+// TestRegisterLost checks what happens to a runner that Gitea may have created
+// although its answer did not arrive.
+func TestRegisterLost(t *testing.T) {
+	const mayExist = "a runner with this name may be left in Gitea"
+	lost := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+	runners := func(entries string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			// The runner is on the second page
+			list := `{"id":1,"name":"other","ephemeral":true,"status":"offline"}`
+			switch r.URL.Query().Get("page") {
+			case "1":
+			case "2":
+				list = entries
+			default:
+				list = ""
+			}
+			respond(http.StatusOK, `{"runners":[`+list+`]}`)(w, r)
+		}
+	}
+	for _, tt := range []struct {
+		name             string
+		register, list   http.HandlerFunc
+		deleted, warning bool
+	}{
+		{"created", lost, runners(`{"id":42,"name":"r","ephemeral":true,"status":"offline"}`), true, false},
+		{"created with an invalid answer", respond(http.StatusOK, "{}"), runners(`{"id":42,"name":"r","ephemeral":true,"status":"offline"}`), true, false},
+		{"already connected", lost, runners(`{"id":42,"name":"r","ephemeral":true,"status":"online"}`), false, true},
+		{"not ephemeral", lost, runners(`{"id":42,"name":"r","ephemeral":false,"status":"offline"}`), false, true},
+		{"not in the list yet", lost, runners(""), false, true},
+		{"list fails", lost, respond(http.StatusInternalServerError, ""), false, true},
+		{"refused", respond(http.StatusInternalServerError, `{"code":"unknown","message":"runner registration token not found"}`), runners(""), false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeGitea(t, map[string]http.HandlerFunc{
+				tokenRequest:    tokenResponse(),
+				registerRequest: tt.register,
+				runnersRequest:  tt.list,
+				deleteRequest:   respond(http.StatusNoContent, ""),
+			})
+			_, err := testClient(t, f.URL).Register(t.Context(), "r", []string{"linux"})
+			if err == nil {
+				t.Fatal("Expected an error")
+			}
+			if got := strings.Contains(err.Error(), mayExist); got != tt.warning {
+				t.Errorf("Expected the warning to be %v, got %v", tt.warning, err)
+			}
+			if got := f.requested(deleteRequest); got != tt.deleted {
+				t.Errorf("Expected the deletion to be %v, got %v", tt.deleted, got)
+			}
+		})
+	}
+}
+
+func TestPrintRegistration(t *testing.T) {
+	registration := Registration{ID: 42, Name: "name-r", Token: "runnertoken", File: []byte(`{"token":"runnertoken"}`)}
+	checkPrint(t, registration, "name-r", "runnertoken", string(registration.File))
+	checkPrint(t, &registration, "name-r", "runnertoken", string(registration.File))
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

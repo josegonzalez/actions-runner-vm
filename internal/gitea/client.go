@@ -3,7 +3,6 @@ package gitea
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,17 +35,27 @@ const (
 	// requestTimeout limits each request, so that a server that does not answer
 	// cannot block its caller.
 	requestTimeout = 10 * time.Second
-	// pageSize is lowered by the server if its own limit is smaller
-	pageSize = 100
-	// maxResponseSize is far above what a page of jobs needs
-	maxResponseSize = 32 << 20
+	// maxJobsSize limits an answer with jobs. The users of a repository choose
+	// its steps and labels, which can take many megabytes, but are not kept.
+	maxJobsSize = 64 << 20
+	// maxAnswerSize limits all other answers
+	maxAnswerSize = 4 << 20
 	// maxMessageLength limits how much of the server's error message is shown
 	maxMessageLength = 300
 )
 
-// ErrNotFound means that Gitea itself answered that a job or runner does not
-// exist. A 404 from anything else, such as a reverse proxy, is another error.
-var ErrNotFound = errors.New("not found")
+var (
+	// ErrNotFound means that a job or runner does not exist, although the token
+	// may see the place where it would be. Only GetJob and GetRunner return it.
+	ErrNotFound = errors.New("not found")
+	// ErrRepositoryNotFound means that a job's repository does not exist or that
+	// the token cannot see it, which Gitea does not tell apart.
+	ErrRepositoryNotFound = errors.New("the repository does not exist or the token cannot see it")
+
+	// These have no details, since the response could have a token
+	errInvalidResponse = errors.New("the server sent an invalid response, check that gitea.url is a Gitea server")
+	errTooLarge        = errors.New("the server's answer is too large")
+)
 
 // tokenPattern has the characters that a token in an Authorization header can
 // have. None of them change when Go quotes a string, so redact finds them.
@@ -61,28 +69,15 @@ type Client struct {
 	token   string
 	// scopePath is where the API has the jobs and runners of gitea.scope
 	scopePath string
-	timeout   time.Duration
+	// timeout limits each request, and listTimeout all requests for a list
+	timeout     time.Duration
+	listTimeout time.Duration
+	maxJobsSize int
 }
 
-// Job is a workflow job. A re-run creates jobs with new IDs.
-type Job struct {
-	ID         int64    `json:"id"`
-	RunID      int64    `json:"run_id"`
-	Name       string   `json:"name"`
-	Labels     []string `json:"labels"`
-	Status     string   `json:"status"`
-	Conclusion string   `json:"conclusion"`
-	// RunnerID is 0 until a runner has the job, and stays set when it is done
-	RunnerID int64 `json:"runner_id"`
-	// RunnerName is empty once an ephemeral runner has finished the job
-	RunnerName string `json:"runner_name"`
-	// The times are zero until they are known
-	CreatedAt   time.Time `json:"created_at"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at"`
-	URL         string    `json:"url"`
-	// Repository is the owner and name of the job's repository, from URL
-	Repository string `json:"-"`
+// Format prints the client without its token.
+func (c *Client) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "{%s %s}", c.baseURL, c.scopePath)
 }
 
 // Runner is a runner that is registered with Gitea.
@@ -91,7 +86,8 @@ type Runner struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	// Busy can be false while the runner has a job
-	Busy bool `json:"busy"`
+	Busy      bool `json:"busy"`
+	Ephemeral bool `json:"ephemeral"`
 }
 
 // Online reports whether Gitea heard from the runner in the last minute.
@@ -128,12 +124,18 @@ func NewClient(cfg config.GiteaConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// net/http logs what a server sends on an idle connection, which could be a
+	// token that the server got before
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
 	return &Client{
-		http:      &http.Client{CheckRedirect: checkRedirect},
-		baseURL:   strings.TrimRight(cfg.URL, "/"),
-		token:     token,
-		scopePath: path,
-		timeout:   requestTimeout,
+		http:        &http.Client{Transport: transport, CheckRedirect: checkRedirect},
+		baseURL:     strings.TrimRight(cfg.URL, "/"),
+		token:       token,
+		scopePath:   path,
+		timeout:     requestTimeout,
+		listTimeout: listTimeout,
+		maxJobsSize: maxJobsSize,
 	}, nil
 }
 
@@ -182,100 +184,14 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// ListJobs returns all jobs of the scope with the given status, sorted by ID.
-// A job may be missing if others change their status while pages are read.
-func (c *Client) ListJobs(ctx context.Context, status string) ([]Job, error) {
-	var jobs []Job
-	for page, seen := 1, 0; ; page++ {
-		query := url.Values{
-			"status": {status},
-			"sort":   {"id"},
-			"order":  {"asc"},
-			"limit":  {strconv.Itoa(pageSize)},
-			"page":   {strconv.Itoa(page)},
-		}
-		var resp struct {
-			Jobs       []Job `json:"jobs"`
-			TotalCount int   `json:"total_count"`
-		}
-		err := c.api(ctx, http.MethodGet, c.scopePath+"/jobs?"+query.Encode(), http.StatusOK, &resp)
-		if err == nil && resp.Jobs == nil {
-			// Gitea always sends the list, even if it is empty
-			err = errInvalidResponse
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to list %s Gitea jobs: %w", status, err)
-		}
-		for _, job := range resp.Jobs {
-			if err := job.complete(); err != nil {
-				return nil, fmt.Errorf("failed to list %s Gitea jobs: %w", status, err)
-			}
-			jobs = append(jobs, job)
-		}
-		// The server may use smaller pages than asked for, so a page that is not
-		// full is not always the last one
-		seen += len(resp.Jobs)
-		if len(resp.Jobs) == 0 || seen >= resp.TotalCount {
-			break
-		}
-	}
-
-	// A job is on two pages if another one was added before it
-	slices.SortStableFunc(jobs, func(a, b Job) int { return cmp.Compare(a.ID, b.ID) })
-	return slices.CompactFunc(jobs, func(a, b Job) bool { return a.ID == b.ID }), nil
-}
-
-// GetJob returns a job of a repository, given as owner/name. The error is
-// ErrNotFound if the job or its repository does not exist, or if the token may
-// not see the repository.
-func (c *Client) GetJob(ctx context.Context, repository string, id int64) (*Job, error) {
-	path, err := repositoryPath(repository)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get Gitea job %d: %w", id, err)
-	}
-	var job Job
-	err = c.api(ctx, http.MethodGet, path+"/actions/jobs/"+strconv.FormatInt(id, 10), http.StatusOK, &job)
-	if err == nil && job.ID != id {
-		err = errInvalidResponse
-	}
-	if err == nil {
-		err = job.complete()
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get Gitea job %d: %w", id, err)
-	}
-	return &job, nil
-}
-
-// complete sets the job's repository and clears the times that Gitea does not
-// know yet, which it reports as 1970.
-func (j *Job) complete() error {
-	for _, t := range []*time.Time{&j.CreatedAt, &j.StartedAt, &j.CompletedAt} {
-		if t.Unix() == 0 {
-			*t = time.Time{}
-		}
-	}
-
-	// Only the path counts, since Gitea may know itself by another address. It
-	// ends in /repos/{owner}/{name}/actions/jobs/{id}.
-	if u, err := url.Parse(j.URL); err == nil {
-		parts := strings.Split(u.Path, "/")
-		if n := len(parts); n >= 6 && parts[n-6] == "repos" && parts[n-3] == "actions" && parts[n-2] == "jobs" {
-			repository := parts[n-5] + "/" + parts[n-4]
-			if _, err := repositoryPath(repository); err == nil {
-				j.Repository = repository
-				return nil
-			}
-		}
-	}
-	return fmt.Errorf("job %d has no usable url", j.ID)
-}
-
 // GetRunner returns a runner of the scope. The error is ErrNotFound if it does
 // not exist, as after an ephemeral runner's job, or is not in the scope.
 func (c *Client) GetRunner(ctx context.Context, id int64) (*Runner, error) {
 	var runner Runner
-	err := c.api(ctx, http.MethodGet, c.runnerPath(id), http.StatusOK, &runner)
+	err := c.api(ctx, http.MethodGet, c.runnerPath(id), http.StatusOK, decodeInto(&runner, maxAnswerSize))
+	if isMissing(err) {
+		err = c.confirmGone(ctx, c.scopePath+"/runners")
+	}
 	if err == nil && runner.ID != id {
 		err = errInvalidResponse
 	}
@@ -287,7 +203,14 @@ func (c *Client) GetRunner(ctx context.Context, id int64) (*Runner, error) {
 
 // DeleteRunner deletes a runner of the scope, if it exists.
 func (c *Client) DeleteRunner(ctx context.Context, id int64) error {
-	err := c.api(ctx, http.MethodDelete, c.runnerPath(id), http.StatusNoContent, nil)
+	return c.deleteRunner(ctx, id)
+}
+
+func (c *Client) deleteRunner(ctx context.Context, id int64, secrets ...string) error {
+	err := c.api(ctx, http.MethodDelete, c.runnerPath(id), http.StatusNoContent, nil, secrets...)
+	if isMissing(err) {
+		err = c.confirmGone(ctx, c.scopePath+"/runners", secrets...)
+	}
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("failed to delete Gitea runner %d: %w", id, err)
 	}
@@ -298,18 +221,35 @@ func (c *Client) runnerPath(id int64) string {
 	return c.scopePath + "/runners/" + strconv.FormatInt(id, 10)
 }
 
-// api sends a request to Gitea's API with the access token.
-func (c *Client) api(ctx context.Context, method, path string, want int, out any) error {
-	header := http.Header{"Authorization": {"token " + c.token}}
-	return c.send(ctx, method, "/api/v1"+path, header, nil, want, out, c.token)
+// confirmGone finds out what a 404 for a runner or job means. Gitea also sends
+// one if the token may not see the scope or repository, for example because its
+// user was removed from it. The list that the runner or job would be in needs
+// the same access, so only if that works the error is ErrNotFound.
+func (c *Client) confirmGone(ctx context.Context, listPath string, secrets ...string) error {
+	var list struct {
+		Jobs    json.RawMessage `json:"jobs"`
+		Runners json.RawMessage `json:"runners"`
+	}
+	err := c.api(ctx, http.MethodGet, listPath+"?limit=1", http.StatusOK, decodeInto(&list, c.maxJobsSize), secrets...)
+	if err == nil && !bytes.HasPrefix(list.Jobs, []byte("[")) && !bytes.HasPrefix(list.Runners, []byte("[")) {
+		err = errInvalidResponse
+	}
+	if err != nil {
+		return fmt.Errorf("cannot tell whether it exists: %w", err)
+	}
+	return ErrNotFound
 }
 
-// errInvalidResponse has no details, since the response could have a token.
-var errInvalidResponse = errors.New("the server sent an invalid response, check that gitea.url is a Gitea server")
+// api sends a request to Gitea's API with the access token.
+func (c *Client) api(ctx context.Context, method, path string, want int, decode func(*answerReader) error, secrets ...string) error {
+	header := http.Header{"Authorization": {"token " + c.token}}
+	return c.send(ctx, method, "/api/v1"+path, header, nil, want, decode, append(secrets, c.token)...)
+}
 
-// send sends a request and decodes the response into out. Any status other
-// than want is an error. Errors never contain the secrets.
-func (c *Client) send(ctx context.Context, method, path string, header http.Header, body []byte, want int, out any, secrets ...string) error {
+// send sends a request and passes the body of the response to decode. Any
+// status other than want is an error. Errors never contain the secrets, but
+// decode must not return any that quote the response.
+func (c *Client) send(ctx context.Context, method, path string, header http.Header, body []byte, want int, decode func(*answerReader) error, secrets ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -326,26 +266,84 @@ func (c *Client) send(ctx context.Context, method, path string, header http.Head
 		return redact(err, secrets)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	content, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
-	if err != nil {
-		return redact(err, secrets)
-	}
 
 	if resp.StatusCode != want {
-		return responseError(resp.StatusCode, content, secrets)
+		// Part of an error is as good as none
+		content, _ := io.ReadAll(io.LimitReader(resp.Body, maxAnswerSize))
+		return newStatusError(resp.StatusCode, content, secrets)
 	}
-	if out == nil {
+	if decode == nil {
 		return nil
 	}
-	if len(content) > maxResponseSize || json.Unmarshal(content, out) != nil {
-		return errInvalidResponse
+	answer := &answerReader{reader: resp.Body}
+	if err := decode(answer); err != nil {
+		if answer.err != nil && !errors.Is(answer.err, errTooLarge) {
+			return redact(answer.err, secrets)
+		}
+		return err
 	}
 	return nil
 }
 
-// responseError describes a response with an unexpected status. It only quotes
+// decodeInto decodes an answer of up to maxSize bytes into out.
+func decodeInto(out any, maxSize int) func(*answerReader) error {
+	return func(r *answerReader) error {
+		r.left = maxSize
+		if json.NewDecoder(r).Decode(out) != nil {
+			return r.invalid()
+		}
+		return nil
+	}
+}
+
+// answerReader reads the body of an answer up to a limit that its user sets. It
+// keeps its error, since a decoder may only report that the JSON is incomplete.
+type answerReader struct {
+	reader io.Reader
+	left   int
+	err    error
+}
+
+// invalid returns the error for an answer that could not be decoded.
+func (r *answerReader) invalid() error {
+	if errors.Is(r.err, errTooLarge) {
+		return errTooLarge
+	}
+	return errInvalidResponse
+}
+
+func (r *answerReader) Read(p []byte) (int, error) {
+	if r.left == 0 {
+		r.err = errTooLarge
+		return 0, r.err
+	}
+	n, err := r.reader.Read(p[:min(len(p), r.left)])
+	r.left -= n
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+	return n, err
+}
+
+// statusError is a response with an unexpected status.
+type statusError struct {
+	// missing is set if Gitea itself answered 404. A reverse proxy can do so
+	// too, for example while Gitea restarts.
+	missing bool
+	text    string
+}
+
+func (e *statusError) Error() string { return e.text }
+
+// isMissing reports whether err is a 404 from Gitea itself.
+func isMissing(err error) bool {
+	var status *statusError
+	return errors.As(err, &status) && status.missing
+}
+
+// newStatusError describes a response with an unexpected status. It only quotes
 // the body if that is an error of Gitea.
-func responseError(status int, content []byte, secrets []string) error {
+func newStatusError(status int, content []byte, secrets []string) error {
 	var body struct {
 		Message string `json:"message"`
 		URL     string `json:"url"`
@@ -353,23 +351,21 @@ func responseError(status int, content []byte, secrets []string) error {
 	if json.Unmarshal(content, &body) != nil {
 		body.Message, body.URL = "", ""
 	}
-	if status == http.StatusNotFound && body.Message != "" && body.URL != "" {
-		return ErrNotFound
-	}
 
-	err := fmt.Errorf("the server answered %d", status)
-	if text := http.StatusText(status); text != "" {
-		err = fmt.Errorf("%w %s", err, text)
-	}
+	text := strings.TrimSpace(fmt.Sprintf("the server answered %d %s", status, http.StatusText(status)))
 	if body.Message != "" {
 		// Redact before cutting, which could leave a part of a secret
 		message := []rune(redactString(body.Message, secrets))
 		if len(message) > maxMessageLength {
 			message = append(message[:maxMessageLength], []rune("...")...)
 		}
-		err = fmt.Errorf("%w: %q", err, string(message))
+		text += fmt.Sprintf(": %q", string(message))
 	}
-	return err
+	missing := status == http.StatusNotFound && body.Message != "" && body.URL != ""
+	if missing {
+		text += ", check gitea.scope and what the token has access to"
+	}
+	return &statusError{missing: missing, text: text}
 }
 
 // redactedError is an error without secrets. It can be compared with errors.Is,
