@@ -790,12 +790,21 @@ func (b *Backend) launch(dir string, m *meta) error {
 		return fmt.Errorf("failed to start firecracker: %w", err)
 	}
 
-	// Reap the process when it exits
-	go cmd.Wait()
-
 	m.PID = cmd.Process.Pid
 	m.StartedAt = time.Now()
-	return writeMeta(dir, m)
+	if err := writeMeta(dir, m); err != nil {
+		// Nothing could find the process later. SIGKILL cannot be ignored
+		if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			go cmd.Wait()
+			return errors.Join(err, fmt.Errorf("failed to stop firecracker, process %d still runs: %w", m.PID, killErr))
+		}
+		cmd.Wait()
+		return err
+	}
+
+	// Reap the process when it exits
+	go cmd.Wait()
+	return nil
 }
 
 // Maintain keeps the console logs of all instances from filling the host's
