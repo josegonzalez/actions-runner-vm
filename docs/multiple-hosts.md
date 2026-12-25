@@ -7,9 +7,10 @@ Running one arvm server per host also works, but each then needs its own [`scale
 If you run one server per host in the same repository or organization:
 
 - Give each its own `scale_set_prefix`. Two servers with the same prefix and labels compete for one scale set.
-- Give each its own data directory. Never run two servers with the same one, since each deletes runners that the other is setting up.
+- Give each its own data directory. Never run two servers with the same one, since arvm deletes the other's unfinished runners when it starts.
+- Give each its own private key of the GitHub App, so that you can revoke one alone.
 - Use different labels if a job must run on a certain host. With the same labels, GitHub may give a job to a host that is full while another is free.
-- A host that is off keeps the jobs that GitHub has assigned to it. They wait until it is back, even if another host is free.
+- A host that is off may keep jobs that GitHub has already assigned to it. They can wait even if another host is free.
 
 ## Separate Incus servers
 
