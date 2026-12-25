@@ -21,6 +21,7 @@ func recordAll(m *metrics.Metrics) {
 	m.JobDuration("p", time.Minute)
 	m.RunnerProvisioned("p", "b", time.Minute)
 	m.ProvisioningFailed("p", "b")
+	m.BaseBuilt("b", nil)
 	m.APIRequest(http.MethodGet, "/health", http.StatusOK)
 	m.APIRequestDuration(http.MethodGet, "/health", time.Second)
 	m.GitHubRequest("messages", http.MethodGet, http.StatusOK, nil)
@@ -44,6 +45,7 @@ func TestHandler(t *testing.T) {
 		`arvm_runner_provisioning_duration_seconds_count{backend="b",pool="p"}`:          1,
 		`arvm_runner_provisioning_duration_seconds_sum{backend="b",pool="p"}`:            60,
 		`arvm_runner_provisioning_failures_total{backend="b",pool="p"}`:                  1,
+		`arvm_base_builds_total{backend="b",result="success"}`:                           1,
 		`arvm_api_requests_total{code="200",method="GET",path="/health"}`:                1,
 		`arvm_api_request_duration_seconds_count{method="GET",path="/health"}`:           1,
 		`arvm_api_request_duration_seconds_sum{method="GET",path="/health"}`:             1,
@@ -83,6 +85,23 @@ func TestAddPool(t *testing.T) {
 		`arvm_jobs_completed_total{pool="p",result="canceled"}`:         0,
 		`arvm_runner_provisioning_failures_total{backend="b",pool="p"}`: 0,
 	})
+}
+
+func TestBaseBuilds(t *testing.T) {
+	m := metrics.New()
+	m.AddCloning("b")
+	want := metricstest.Series{
+		`arvm_base_builds_total{backend="b",result="success"}`:  0,
+		`arvm_base_builds_total{backend="b",result="error"}`:    0,
+		`arvm_base_builds_total{backend="b",result="canceled"}`: 0,
+	}
+	metricstest.Gather(t, m).Check(t, "arvm_", want)
+
+	m.BaseBuilt("b", context.DeadlineExceeded)
+	m.BaseBuilt("b", context.Canceled)
+	want[`arvm_base_builds_total{backend="b",result="error"}`] = 1
+	want[`arvm_base_builds_total{backend="b",result="canceled"}`] = 1
+	metricstest.Gather(t, m).Check(t, "arvm_", want)
 }
 
 func TestLabelsAreBounded(t *testing.T) {

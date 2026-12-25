@@ -43,6 +43,7 @@ type Metrics struct {
 	jobDuration          *prometheus.HistogramVec
 	provisioningDuration *prometheus.HistogramVec
 	provisioningFailures *prometheus.CounterVec
+	baseBuilds           *prometheus.CounterVec
 	apiRequests          *prometheus.CounterVec
 	apiRequestDuration   *prometheus.HistogramVec
 	githubRequests       *prometheus.CounterVec
@@ -71,14 +72,19 @@ func New() *Metrics {
 			Buckets: []float64{10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 21600, 43200, 86400, 172800, 432000},
 		}, []string{"pool"}),
 		provisioningDuration: factory.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "arvm_runner_provisioning_duration_seconds",
-			Help:    "Time to create an instance and start a runner in it, when that succeeded.",
-			Buckets: []float64{5, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 1200},
+			Name: "arvm_runner_provisioning_duration_seconds",
+			Help: "Time to create an instance and start a runner in it, when that succeeded.",
+			// Includes waiting for a base, which may take 30 minutes to build
+			Buckets: []float64{5, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 1200, 1800, 2400},
 		}, []string{"pool", "backend"}),
 		provisioningFailures: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "arvm_runner_provisioning_failures_total",
 			Help: "Runners that could not be provisioned.",
 		}, []string{"pool", "backend"}),
+		baseBuilds: factory.NewCounterVec(prometheus.CounterOpts{
+			Name: "arvm_base_builds_total",
+			Help: "Builds of bases that runners are cloned from.",
+		}, []string{"backend", "result"}),
 		apiRequests: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "arvm_api_requests_total",
 			Help: "Requests to the HTTP API that ended.",
@@ -123,6 +129,13 @@ func (m *Metrics) AddPool(pool, backend string) {
 	m.provisioningFailures.WithLabelValues(pool, backend)
 }
 
+// AddCloning makes the counter of base builds of a backend start at 0.
+func (m *Metrics) AddCloning(backend string) {
+	for _, result := range []string{resultSuccess, resultError, resultCanceled} {
+		m.baseBuilds.WithLabelValues(backend, result)
+	}
+}
+
 // JobCompleted records a completed job.
 func (m *Metrics) JobCompleted(pool, result string) {
 	result = strings.ToLower(result)
@@ -145,6 +158,11 @@ func (m *Metrics) RunnerProvisioned(pool, backend string, d time.Duration) {
 // ProvisioningFailed records a runner that could not be provisioned.
 func (m *Metrics) ProvisioningFailed(pool, backend string) {
 	m.provisioningFailures.WithLabelValues(pool, backend).Inc()
+}
+
+// BaseBuilt records a build of a base.
+func (m *Metrics) BaseBuilt(backend string, err error) {
+	m.baseBuilds.WithLabelValues(backend, resultOf(err)).Inc()
 }
 
 // APIRequest records a request to the HTTP API. path is the template of its

@@ -122,27 +122,53 @@ func (g *fakeGitHub) send(id int, jobMessages []string, runnerName string, assig
 		"statistics":{"totalAssignedJobs":%d,"totalRunningJobs":%d}}`, id, "["+strings.Join(jobs, ",")+"]", assigned, running)
 }
 
-// e2eBackend can also create the instance of the fake backend.
-type e2eBackend struct{ *backendtest.Fake }
+// e2eBackend can also create the instance of the fake backend, as a clone of a
+// base.
+type e2eBackend struct {
+	*backendtest.Fake
+	bases sync.Map
+}
 
-func (e2eBackend) Name() string { return "test-backend" }
+func (*e2eBackend) Name() string { return "test-backend" }
 
-func (e2eBackend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
+func (*e2eBackend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	if spec.Image == "missing" {
 		return nil, errors.New("no such image")
 	}
 	return &types.Instance{ID: spec.Name}, nil
 }
 
-func (e2eBackend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
+func (*e2eBackend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
 	return nil
 }
 
-func (b e2eBackend) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
+func (b *e2eBackend) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
 	if cmd[0] == "bash" {
 		return &types.ExecResult{Stdout: "installed"}, nil
 	}
 	return b.Fake.Exec(ctx, id, cmd, stdin)
+}
+
+func (*e2eBackend) BaseKey(spec types.InstanceSpec) (string, error) { return spec.Image, nil }
+
+func (b *e2eBackend) ListBases(ctx context.Context) (names []string, err error) {
+	b.bases.Range(func(name, _ any) bool {
+		names = append(names, name.(string))
+		return true
+	})
+	return names, nil
+}
+
+func (b *e2eBackend) SealBase(ctx context.Context, name, newName string) error {
+	b.bases.Store(newName, true)
+	return nil
+}
+
+func (b *e2eBackend) Clone(ctx context.Context, base string, spec types.InstanceSpec) (*types.Instance, error) {
+	if _, ok := b.bases.Load(base); !ok {
+		return nil, errors.New("no such base")
+	}
+	return &types.Instance{ID: spec.Name}, nil
 }
 
 type e2eBackends struct{ types.Backend }
@@ -189,8 +215,9 @@ func TestEndToEnd(t *testing.T) {
 		{Name: "broken", Backend: "test-backend", Labels: labels, MaxRunners: 1, Instance: config.InstanceConfig{Image: "missing"}},
 	}, s, log)
 	fake := &backendtest.Fake{}
-	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(e2eBackend{fake}, m)}, ghClient, poolMgr, runner.Options{
+	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(&e2eBackend{Fake: fake}, m)}, ghClient, poolMgr, runner.Options{
 		FollowInterval: 5 * time.Millisecond,
+		BaseMaxAges:    map[string]time.Duration{"test-backend": 7 * duration.Day},
 		Metrics:        m,
 	}, log)
 	disp := dispatcher.New(10, runnerMgr, poolMgr, log)
@@ -375,7 +402,11 @@ func TestEndToEnd(t *testing.T) {
 		`arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="linux"}`:      1,
 		`arvm_backend_operations_total{backend="test-backend",operation="create",result="success"}`: 1,
 		`arvm_backend_operations_total{backend="test-backend",operation="create",result="error"}`:   1,
-		`arvm_backend_operations_total{backend="test-backend",operation="delete",result="success"}`: 1,
+		// The runner, and the machine of the failed build
+		`arvm_backend_operations_total{backend="test-backend",operation="delete",result="success"}`: 2,
+		`arvm_backend_operations_total{backend="test-backend",operation="clone",result="success"}`:  1,
+		`arvm_base_builds_total{backend="test-backend",result="success"}`:                           1,
+		`arvm_base_builds_total{backend="test-backend",result="error"}`:                             1,
 		`arvm_github_requests_total{code="200",endpoint="jit_config",method="POST"}`:                1,
 		`arvm_github_requests_total{code="200",endpoint="acquire_jobs",method="POST"}`:              1,
 		`arvm_github_requests_total{code="200",endpoint="messages",method="GET"}`:                   2,

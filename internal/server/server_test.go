@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,8 +17,10 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
@@ -374,5 +377,64 @@ func TestCheckUserData(t *testing.T) {
 	err := checkUserData(pool(file + ".missing"))
 	if err == nil || !strings.Contains(err.Error(), "instance.user_data of pool p1") {
 		t.Errorf("Expected an error that names the pool, got %v", err)
+	}
+}
+
+func TestBaseMaxAges(t *testing.T) {
+	got, err := baseMaxAges([]config.BackendConfig{
+		{Name: "b1", Clone: config.CloneConfig{Enabled: true}},
+		{Name: "b2", Clone: config.CloneConfig{Enabled: true, BaseMaxAge: "36h"}},
+		{Name: "b3", Clone: config.CloneConfig{BaseMaxAge: "36h"}},
+	})
+	want := map[string]time.Duration{"b1": 7 * 24 * time.Hour, "b2": 36 * time.Hour}
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("Expected %v, got %v and %v", want, got, err)
+	}
+}
+
+// slowRunnerManager records when it has stopped.
+type slowRunnerManager struct {
+	runnerManager
+	stopped time.Time
+}
+
+func (m *slowRunnerManager) Stop() {
+	time.Sleep(20 * time.Millisecond)
+	m.stopped = time.Now()
+}
+
+// deadlineServer records how long it is given to shut down.
+type deadlineServer struct {
+	httpServer
+	deadline time.Time
+}
+
+func (s *deadlineServer) Shutdown(ctx context.Context) error {
+	s.deadline, _ = ctx.Deadline()
+	return nil
+}
+
+// Stopping the runner manager can take long, since it deletes the machines of
+// canceled builds. The API server must have its full time after that.
+func TestShutdownGivesAPIServerItsFullTime(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := logging.New("error")
+	runners, apiServer := &slowRunnerManager{}, &deadlineServer{}
+	s := &Server{
+		log:       log,
+		store:     st,
+		listener:  &github.Listener{},
+		poolMgr:   pool.NewManager(nil, st, log),
+		runnerMgr: runners,
+		apiServer: apiServer,
+	}
+	if err := s.shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if got := apiServer.deadline.Sub(runners.stopped); got < 30*time.Second {
+		t.Errorf("Expected 30 seconds after the runner manager stopped, got %s", got)
 	}
 }

@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"gopkg.in/yaml.v3"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
+	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -69,6 +71,32 @@ type BackendConfig struct {
 	Remote   string            `yaml:"remote" toml:"remote" json:"remote"`
 	Project  string            `yaml:"project" toml:"project" json:"project"`
 	Settings map[string]string `yaml:"settings" toml:"settings" json:"settings"`
+	Clone    CloneConfig       `yaml:"clone" toml:"clone" json:"clone"`
+}
+
+// defaultBaseMaxAge is how old a base may get unless the configuration says
+// otherwise.
+const defaultBaseMaxAge = "7d"
+
+// CloneConfig defines whether runners are clones of a prepared base.
+type CloneConfig struct {
+	Enabled    bool   `yaml:"enabled" toml:"enabled" json:"enabled"`
+	BaseMaxAge string `yaml:"base_max_age" toml:"base_max_age" json:"base_max_age"`
+}
+
+// MaxAge parses the age after which a base is rebuilt.
+func (c CloneConfig) MaxAge() (time.Duration, error) {
+	if c.BaseMaxAge == "" {
+		c.BaseMaxAge = defaultBaseMaxAge
+	}
+	age, err := duration.Parse(c.BaseMaxAge)
+	if err != nil {
+		return 0, err
+	}
+	if age <= 0 {
+		return 0, fmt.Errorf("must be greater than zero, got %q", c.BaseMaxAge)
+	}
+	return age, nil
 }
 
 // PoolConfig defines a runner pool.
@@ -249,6 +277,9 @@ func (c *Config) setDefaults() {
 	}
 	for i := range c.Backends {
 		b := &c.Backends[i]
+		if b.Clone.BaseMaxAge == "" {
+			b.Clone.BaseMaxAge = defaultBaseMaxAge
+		}
 		if !b.usesDataDir() {
 			continue
 		}
@@ -292,6 +323,12 @@ func (c *Config) Validate() error {
 		backendTypes[b.Name] = b.Type
 		if b.Type == "" {
 			return fmt.Errorf("backend type is required for %s", b.Name)
+		}
+		if _, err := b.Clone.MaxAge(); err != nil {
+			return fmt.Errorf("backend %s has an invalid clone.base_max_age: %w", b.Name, err)
+		}
+		if b.Clone.Enabled && types.BackendType(b.Type) != types.BackendOrbstack {
+			return fmt.Errorf("backend %s cannot set clone.enabled, since its type is %s and only orbstack supports it", b.Name, b.Type)
 		}
 	}
 

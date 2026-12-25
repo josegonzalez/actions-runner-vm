@@ -1,0 +1,197 @@
+package orbstack
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+// fakeOrb stands in for the orb command. It keeps a file per machine, so that
+// concurrent calls do not conflict, and appends its arguments to a log. The
+// command named in the file "fail" exits with 1, and the one in "hang" leaves a
+// child behind and does not end.
+const fakeOrb = `#!/bin/sh
+echo "$*" >>"$FAKE_ORB/calls"
+if [ "$(cat "$FAKE_ORB/fail" 2>/dev/null)" = "$1" ]; then echo "cannot $1" >&2; exit 1; fi
+if [ "$(cat "$FAKE_ORB/hang" 2>/dev/null)" = "$1" ]; then sleep 30 & touch "$FAKE_ORB/hanging"; wait; fi
+machines="$FAKE_ORB/machines"
+case "$1" in
+  list)
+    separator=
+    printf '['
+    for file in "$machines"/*; do
+      [ -f "$file" ] || continue
+      printf '%s{"name":"%s","state":"%s"}' "$separator" "$(basename "$file")" "$(cat "$file")"
+      separator=,
+    done
+    echo ']' ;;
+  create) for name; do :; done; echo running >"$machines/$name" ;;
+  clone) [ -f "$machines/$2" ] && [ ! -e "$machines/$3" ] && echo stopped >"$machines/$3" ;;
+  start) echo running >"$machines/$2" ;;
+  stop) echo stopped >"$machines/$2" ;;
+  rename) mv "$machines/$2" "$machines/$3" ;;
+  delete) rm "$machines/$2" ;;
+  config|run) ;;
+  *) exit 64 ;;
+esac
+`
+
+// orbTest is a backend that uses the fake orb command.
+type orbTest struct {
+	*testing.T
+	b   *Backend
+	dir string
+}
+
+func newOrbTest(t *testing.T, machines ...string) *orbTest {
+	t.Helper()
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &orbTest{T: t, b: b, dir: t.TempDir()}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "orb"), []byte(fakeOrb), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(o.dir, "machines"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range machines {
+		o.write(filepath.Join("machines", name), "stopped")
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_ORB", o.dir)
+	return o
+}
+
+func (o *orbTest) write(name, content string) {
+	o.Helper()
+	if err := os.WriteFile(filepath.Join(o.dir, name), []byte(content), 0o644); err != nil {
+		o.Fatal(err)
+	}
+}
+
+func (o *orbTest) want(want ...string) {
+	o.Helper()
+	data, err := os.ReadFile(filepath.Join(o.dir, "calls"))
+	if err != nil {
+		o.Fatal(err)
+	}
+	if got := strings.Split(strings.TrimSpace(string(data)), "\n"); !slices.Equal(got, want) {
+		o.Errorf("Expected the commands\n%s\ngot\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
+	}
+}
+
+func TestClone(t *testing.T) {
+	limits := types.InstanceSpec{Name: "arvm-p.1-x", CPUs: 2, MemoryMB: 4096, DiskGB: 10}
+	all := []string{
+		"clone base arvm-p.1-x",
+		"config set machine.arvm-p.1-x.cpu 2",
+		"config set machine.arvm-p.1-x.memory_mib 4096",
+		"config set machine.arvm-p.1-x.disk_bytes 10737418240",
+		"start arvm-p.1-x",
+	}
+	tests := []struct {
+		name string
+		spec types.InstanceSpec
+		fail string
+		want []string
+	}{
+		{"limits", limits, "", all},
+		{"one limit", types.InstanceSpec{Name: "arvm-p.1-x", MemoryMB: 4096}, "", []string{all[0], all[2], all[4]}},
+		{"no limits", types.InstanceSpec{Name: "arvm-p.1-x"}, "", []string{all[0], all[4]}},
+		{"clone fails", limits, "clone", all[:1]},
+		{"config fails", limits, "config", all[:2]},
+		{"start fails", limits, "start", all},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := newOrbTest(t, "base")
+			o.write("fail", tt.fail)
+			instance, err := o.b.Clone(context.Background(), "base", tt.spec)
+			o.want(tt.want...)
+			if tt.fail != "" {
+				if err == nil || !strings.Contains(err.Error(), "cannot "+tt.fail) {
+					t.Errorf("Expected the output of the command that failed, got %v", err)
+				}
+				return
+			}
+			if err != nil || instance.ID != "arvm-p.1-x" || instance.Status != types.StatusRunning {
+				t.Errorf("Expected a running instance, got %+v and %v", instance, err)
+			}
+		})
+	}
+}
+
+func TestSealBase(t *testing.T) {
+	const name, base = "arvm.build.0123456789ab.202612251134", "arvm.base.0123456789ab.202612251134"
+	all := []string{
+		"run -m " + name + " -u root truncate -s 0 /etc/machine-id",
+		"stop " + name,
+		"rename " + name + " " + base,
+	}
+	for i, fail := range []string{"run", "stop", "rename", ""} {
+		o := newOrbTest(t, name)
+		o.write("fail", fail)
+		if err := o.b.SealBase(context.Background(), name, base); (err != nil) != (fail != "") {
+			t.Errorf("Unexpected result when %q fails: %v", fail, err)
+		}
+		o.want(all[:min(i+1, len(all))]...)
+	}
+}
+
+func TestListBases(t *testing.T) {
+	const build, base = "arvm.build.0123456789ab.202612251134", "arvm.base.0123456789ab.202612251134"
+	o := newOrbTest(t, "ubuntu", "arvm-p1-01234567", "arvm.other", build, base)
+	names, err := o.b.ListBases(context.Background())
+	slices.Sort(names)
+	if err != nil || !slices.Equal(names, []string{base, build}) {
+		t.Errorf("Expected both, got %v and %v", names, err)
+	}
+
+	o.write("fail", "list")
+	if _, err := o.b.ListBases(context.Background()); err == nil {
+		t.Error("Expected an error")
+	}
+}
+
+// A command must end with its context, even if a child keeps its output open.
+func TestCommandEndsWithContext(t *testing.T) {
+	o := newOrbTest(t, "base")
+	o.write("hang", "clone")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(o.dir, "hanging")); err == nil {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	if _, err := o.b.Clone(ctx, "base", types.InstanceSpec{Name: "m"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Expected the context's error, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("Expected the command to end soon, took %s", elapsed)
+	}
+}
+
+func TestBaseKey_MissingUserData(t *testing.T) {
+	o := newOrbTest(t)
+	if _, err := o.b.BaseKey(types.InstanceSpec{UserData: filepath.Join(o.dir, "missing")}); err == nil || !strings.Contains(err.Error(), "user_data") {
+		t.Errorf("Expected an error that names the setting, got %v", err)
+	}
+}

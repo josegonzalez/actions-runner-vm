@@ -19,9 +19,9 @@ The backends on Linux can also be used from another machine through `remote`, ex
 
 ## Image requirements
 
-arvm installs the runner into each new instance, so an image does not have to contain it. It must provide `bash`, `curl` and `tar`, and have internet access. Commands and jobs run as root, in `/home/runner` if that directory exists and in `/root` otherwise.
+arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to contain it. It must provide `bash`, `curl` and `tar`, and have internet access. Commands and jobs run as root, in `/home/runner` if that directory exists and in `/root` otherwise.
 
-Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them, or [install them with cloud-init](#installing-packages-with-cloud-init).
+Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them, or [install them with cloud-init](#installing-packages-with-cloud-init). On Orbstack, [cloning](#cloning-runners-from-a-base) installs everything only once.
 
 ## Resource limits
 
@@ -70,10 +70,10 @@ packages:
   - jq
 ```
 
-- cloud-init runs for every runner, before the runner is registered, so each package adds to the startup time. [`min_runners`](configuration.md#pools) hides that delay.
+- cloud-init runs for every runner, before the runner is registered, so each package adds to the startup time. [`min_runners`](configuration.md#pools) hides that delay. With [cloning](#cloning-runners-from-a-base), cloud-init only runs when a base is built.
 - If cloud-init fails or takes longer than 15 minutes, so does the runner, and the error is in its logs. Errors that cloud-init can recover from, such as an unknown key, do not count.
 - Keep `#cloud-config` as the first line. Without it, cloud-init ignores the file, and arvm does not detect that.
-- arvm refuses to start if it cannot read the file, and reads it again for each runner.
+- arvm refuses to start if it cannot read the file, and reads it again for each runner. With cloning, a changed file leads to a new base.
 
 The image must contain cloud-init. Otherwise runners fail with an error that says so:
 
@@ -108,6 +108,61 @@ pools:
 - `instance.arch` is `amd64` by default, which Apple silicon has to emulate. Use `arm64` there unless your jobs need x64.
 - `cpus`, `memory_mb` and `disk_gb` need Orbstack 2.2.0 or later. With older versions, creating a runner fails while any of them is set. Without them, machines share the resources given to Orbstack.
 - Runners cannot access your Mac or its files by default, which needs Orbstack 2.1.2 or later. See [Isolated machines](#isolated-machines).
+
+### Cloning runners from a base
+
+Without cloning, arvm sets up every runner from scratch, and each package adds to the time that takes. With `clone.enabled`, it sets up one machine, the base, and creates the runners as clones of it. A clone is usually ready within seconds:
+
+```yaml
+backends:
+  - name: orbstack-local
+    type: orbstack
+    clone:
+      enabled: true
+      base_max_age: 7d
+```
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `clone.enabled` | `false` | Clone runners from a prepared base. Only `orbstack` supports this. |
+| `clone.base_max_age` | `7d` | Age after which a base is rebuilt, such as `12h` or `7d`. Must be greater than zero. |
+
+- **First runner:** if there is no base, the first runner waits until arvm has built one. That takes as long as setting up a runner without cloning, plus a few seconds. Other runners that need the same base wait too. A build may take 30 minutes. If it fails, so do the runners that wait for it. It also fails if the `user_data` file changes while the base is created, or if Docker does not start with `nested`.
+- **Sharing:** pools share a base if they have the same image, architecture, isolation settings, `user_data` contents and `nested`. Limits can differ, since arvm sets them on each clone. A change to any of the others, or to the runner version, leads to a new base.
+- **Updates:** a base does not change after it was built. Once it is older than `base_max_age`, arvm builds a new one in the background, with the current packages and image. Runners use the old base until then. If the build fails, arvm logs the error, keeps the old base and tries again after an hour at the earliest.
+- **cloud-init:** it does not run again in a clone, so `packages` and `runcmd` only take effect when a base is built. Only what cloud-init runs at every boot, such as `bootcmd`, runs again.
+- **Secrets:** a base never runs a job, and holds no runner registration. It does hold what your `user_data` puts there.
+- **Generated files:** all clones share what was generated while the base was set up, except for the machine ID. See [Files that must differ between clones](#files-that-must-differ-between-clones).
+- **Disk space:** a base takes a few GB on your Mac, in addition to the `disk_gb` of each runner. Clones share the base's data, so they only take space for what they add or change, and only that counts towards `disk_gb`.
+- **Several servers:** run only one arvm server with cloning on each Mac. Two would delete each other's bases.
+
+Bases are Orbstack machines named `arvm.base.<hash>.<build time>`, and `arvm.build.<hash>.<build time>` until they are complete. When arvm starts, it deletes unfinished ones and those that no pool uses anymore.
+
+If you turn cloning off for all backends, arvm no longer looks for bases and leaves them in place. To delete one by hand, find its name with `orb list`:
+
+```bash
+orb delete arvm.base.1f2e3d4c5b6a.202612251134
+```
+
+Deleting a base does not affect the runners that were cloned from it.
+
+#### Files that must differ between clones
+
+Some packages generate keys or IDs when they are installed, and every clone of the base then has the same ones. For example, `openssh-server` generates the machine's SSH host keys, so a job on one runner could pose as the SSH server of another. This also applies to an image that already contains such files.
+
+Generate them in `bootcmd`, which runs on each clone before services start:
+
+```yaml
+#cloud-config
+package_update: true
+packages:
+  - openssh-server
+bootcmd:
+  - rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+  - if command -v ssh-keygen; then ssh-keygen -A; fi
+```
+
+`bootcmd` also runs when the base first boots, before `packages` are installed, so its commands must not fail without them.
 
 ### Isolated machines
 
@@ -190,7 +245,7 @@ pools:
 
 ## When an instance is ready
 
-arvm waits up to five minutes for an instance before it installs the runner. Starting earlier can fail, because an instance accepts commands before its network works. With [`user_data`](#installing-packages-with-cloud-init), it first waits up to 15 minutes for cloud-init.
+arvm waits up to five minutes for an instance before it installs the runner. Starting earlier can fail, because an instance accepts commands before its network works. With [`user_data`](#installing-packages-with-cloud-init), it first waits up to 15 minutes for cloud-init. For [clones](#cloning-runners-from-a-base), these waits apply to the base. With `nested`, arvm also waits up to two minutes for the Docker daemon to respond, both in the base and in each clone.
 
 - Incus and LXD instances with systemd are ready once `systemctl is-system-running` reports `running` or `degraded`. Services that start slowly delay every runner, so disable the ones you do not need in the image.
 - Docker containers whose image includes Docker are ready once the inner Docker daemon responds.

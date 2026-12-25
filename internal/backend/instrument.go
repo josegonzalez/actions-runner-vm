@@ -16,9 +16,21 @@ type instrumented struct {
 	metrics *metrics.Metrics
 }
 
-// Instrument returns a backend that counts its operations.
+// instrumentedCloner also counts the operations of a backend that supports
+// cloning.
+type instrumentedCloner struct {
+	*instrumented
+	cloner types.Cloner
+}
+
+// Instrument returns a backend that counts its operations. It is a
+// types.Cloner if b is.
 func Instrument(b types.Backend, m *metrics.Metrics) types.Backend {
-	return &instrumented{Backend: b, metrics: m}
+	wrapped := &instrumented{Backend: b, metrics: m}
+	if cloner, ok := b.(types.Cloner); ok {
+		return &instrumentedCloner{instrumented: wrapped, cloner: cloner}
+	}
+	return wrapped
 }
 
 func (b *instrumented) record(operation string, err error) {
@@ -83,4 +95,27 @@ func (b *instrumented) CopyFile(ctx context.Context, id string, src io.Reader, d
 	err := b.Backend.CopyFile(ctx, id, src, dst, mode)
 	b.record("copy_file", err)
 	return err
+}
+
+// BaseKey is not counted, since it does not use the backend.
+func (b *instrumentedCloner) BaseKey(spec types.InstanceSpec) (string, error) {
+	return b.cloner.BaseKey(spec)
+}
+
+func (b *instrumentedCloner) ListBases(ctx context.Context) ([]string, error) {
+	names, err := b.cloner.ListBases(ctx)
+	b.record("list_bases", err)
+	return names, err
+}
+
+func (b *instrumentedCloner) SealBase(ctx context.Context, name, newName string) error {
+	err := b.cloner.SealBase(ctx, name, newName)
+	b.record("seal_base", err)
+	return err
+}
+
+func (b *instrumentedCloner) Clone(ctx context.Context, base string, spec types.InstanceSpec) (*types.Instance, error) {
+	instance, err := b.cloner.Clone(ctx, base, spec)
+	b.record("clone", err)
+	return instance, err
 }

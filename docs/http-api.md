@@ -345,8 +345,9 @@ Counters and histograms start at 0 when arvm starts:
 |--------|------|--------|-------------|
 | `arvm_jobs_completed_total` | Counter | `pool`, `result` | Jobs that completed on a runner. |
 | `arvm_job_duration_seconds` | Histogram | `pool` | Time from when a runner got a job until the job completed. |
-| `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Only includes runners that started. |
+| `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Includes waiting for a [base](backends.md#cloning-runners-from-a-base) to be built. Only includes runners that started. |
 | `arvm_runner_provisioning_failures_total` | Counter | `pool`, `backend` | Runners that could not be provisioned. |
+| `arvm_base_builds_total` | Counter | `backend`, `result` | Builds of [bases](backends.md#cloning-runners-from-a-base) that runners are cloned from, including those in the background. `backend` is that of the runner that started the build. Only exists for backends with cloning. |
 | `arvm_api_requests_total` | Counter | `method`, `path`, `code` | Requests to this API and the [dashboard](dashboard.md) that ended. |
 | `arvm_api_request_duration_seconds` | Histogram | `method`, `path` | Time to answer requests to this API and the dashboard. Requests that follow logs are left out, since they take as long as the client wants. |
 | `arvm_github_requests_total` | Counter | `endpoint`, `method`, `code` | HTTP requests sent to GitHub, including retries. |
@@ -356,6 +357,7 @@ Counters and histograms start at 0 when arvm starts:
 |-------|--------|
 | `pool`, `backend` | Names from the configuration. |
 | `result` of a job | `succeeded`, `failed`, `canceled`, `skipped` or `abandoned`, as GitHub reports it, and `other` for anything else. |
+| `result` of a build | `success`, `error`, or `canceled` if arvm stopped. A build that takes too long is an `error`. |
 | `result` of an operation | `success`, `error`, or `canceled` if arvm stopped or a client stopped following logs. A command in an instance that exits with an error is still a `success`. |
 | `path` | Path from [Endpoints](#endpoints), with placeholders such as `{id}`, or of a dashboard page, such as `/runners/{id}`, and `/static/` for its styles and scripts. `unmatched` for requests to anything else, or with a method that the path does not support. |
 | `method` | HTTP method, or `other` if it is not a common one. |

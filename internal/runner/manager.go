@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -80,6 +81,9 @@ type Options struct {
 	// FollowInterval is how often the logs of a runner are read while they are
 	// followed.
 	FollowInterval time.Duration
+	// BaseMaxAges has the backends whose runners are clones of a prepared base,
+	// and the age after which such a base is rebuilt.
+	BaseMaxAges map[string]time.Duration
 	// Metrics records jobs and provisioning.
 	Metrics *metrics.Metrics
 }
@@ -97,6 +101,8 @@ type Manager struct {
 	provisionSem  chan struct{}
 	logTimeout    time.Duration
 	followEvery   time.Duration
+	deleteTimeout time.Duration // Limits deletions that a shutdown does not cancel
+	bases         *bases
 	jitConfigs    sync.Map   // JIT configs by runner ID, to keep them out of logs
 	mu            sync.Mutex // serializes updates of runners and jobs in the store
 	stopCh        chan struct{}
@@ -128,7 +134,10 @@ func NewManager(
 	for _, p := range poolMgr.Snapshot() {
 		opts.Metrics.AddPool(p.Config.Name, p.Config.Backend)
 	}
-	return &Manager{
+	for backend := range opts.BaseMaxAges {
+		opts.Metrics.AddCloning(backend)
+	}
+	m := &Manager{
 		store:         s,
 		backends:      backends,
 		ghClient:      ghClient,
@@ -139,11 +148,15 @@ func NewManager(
 		provisionSem:  make(chan struct{}, max(1, opts.ProvisionConcurrency)),
 		logTimeout:    opts.LogTimeout,
 		followEvery:   opts.FollowInterval,
+		deleteTimeout: 30 * time.Second,
 		stopCh:        make(chan struct{}),
 	}
+	m.bases = newBases(m, opts.BaseMaxAges)
+	return m
 }
 
-// Start starts the runner manager.
+// Start starts the runner manager. It deletes unneeded bases before it returns,
+// so runners must only be created afterwards.
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -156,6 +169,10 @@ func (m *Manager) Start(ctx context.Context) error {
 	interrupted, err := m.listInterrupted()
 	if err != nil {
 		return err
+	}
+
+	if len(m.bases.maxAges) > 0 {
+		m.bases.cleanup(ctx)
 	}
 
 	m.running = true
@@ -286,6 +303,7 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 	runnerID := uuid.New().String()
 	runnerName := naming.RunnerName(poolName, runnerID)
 	now := time.Now()
+	created := m.bases.now()
 
 	if err := m.store.CreateRunner(&store.Runner{
 		ID:          runnerID,
@@ -312,7 +330,7 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 		}
 
 		start := time.Now()
-		if err := m.provisionRunner(ctx, runnerID, runnerName, p.Config, jit); err != nil {
+		if err := m.provisionRunner(ctx, runnerID, runnerName, created, p.Config, jit); err != nil {
 			m.failRunner(runnerID, err.Error())
 			// A runner deleted meanwhile or a shutdown says nothing about the pool
 			r, getErr := m.store.GetRunner(runnerID)
@@ -333,25 +351,63 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 	return runnerID, nil
 }
 
-func (m *Manager) provisionRunner(ctx context.Context, id, name string, p config.PoolConfig, jit types.JITConfigurer) error {
-	m.log.Info().Str("runner", id).Str("pool", p.Name).Msg("Provisioning runner")
+// errRunnerDeleted means that a runner was deleted before it was ready.
+var errRunnerDeleted = errors.New("runner was deleted while it was provisioned")
 
-	b, err := m.backends.Get(p.Backend)
+// checkProvisioning returns errRunnerDeleted unless a runner is still being
+// provisioned.
+func (m *Manager) checkProvisioning(id string) error {
+	r, err := m.store.GetRunner(id)
 	if err != nil {
+		return fmt.Errorf("failed to load runner %s: %w", id, err)
+	}
+	if r == nil || r.State != string(StateProvisioning) {
+		return errRunnerDeleted
+	}
+	return nil
+}
+
+// claimInstance saves the name of a runner's instance just before the instance
+// is created, so that it is cleaned up even if that is interrupted. It returns
+// errRunnerDeleted unless the runner is still being provisioned.
+func (m *Manager) claimInstance(id, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkProvisioning(id); err != nil {
 		return err
 	}
-
-	// Instances are identified by name. Save it first so that the instance is
-	// cleaned up even if creating it is interrupted.
-	if err := m.update(id, func(r *store.Runner) bool {
-		r.State = string(StateProvisioning)
+	return m.updateLocked(id, func(r *store.Runner) bool {
 		r.InstanceID = sql.NullString{String: name, Valid: true}
 		return true
-	}); err != nil {
-		return err
-	}
+	})
+}
 
-	instance, err := b.Create(ctx, types.InstanceSpec{
+// keepInstance returns the result of creating a runner's instance, unless the
+// runner was deleted meanwhile. Nothing else would delete the instance then, so
+// it does. The instance can also exist if creating it failed.
+func (m *Manager) keepInstance(ctx context.Context, b types.Backend, id, name string, instance *types.Instance, err error) (*types.Instance, error) {
+	if checkErr := m.checkProvisioning(id); checkErr != nil {
+		if errors.Is(checkErr, errRunnerDeleted) {
+			if deleteErr := m.deleteMachine(ctx, b, name); deleteErr != nil {
+				m.log.Warn().Err(deleteErr).Str("runner", id).Msg("Failed to delete the instance of a deleted runner")
+			}
+		}
+		return nil, checkErr
+	}
+	return instance, err
+}
+
+// deleteMachine deletes a machine that no runner in the store refers to, also
+// while arvm stops.
+func (m *Manager) deleteMachine(ctx context.Context, b types.Backend, name string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.deleteTimeout)
+	defer cancel()
+	return b.Delete(ctx, name, true)
+}
+
+// instanceSpec returns the instance that a pool's runner needs.
+func instanceSpec(name string, p config.PoolConfig) types.InstanceSpec {
+	return types.InstanceSpec{
 		Name:     name,
 		Image:    p.Instance.Image,
 		Arch:     p.Instance.Arch,
@@ -360,15 +416,57 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, p config
 		DiskGB:   p.Instance.DiskGB,
 		UserData: p.Instance.UserData,
 		Nested:   p.Instance.Nested,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create instance: %w", err)
+	}
+}
+
+// createInstance creates the instance of a runner and waits until it is ready.
+func (m *Manager) createInstance(ctx context.Context, b types.Backend, id, name string, created time.Time, p config.PoolConfig) (*types.Instance, error) {
+	spec := instanceSpec(name, p)
+	if m.bases.enabled(p.Backend) {
+		instance, err := m.bases.create(ctx, b, p.Backend, id, created, spec)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create instance: %w", err)
+		}
+		return instance, m.bases.waitForClone(ctx, b, instance.ID, p.Instance.Nested)
 	}
 
-	if err := b.WaitForReady(ctx, instance.ID, 5*time.Minute); err != nil {
-		return fmt.Errorf("instance not ready: %w", err)
+	instance, err := b.Create(ctx, spec)
+	if instance, err = m.keepInstance(ctx, b, id, name, instance, err); err != nil {
+		return nil, fmt.Errorf("failed to create instance: %w", err)
 	}
-	if err := m.installRunner(ctx, b, id, instance.ID, p.Instance.Nested); err != nil {
+	if err := b.WaitForReady(ctx, instance.ID, 5*time.Minute); err != nil {
+		return nil, fmt.Errorf("instance not ready: %w", err)
+	}
+	return instance, nil
+}
+
+func (m *Manager) provisionRunner(ctx context.Context, id, name string, created time.Time, p config.PoolConfig, jit types.JITConfigurer) error {
+	m.log.Info().Str("runner", id).Str("pool", p.Name).Msg("Provisioning runner")
+
+	b, err := m.backends.Get(p.Backend)
+	if err != nil {
+		return err
+	}
+
+	// Instances are identified by name. Save it first so that the instance is
+	// cleaned up even if creating it is interrupted. A clone claims its name
+	// later, since it may first have to wait for a base for a long time.
+	if err := m.update(id, func(r *store.Runner) bool {
+		r.State = string(StateProvisioning)
+		if !m.bases.enabled(p.Backend) {
+			r.InstanceID = sql.NullString{String: name, Valid: true}
+		}
+		return true
+	}); err != nil {
+		return err
+	}
+
+	instance, err := m.createInstance(ctx, b, id, name, created, p)
+	if err != nil {
+		return err
+	}
+	logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
+	if err := m.installRunner(ctx, b, instance.ID, p.Instance.Nested, false, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", err)
 	}
 
@@ -390,7 +488,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, p config
 		return err
 	}
 	if deleted {
-		return fmt.Errorf("runner was deleted while it was provisioned")
+		return errRunnerDeleted
 	}
 
 	if err := m.startRunner(ctx, b, instance.ID, jitConfig.Encoded); err != nil {
@@ -412,13 +510,21 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, p config
 }
 
 // dockerInstallScript installs Docker for nested containers when it is missing.
+// It downloads the installer first, since a shell that reads nothing from a
+// failed download succeeds.
 const dockerInstallScript = `#!/bin/bash
 set -e
-command -v docker >/dev/null 2>&1 || curl -fsSL https://get.docker.com | sh
+if command -v docker >/dev/null 2>&1; then exit 0; fi
+INSTALLER="$(mktemp)"
+curl -fsSL -o "$INSTALLER" https://get.docker.com
+sh "$INSTALLER"
+rm -f "$INSTALLER"
 `
 
 // installScript downloads the runner build matching the instance architecture.
-// Its first argument is the runner version.
+// Its first argument is the runner version. It does nothing if that version is
+// installed. If its second argument is "strict", it fails when the packages that
+// the runner needs cannot be installed.
 const installScript = `#!/bin/bash
 set -e
 RUNNER_VERSION="$1"
@@ -431,35 +537,44 @@ esac
 RUNNER_TARBALL="actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
 cd /home/runner 2>/dev/null || cd /root
 mkdir -p actions-runner && cd actions-runner
+if [ "$(./bin/Runner.Listener --version 2>/dev/null)" = "$RUNNER_VERSION" ]; then exit 0; fi
 curl -fsSL -o "${RUNNER_TARBALL}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
 tar xzf "./${RUNNER_TARBALL}"
-./bin/installdependencies.sh || true
+./bin/installdependencies.sh || [ "$2" != strict ]
 `
 
-func (m *Manager) installRunner(ctx context.Context, b types.Backend, runnerID, instanceID string, nested bool) error {
+// installRunner installs what a runner needs in an instance. logOutput gets the
+// output of each script. strict is for bases, whose clones would all lack the
+// packages that could not be installed.
+func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, nested, strict bool, logOutput func(output string)) error {
 	// Install Docker for nested containers
 	if nested {
-		if err := m.runSetup(ctx, b, runnerID, instanceID, "docker install script", []string{"bash", "-c", dockerInstallScript}); err != nil {
+		if err := m.runSetup(ctx, b, instanceID, "docker install script", []string{"bash", "-c", dockerInstallScript}, logOutput); err != nil {
 			return err
 		}
 	}
 
 	// Download and install runner
-	return m.runSetup(ctx, b, runnerID, instanceID, "install script", []string{"bash", "-c", installScript, "install", m.runnerVersion})
+	cmd := []string{"bash", "-c", installScript, "install", m.runnerVersion}
+	if strict {
+		cmd = append(cmd, "strict")
+	}
+	return m.runSetup(ctx, b, instanceID, "install script", cmd, logOutput)
 }
 
-// runSetup runs a script that prepares an instance and stores its output.
-func (m *Manager) runSetup(ctx context.Context, b types.Backend, runnerID, instanceID, name string, cmd []string) error {
+// runSetup runs a script that prepares an instance and passes its output to
+// logOutput.
+func (m *Manager) runSetup(ctx context.Context, b types.Backend, instanceID, name string, cmd []string, logOutput func(output string)) error {
 	result, err := b.Exec(ctx, instanceID, cmd, nil)
 	if err != nil {
 		return fmt.Errorf("%s failed: %w", name, err)
 	}
 	if result.ExitCode != 0 {
 		// The error has the rest of the output
-		m.addLog(runnerID, logLevelSetup, result.Stdout)
+		logOutput(result.Stdout)
 		return fmt.Errorf("%s failed with exit code %d: %s", name, result.ExitCode, result.Stderr)
 	}
-	m.addLog(runnerID, logLevelSetup, joinOutput(result.Stdout, result.Stderr))
+	logOutput(joinOutput(result.Stdout, result.Stderr))
 	return nil
 }
 

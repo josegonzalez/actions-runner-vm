@@ -118,3 +118,31 @@ type Backend interface {
 	// CopyFile copies a file to the instance.
 	CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error
 }
+
+// Machines that arvm clones runners from have names with these prefixes.
+const (
+	// BasePrefix starts the names of complete bases.
+	BasePrefix = "arvm.base."
+	// BuildPrefix starts the names of bases that are still being built.
+	BuildPrefix = "arvm.build."
+)
+
+// Cloner is implemented by backends that can create instances as clones of a
+// prepared base.
+type Cloner interface {
+	// BaseKey returns what the backend's instances for a spec have in common
+	// apart from their limits. Specs with different keys need different bases.
+	BaseKey(spec InstanceSpec) (string, error)
+
+	// ListBases returns the names of all machines that start with BasePrefix or
+	// BuildPrefix.
+	ListBases(ctx context.Context) ([]string, error)
+
+	// SealBase prepares a running instance for being cloned, stops it and
+	// renames it to newName.
+	SealBase(ctx context.Context, name, newName string) error
+
+	// Clone creates an instance from a base, applies the limits of the spec and
+	// starts it. It never starts an instance without its limits.
+	Clone(ctx context.Context, base string, spec InstanceSpec) (*Instance, error)
+}

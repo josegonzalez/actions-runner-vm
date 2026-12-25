@@ -32,10 +32,23 @@ type Server struct {
 	store      *store.Store
 	backends   *backend.Coordinator
 	poolMgr    *pool.Manager
-	runnerMgr  *runner.Manager
+	runnerMgr  runnerManager
 	dispatcher *dispatcher.Dispatcher
 	listener   *github.Listener
-	apiServer  *api.Server
+	apiServer  httpServer
+}
+
+// runnerManager is the part of runner.Manager that the server controls.
+type runnerManager interface {
+	Start(ctx context.Context) error
+	Stop()
+}
+
+// httpServer is the part of api.Server that the server controls.
+type httpServer interface {
+	Handler() http.Handler
+	ListenAndServe() error
+	Shutdown(ctx context.Context) error
 }
 
 // New creates a new Server instance.
@@ -79,10 +92,16 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	// Initialize pool manager
 	poolMgr := pool.NewManager(cfg.Pools, s, log.WithComponent("pool"))
 
+	baseMaxAges, err := baseMaxAges(cfg.Backends)
+	if err != nil {
+		return nil, err
+	}
+
 	// Initialize runner manager
 	runnerMgr := runner.NewManager(s, coord, ghClient, poolMgr, runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
+		BaseMaxAges:          baseMaxAges,
 		Metrics:              m,
 	}, log.WithComponent("runner"))
 
@@ -111,6 +130,23 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 		listener:   listener,
 		apiServer:  apiServer,
 	}, nil
+}
+
+// baseMaxAges returns the backends whose runners are clones, and the age after
+// which their bases are rebuilt.
+func baseMaxAges(backends []config.BackendConfig) (map[string]time.Duration, error) {
+	ages := make(map[string]time.Duration)
+	for _, b := range backends {
+		if !b.Clone.Enabled {
+			continue
+		}
+		age, err := b.Clone.MaxAge()
+		if err != nil {
+			return nil, fmt.Errorf("backend %s has an invalid clone.base_max_age: %w", b.Name, err)
+		}
+		ages[b.Name] = age
+	}
+	return ages, nil
 }
 
 // checkUserData returns an error if the user data file of a pool cannot be
@@ -214,19 +250,19 @@ func (s *Server) startCleanup(ctx context.Context, interval time.Duration) (stop
 func (s *Server) shutdown() error {
 	s.log.Info().Msg("Starting graceful shutdown")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
 	// Stop accepting new jobs
 	s.listener.Stop()
 
-	// Stop runner manager
+	// Stop runner manager. This can take a while, since it deletes the machines
+	// of canceled builds.
 	s.runnerMgr.Stop()
 
 	// Stop pool manager
 	s.poolMgr.Stop()
 
 	// Shutdown API server
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	if err := s.apiServer.Shutdown(ctx); err != nil {
 		s.log.Error().Err(err).Msg("Error shutting down API server")
 	}
