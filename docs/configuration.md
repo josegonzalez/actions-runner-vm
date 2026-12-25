@@ -345,6 +345,83 @@ arvm deletes older data when it starts, and then every hour. `0` means the defau
 - Any local user who can read the lock file can lock it too, and so keep arvm from starting. Keep the directory of the database private. arvm creates the default one of a user with mode 0700, but not `/var/lib/arvm`, so [set its mode](systemd.md#install-the-service) when you create it.
 - The database file does not shrink when data is deleted, but SQLite reuses the space. To shrink it, stop arvm and run `sqlite3 /var/lib/arvm/state.db VACUUM`, with the path of your database.
 
+## Backup
+
+The database has the API tokens, the history of jobs and the runners. Do not copy `state.db` while arvm runs, since recent changes are in other files. Use [`arvm database backup`](command-reference.md#back-up-and-restore-the-database), which works while the server runs. For the [service](systemd.md):
+
+```bash
+sudo install -d -o arvm -g arvm -m 700 /var/backups/arvm
+sudo -u arvm arvm database backup --config /etc/arvm/config.yaml /var/backups/arvm/state.db
+```
+
+Keep the backup private. It has the hashes of the tokens and the logs of runners.
+
+The backup only has the database. Also save these files, if you use them:
+
+- The configuration file
+- The private key of the GitHub app, from `github.private_key_path`
+- The cloud-init files in `instance.user_data`
+- `id_ed25519` in the [`data_dir` of the Firecracker backend](firecracker.md#configuration)
+
+### Back up with a timer
+
+To make a backup every night, create `/etc/systemd/system/arvm-backup.service`:
+
+```ini
+[Unit]
+Description=Back up the arvm database
+
+[Service]
+Type=oneshot
+User=arvm
+ExecStart=/bin/sh -c 'exec /usr/local/bin/arvm database backup --config /etc/arvm/config.yaml "/var/backups/arvm/state-$$(date +%%Y%%m%%dT%%H%%M%%S).db"'
+```
+
+And `/etc/systemd/system/arvm-backup.timer`:
+
+```ini
+[Unit]
+Description=Back up the arvm database every night
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Then start the timer, and make one backup to check it:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now arvm-backup.timer
+sudo systemctl start arvm-backup.service
+```
+
+arvm does not delete old backups. Copy them to another machine too, so that they survive the loss of this one.
+
+### Restore
+
+If you can, wait until all runners are gone before you stop the server, since arvm does not know runners that are newer than the backup. To restore a backup:
+
+```bash
+sudo systemctl stop arvm
+sudo -u arvm arvm database restore --config /etc/arvm/config.yaml /var/backups/arvm/state.db
+sudo systemctl start arvm
+```
+
+Afterwards, the server has the state of the backup:
+
+- **Tokens** are those of the backup. A token that was revoked since then works again, and newer tokens do not. Check them with `arvm token list`.
+- **Runners that are newer than the backup** are unknown to arvm. Their instances stay, and idle ones can still take a job. The command lists them with their backend, so that you can delete their instances there yourself. They disappear from GitHub by themselves.
+- **Runners of the backup that are gone** are deleted from the database after the start.
+- **Jobs** since the backup are missing in the history.
+
+If the restore is killed or the power fails, the database is either the old or the restored one, and you can run the command again. There is one exception: if the old database was damaged or missing, `state.db` may be missing. Restore the backup again before you start arvm, since it would create an empty database.
+
+A killed command can leave files such as `state.db.restore-1234`, or files whose name ends in `.tmp-1234`, which you can delete. A killed backup also leaves an empty file with the name of the backup, which `restore` refuses.
+
 ## See also
 
 - [Getting started](getting-started.md) - a minimal configuration that runs a job

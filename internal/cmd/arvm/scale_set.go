@@ -78,9 +78,15 @@ func runScaleSetPrune(cmd *cobra.Command, args []string) error {
 		api:      client.ScaleSets(),
 		in:       cmd.InOrStdin(),
 		out:      cmd.OutOrStdout(),
-		terminal: isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd()),
+		terminal: hasTerminal(),
 		yes:      scaleSetPruneYes,
 	}.run(context.Background(), cfg)
+}
+
+// hasTerminal reports whether someone can read and answer a question. Tests
+// replace it.
+var hasTerminal = func() bool {
+	return isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd())
 }
 
 // pruner deletes the unused scale sets of a configuration.
@@ -139,7 +145,7 @@ func (p pruner) prune(ctx context.Context, cfg *config.Config) error {
 		if !p.terminal {
 			return errors.New("nothing was deleted, since there is no terminal to confirm it: use --yes to delete without a question")
 		}
-		if !p.confirm(summary) {
+		if !confirm(p.in, p.out, summary) {
 			fmt.Fprintln(p.out, "Nothing was deleted")
 			return nil
 		}
@@ -192,12 +198,12 @@ func (p pruner) list(sets []github.ScaleSet) error {
 }
 
 // confirm asks a question. Only y and yes count as a yes.
-func (p pruner) confirm(question string) bool {
-	fmt.Fprintf(p.out, "\n%s [y/N] ", question)
-	line, err := bufio.NewReader(p.in).ReadString('\n')
+func confirm(in io.Reader, out io.Writer, question string) bool {
+	fmt.Fprintf(out, "\n%s [y/N] ", question)
+	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil {
 		// Without a line break, the answer was not confirmed
-		fmt.Fprintln(p.out)
+		fmt.Fprintln(out)
 		return false
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
@@ -234,24 +240,23 @@ func quoted(labels []string) string {
 	return printable(strings.Join(list, ","))
 }
 
-// maxTextLength limits how many characters of a text from GitHub are printed.
+// maxTextLength limits how many characters of a text from elsewhere are printed.
 const maxTextLength = 500
 
-// printable shortens a text and replaces characters that could control a terminal
-// or break a table.
+// printable shortens a text and cleans it like cleanText.
 func printable(s string) string {
-	text := []rune(s)
-	short := len(text) > maxTextLength
-	if short {
-		text = text[:maxTextLength]
+	if text := []rune(s); len(text) > maxTextLength {
+		return cleanText(string(text[:maxTextLength])) + "..."
 	}
-	for i, r := range text {
+	return cleanText(s)
+}
+
+// cleanText replaces characters that could control a terminal or break a table.
+func cleanText(s string) string {
+	return strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
-			text[i] = '?'
+			return '?'
 		}
-	}
-	if short {
-		return string(text) + "..."
-	}
-	return string(text)
+		return r
+	}, s)
 }
