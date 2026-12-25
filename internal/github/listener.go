@@ -355,7 +355,7 @@ func (l *Listener) disableUpdates(ctx context.Context, set *scaleset.RunnerScale
 	}
 	if err != nil {
 		l.log.Warn().Err(err).Str("scale_set", set.Name).
-			Msg("Failed to turn off the updates of the Actions runner, so runners may still update themselves before a job")
+			Msg("Failed to turn off the updates of the Actions runner, so runners may still update themselves before a job. arvm tries again after a restart")
 		return
 	}
 	l.log.Info().Str("scale_set", set.Name).Msg("Turned off the updates of the Actions runner")

@@ -20,7 +20,7 @@ import (
 // versionClient returns a client whose requests for the dates of a version get
 // answers in turn, the last one again and again. It must be called in a synctest
 // bubble, and sets the time there to noon on 2026-12-25.
-func versionClient(t *testing.T, scope config.ScopeConfig, answers ...answer) (c *Client, paths *[]string, logs *syncBuffer) {
+func versionClient(t *testing.T, cfg config.GitHubConfig, answers ...answer) (c *Client, paths *[]string, logs *syncBuffer) {
 	t.Helper()
 	time.Sleep(time.Until(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)))
 
@@ -37,15 +37,15 @@ func versionClient(t *testing.T, scope config.ScopeConfig, answers ...answer) (c
 		}
 		return &http.Response{StatusCode: got.status, Body: io.NopCloser(strings.NewReader(got.body)), Header: header, Request: r}, nil
 	})
-	c, err := newClient(config.GitHubConfig{AppID: 1, InstallationID: 2, PrivateKey: testPrivateKey(t), Scope: scope},
-		&http.Client{Transport: rest, Timeout: restTimeout}, &http.Client{}, metrics.New(), logging.NewWithOutput("warn", logs))
+	cfg.AppID, cfg.InstallationID, cfg.PrivateKey = 1, 2, testPrivateKey(t)
+	c, err := newClient(cfg, &http.Client{Transport: rest, Timeout: restTimeout}, &http.Client{}, metrics.New(), logging.NewWithOutput("info", logs))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c, paths, logs
 }
 
-var testOrg = config.ScopeConfig{Type: "organization", Name: "o"}
+var testOrg = config.GitHubConfig{Scope: config.ScopeConfig{Type: "organization", Name: "o"}}
 
 // watch checks a version for some time, and then expects the check to end.
 func watch(t *testing.T, c *Client, d time.Duration) {
@@ -124,14 +124,14 @@ func TestWatchRunnerVersion_Dates(t *testing.T) {
 
 func TestWatchRunnerVersion_Paths(t *testing.T) {
 	for _, tt := range []struct {
-		scope config.ScopeConfig
-		want  string
+		cfg  config.GitHubConfig
+		want string
 	}{
 		{testOrg, "GET /orgs/o/actions/runners/deprecations/2.339.1"},
-		{config.ScopeConfig{Type: "repository", Name: "o/r"}, "GET /repos/o/r/actions/runners/deprecations/2.339.1"},
+		{config.GitHubConfig{Scope: config.ScopeConfig{Type: "repository", Name: "o/r"}}, "GET /repos/o/r/actions/runners/deprecations/2.339.1"},
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			c, paths, _ := versionClient(t, tt.scope, dates(`null`, `null`))
+			c, paths, _ := versionClient(t, tt.cfg, dates(`null`, `null`))
 			watch(t, c, time.Hour)
 			if !slices.Equal(*paths, []string{tt.want}) {
 				t.Errorf("Expected %s, got %v", tt.want, *paths)
@@ -149,7 +149,7 @@ func TestWatchRunnerVersion_NextDay(t *testing.T) {
 		requests int
 		logs     int
 	}{
-		{"not found", []answer{{status: 404, body: `{}`}}, 1, 0},
+		{"not found", []answer{{status: 404, body: `{}`}}, 1, 1},
 		{"server error", []answer{{status: 500, body: `{}`}, dates(`null`, `null`)}, 2, 1},
 		{"forbidden", []answer{{status: 403, body: `{}`}}, 2, 2},
 		{"rate limit", []answer{limited, dates(`null`, `null`)}, 2, 1},
@@ -172,7 +172,7 @@ func TestWatchRunnerVersion_NextDay(t *testing.T) {
 
 // A 404 for the installation says nothing about the dates.
 func TestRunnerVersionEnd_NoInstallation(t *testing.T) {
-	c, err := newClient(config.GitHubConfig{AppID: 1, InstallationID: 2, PrivateKey: testPrivateKey(t), Scope: testOrg},
+	c, err := newClient(config.GitHubConfig{AppID: 1, InstallationID: 2, PrivateKey: testPrivateKey(t), Scope: testOrg.Scope},
 		&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
 		})}, &http.Client{}, metrics.New(), logging.New("error"))
@@ -182,4 +182,43 @@ func TestRunnerVersionEnd_NoInstallation(t *testing.T) {
 	if _, err := c.runnerVersionEnd(t.Context(), "2.339.1"); err == nil || errors.Is(err, errNoVersionDates) {
 		t.Errorf("Expected another error, got %v", err)
 	}
+}
+
+func TestWatchRunnerVersion_NotFound(t *testing.T) {
+	for _, tt := range []struct{ api, level string }{
+		{"", "warn"},
+		{"https://api.github.com", "warn"},
+		{"https://api.tenant.ghe.com", "warn"},
+		{"https://github.example.com/api/v3", "info"},
+		{"https://ghe.com.example.com", "info"},
+	} {
+		t.Run(tt.api, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := testOrg
+				cfg.APIURL = tt.api
+				c, paths, logs := versionClient(t, cfg, answer{status: 404, body: `{}`})
+				watch(t, c, 49*time.Hour)
+				if len(*paths) != 1 {
+					t.Errorf("Expected one request, got %v", *paths)
+				}
+				if got := logs.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, `"level":"`+tt.level+`"`) ||
+					!strings.Contains(got, "how long it accepts Actions runner 2.339.1") {
+					t.Errorf("Expected one line with the level %s, got %s", tt.level, got)
+				}
+				if got := strings.Contains(logs.String(), "may lack a permission"); got != (tt.level == "warn") {
+					t.Errorf("Unexpected advice: %s", logs)
+				}
+			})
+		})
+	}
+}
+
+func TestWatchRunnerVersion_LongMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _, logs := versionClient(t, testOrg, answer{status: 500, body: `{"message":"` + strings.Repeat("ä", 100_000) + `"}`})
+		watch(t, c, time.Hour)
+		if got := logs.String(); len(got) > 1000 || !strings.Contains(got, "ä...") || strings.Contains(got, "�") {
+			t.Errorf("Expected a short line, got %d bytes: %.1000s", len(got), got)
+		}
+	})
 }

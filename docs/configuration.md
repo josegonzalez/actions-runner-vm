@@ -102,7 +102,9 @@ global:
 
 ### Old runner versions
 
-Runners do not update themselves, since each one would have to download the update before its only job. The version that arvm installs is therefore the one that runs. According to [GitHub's documentation](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), such a runner must be updated within 63 days after a newer version is available, or it gets no jobs. This can be earlier for critical security updates.
+Runners do not update themselves, since each one would have to download the update before its only job. The version that arvm installs is therefore the one that runs. According to [GitHub's documentation](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), such a runner must be updated within 63 days after a newer version is available, or it gets no jobs. For GitHub Enterprise Server, it is [30 days](https://docs.github.com/en/enterprise-server@latest/actions/reference/runners/self-hosted-runners). This can be earlier for critical security updates.
+
+Security fixes of the runner also only arrive with a new version of arvm, or with a new `runner_version` if you set it. Update regularly, and do not wait for the warning below.
 
 At startup and once a day, arvm asks GitHub when it stops accepting the installed version. It logs a warning in the last two weeks before that date, and an error after it:
 
@@ -110,7 +112,7 @@ At startup and once a day, arvm asks GitHub when it stops accepting the installe
 GitHub stops accepting Actions runner 2.339.1 on 2026-12-31. Update arvm, or global.runner_version if you set it
 ```
 
-GitHub Enterprise Server does not document this request. If the server does not support it, arvm logs nothing.
+If GitHub answers that it does not know the version or the scope, arvm cannot warn you, and only asks again after a restart. On github.com and `ghe.com`, it logs a warning, since the app may lack one of its [permissions](getting-started.md#create-a-github-app) or access to `github.scope`. GitHub Enterprise Server does not document this request, so arvm only logs a message with the level `info` there.
 
 ### Data directory
 

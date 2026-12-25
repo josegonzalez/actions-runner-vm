@@ -38,9 +38,23 @@ The alternative is for GitHub to send a webhook for each job, but that needs a s
 
 - arvm creates one scale set for each distinct set of pool labels, in the default runner group. Pools with the same labels share one.
 - Its name is the [`scale_set_prefix`](configuration.md#github) followed by a hash of the labels, such as `arvm-1f2e3d4c5b6a`. New labels therefore lead to a new scale set.
-- arvm turns off the [runner's own updates](configuration.md#old-runner-versions) in its scale sets. For an existing one without this setting, it tries that once when it connects. If GitHub refuses or ignores the change, arvm logs `Failed to turn off the updates of the Actions runner`. Everything else works as before, but runners may still update themselves before a job. To fix that, stop arvm while the scale set has no jobs, delete the scale set on GitHub, and start arvm, which creates it again.
+- arvm turns off the [runner's own updates](configuration.md#old-runner-versions) in its scale sets. If that fails for an existing one, you can [create it again](#creating-a-scale-set-again).
 - Scale sets stay on GitHub when arvm stops, so that jobs queue until it returns.
 - arvm does not delete scale sets that no pool uses anymore. GitHub may still assign jobs to them, which then never run. arvm logs a warning with their names at startup, so that you can delete them.
+
+### Creating a scale set again
+
+arvm tries to turn off the runner's updates once for each existing scale set, and again after a restart. If GitHub refuses or ignores the change, arvm logs `Failed to turn off the updates of the Actions runner`. Everything else works as before, but runners may still update themselves before a job.
+
+New scale sets always have the setting. If the warning also appears after a restart, you can let arvm create the scale set again:
+
+1. Disable every pool with its labels with [`arvmctl pool disable`](command-reference.md#pools), so that arvm creates no more runners.
+2. Wait until `arvmctl runner list` shows only idle runners of these pools. Check in GitHub's list of runners that they have no job, and delete each with `arvmctl runner delete <runner-id>`. Deleting a runner stops its job.
+3. When `arvmctl runner list` shows no runners of these pools, stop arvm.
+4. Check on GitHub that no job waits for the scale set, since new ones can arrive at any time. Then delete the scale set. The log has its name as `scale_set`.
+5. Start arvm. It creates the scale set, and enables the pools again, except those with `enabled: false`.
+
+If arvm restarts before step 3, the pools are enabled again, so start over.
 
 ## From job to runner
 

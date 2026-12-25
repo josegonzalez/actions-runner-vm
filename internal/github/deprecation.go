@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/go-github/v60/github"
@@ -17,8 +18,11 @@ const (
 	versionWarningPeriod = 14 * 24 * time.Hour
 )
 
-// errNoVersionDates means that GitHub does not offer the dates of a version, such
-// as GitHub Enterprise Server.
+// maxLoggedError limits the length of an error, which can have text from GitHub.
+const maxLoggedError = 500
+
+// errNoVersionDates means that GitHub answered with status 404. Either it does not
+// offer the dates, such as GitHub Enterprise Server, or the app may not see them.
 var errNoVersionDates = errors.New("GitHub has no dates for this version of the Actions runner")
 
 // runnerVersionEnd returns when GitHub stops accepting a version of the Actions
@@ -76,17 +80,21 @@ func (c *Client) runnerVersionEnd(ctx context.Context, version string) (time.Tim
 
 // WatchRunnerVersion logs when GitHub stops accepting a version of the Actions
 // runner, now and once a day, from two weeks before. It returns when ctx is done,
-// or if GitHub does not offer this information.
+// or after a 404.
 func (c *Client) WatchRunnerVersion(ctx context.Context, version string) {
 	ticker := time.NewTicker(versionCheckInterval)
 	defer ticker.Stop()
 	for {
 		end, err := c.runnerVersionEnd(ctx, version)
-		if ctx.Err() != nil || errors.Is(err, errNoVersionDates) {
+		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errNoVersionDates) {
+			c.logNoVersionDates(version)
 			return
 		}
 		if err != nil {
-			c.log.Warn().Err(err).Str("version", version).
+			c.log.Warn().Str("error", shorten(err.Error(), maxLoggedError)).Str("version", version).
 				Msg("Failed to ask GitHub how long it accepts this version of the Actions runner")
 		}
 		c.logVersionEnd(version, end)
@@ -97,6 +105,24 @@ func (c *Client) WatchRunnerVersion(ctx context.Context, version string) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (c *Client) logNoVersionDates(version string) {
+	host := strings.ToLower(c.client.BaseURL.Hostname())
+	if host == "api.github.com" || strings.HasSuffix(host, ".ghe.com") {
+		c.log.Warn().Msgf("GitHub does not say how long it accepts Actions runner %s, so arvm cannot warn before that ends. "+
+			"The GitHub App may lack a permission or access to github.scope. arvm asks again after a restart", version)
+		return
+	}
+	c.log.Info().Msgf("This GitHub server does not say how long it accepts Actions runner %s, so arvm cannot warn before that ends", version)
+}
+
+// shorten cuts s off after limit bytes, without splitting a character.
+func shorten(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "") + "..."
 }
 
 func (c *Client) logVersionEnd(version string, end time.Time) {
