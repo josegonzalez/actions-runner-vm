@@ -1,9 +1,11 @@
 package arvmctl
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
 )
@@ -61,10 +63,19 @@ func runTokenCreate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to create token: %w", err)
 	}
 
-	fmt.Printf("Token ID: %s\n", token.ID)
-	fmt.Printf("Token: %s\n", token.Token)
-	fmt.Println("Save this token - it will not be shown again.")
+	if !printableASCII(token.ID) || !printableASCII(token.Token) {
+		return errors.New("the server sent an ID or token with characters that cannot be printed, so the token is not shown; find it with arvmctl token list and revoke it")
+	}
+
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Token ID: %s\n", token.ID)
+	fmt.Fprintf(out, "Token: %s\n", token.Token)
+	fmt.Fprintln(out, "Save this token - it will not be shown again.")
 	return nil
+}
+
+func printableASCII(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return r < ' ' || r > '~' })
 }
 
 func runTokenList(cmd *cobra.Command, args []string) error {
@@ -74,12 +85,7 @@ func runTokenList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list tokens: %w", err)
 	}
 
-	output, err := json.MarshalIndent(tokens, "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Fprintln(cmd.OutOrStdout(), string(output))
-	return nil
+	return jsonoutput.Write(cmd.OutOrStdout(), tokens)
 }
 
 func runTokenRevoke(cmd *cobra.Command, args []string) error {

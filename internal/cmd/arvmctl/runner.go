@@ -1,12 +1,13 @@
 package arvmctl
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/signal"
 	"syscall"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
 )
@@ -61,31 +62,31 @@ func runRunnerList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list runners: %w", err)
 	}
 
-	output, err := json.MarshalIndent(runners, "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Println(string(output))
-	return nil
+	return jsonoutput.Write(cmd.OutOrStdout(), runners)
 }
 
 func runRunnerLogs(cmd *cobra.Command, args []string) error {
 	c := client.New(serverURL, apiToken)
+	out := &cleanWriter{w: cmd.OutOrStdout()}
 	if runnerLogsFollow {
 		// Ctrl-C is the normal way to stop following
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		if err := c.FollowRunnerLogs(ctx, args[0], cmd.OutOrStdout()); err != nil && ctx.Err() == nil {
+		err := c.FollowRunnerLogs(ctx, args[0], out)
+		closeErr := out.Close()
+		if err != nil && ctx.Err() == nil {
 			return fmt.Errorf("failed to follow runner logs: %w", err)
 		}
-		return nil
+		return closeErr
 	}
 	logs, err := c.GetRunnerLogs(cmd.Context(), args[0])
 	if err != nil {
 		return fmt.Errorf("failed to get runner logs: %w", err)
 	}
-	fmt.Print(logs)
-	return nil
+	if _, err := io.WriteString(out, logs); err != nil {
+		return err
+	}
+	return out.Close()
 }
 
 func runRunnerDelete(cmd *cobra.Command, args []string) error {

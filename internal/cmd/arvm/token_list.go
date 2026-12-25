@@ -1,12 +1,12 @@
 package arvm
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
+	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -61,10 +61,5 @@ func runTokenList(cmd *cobra.Command, args []string) (err error) {
 		return fmt.Errorf("failed to list tokens: %w", err)
 	}
 
-	output, err := json.MarshalIndent(api.NewTokenInfos(tokens), "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Fprintln(cmd.OutOrStdout(), string(output))
-	return nil
+	return jsonoutput.Write(cmd.OutOrStdout(), api.NewTokenInfos(tokens))
 }
