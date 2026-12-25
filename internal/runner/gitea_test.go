@@ -504,6 +504,95 @@ func TestGitea_StoredJob(t *testing.T) {
 	}
 }
 
+func TestGitea_SeveralStoredJobs(t *testing.T) {
+	inProgress := gitea.Job{Status: gitea.JobInProgress, RunnerID: 42}
+	for _, tt := range []struct {
+		name string
+		jobs map[int64]any // A job or an error
+		has  bool
+		err  error
+	}{
+		{"error, then not found", map[int64]any{7: errTest, 8: gitea.ErrNotFound}, false, errTest},
+		{"not found, then error", map[int64]any{7: gitea.ErrNotFound, 8: errTest}, false, errTest},
+		{"error and a job", map[int64]any{7: errTest, 8: inProgress}, true, nil},
+		{"a job and an error", map[int64]any{7: inProgress, 8: errTest}, true, nil},
+		{"not found and completed", map[int64]any{7: gitea.ErrNotFound, 8: gitea.Job{Status: gitea.JobCompleted, RunnerID: 42}}, false, gitea.ErrNotFound},
+		{"waits again and has another runner", map[int64]any{7: gitea.Job{Status: gitea.JobQueued}, 8: gitea.Job{Status: gitea.JobInProgress, RunnerID: 43}}, false, nil},
+		{"unknown status", map[int64]any{7: gitea.Job{Status: "new", RunnerID: 42}}, true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gt := newGiteaTest(t)
+			gt.both("r1", 42, StateIdle, "online", time.Hour)
+			for id := range tt.jobs {
+				gt.jobStarted(id, 42, "r1")
+			}
+			gt.g.onGetJob = func(id int64) (*gitea.Job, error) {
+				if job, ok := tt.jobs[id].(gitea.Job); ok {
+					return &job, nil
+				}
+				return nil, tt.jobs[id].(error)
+			}
+			has, err := gt.m.gitea.hasStoredJob(context.Background(), "r1", 42)
+			if has != tt.has || !errors.Is(err, tt.err) {
+				t.Errorf("Expected %v and %v, got %v and %v", tt.has, tt.err, has, err)
+			}
+		})
+	}
+}
+
+func TestGitea_JobGivenBack(t *testing.T) {
+	givenBack := func(gt *giteaTest, id int64) {
+		gt.Helper()
+		if err := gt.m.JobGivenBack(types.JobEvent{Provider: "gitea", RequestID: id, RunnerID: 42, RunnerName: "r1"}); err != nil {
+			gt.Error(err)
+		}
+	}
+	t.Run("runner is gone", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.both("r1", 42, StateIdle, "offline", time.Hour)
+		gt.jobStarted(7, 42, "r1")
+		givenBack(gt, 7)
+		gt.want("r1", StateIdle, true)
+		if r := gt.m.Get("r1"); r.CurrentJobID != 0 || len(gt.jobs()) != 0 {
+			t.Errorf("Expected nothing to be left of the job, got %+v, %+v", r, gt.jobs())
+		}
+		later(gt.m, 5*time.Minute)
+		gt.check()
+		gt.check()
+		gt.wantGone("r1")
+	})
+	t.Run("gets it again", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.both("r1", 42, StateIdle, "online", time.Hour)
+		gt.jobStarted(7, 42, "r1")
+		givenBack(gt, 7)
+		gt.jobStarted(7, 42, "r1")
+		gt.want("r1", StateBusy, true)
+		gt.jobCompleted(7, 42, "")
+		gt.wantGone("r1")
+		if jobs := gt.jobs(); len(jobs) != 1 || jobs[0].Result.String != "succeeded" {
+			t.Errorf("Unexpected jobs: %+v", jobs)
+		}
+	})
+	t.Run("busy with another job", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.both("r1", 42, StateIdle, "online", time.Hour)
+		gt.jobStarted(8, 42, "r1")
+		givenBack(gt, 7)
+		gt.want("r1", StateBusy, true)
+	})
+	t.Run("terminating", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.both("r1", 42, StateIdle, "online", 0)
+		gt.jobStarted(7, 42, "r1")
+		if _, err := gt.s.DB().Exec("UPDATE runners SET state = 'terminating'"); err != nil {
+			t.Fatal(err)
+		}
+		givenBack(gt, 7)
+		gt.want("r1", StateTerminating, true)
+	})
+}
+
 // Runners that are checked in the same round share the wait and the lists.
 func TestGitea_SharedLists(t *testing.T) {
 	gt := newGiteaTest(t)

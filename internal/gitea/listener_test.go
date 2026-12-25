@@ -3,9 +3,11 @@ package gitea
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,6 +37,8 @@ type fakeAPI struct {
 	gets    []int64
 	lists   int
 	listErr error
+	// onGet can wait
+	onGet func(ctx context.Context, id int64)
 	// onList can change a list or wait
 	onList func(ctx context.Context, status string, list *JobList)
 	jits   [][]string
@@ -59,10 +63,19 @@ func (f *fakeAPI) ListJobs(ctx context.Context, status string) (*JobList, error)
 	return list, ctx.Err()
 }
 
-func (f *fakeAPI) GetJob(_ context.Context, repository string, id int64) (*Job, error) {
+func (f *fakeAPI) GetJob(ctx context.Context, repository string, id int64) (*Job, error) {
+	f.mu.Lock()
+	f.gets = append(f.gets, id)
+	onGet := f.onGet
+	f.mu.Unlock()
+	if onGet != nil {
+		onGet(ctx, id)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.gets = append(f.gets, id)
 	if err := f.getErrs[id]; err != nil {
 		return nil, err
 	}
@@ -92,6 +105,7 @@ type listenerTest struct {
 	*testing.T
 	l     *Listener
 	api   *fakeAPI
+	pools *pool.Manager
 	store *store.Store
 	log   *bytes.Buffer
 
@@ -103,16 +117,24 @@ type listenerTest struct {
 	eventErr  error
 	// onConverge may wait
 	onConverge func()
+	// create makes Converge create runners like the real dispatcher
+	create *dispatcher.Dispatcher
+	// runnerCtx is that of the last Converge
+	runnerCtx context.Context
 }
 
-func (lt *listenerTest) Converge(_ context.Context, g pool.Group, demand dispatcher.Demand, _ types.JITConfigurer) error {
+func (lt *listenerTest) Converge(ctx context.Context, g pool.Group, demand dispatcher.Demand, jit types.JITConfigurer) error {
 	lt.mu.Lock()
 	lt.converges++
+	lt.runnerCtx = ctx
 	lt.demand[strings.Join(g.Labels, ",")] = demand
 	onConverge := lt.onConverge
 	lt.mu.Unlock()
 	if onConverge != nil {
 		onConverge()
+	}
+	if lt.create != nil {
+		return lt.create.Converge(ctx, g, demand, jit)
 	}
 	return nil
 }
@@ -123,6 +145,10 @@ func (lt *listenerTest) JobStarted(event types.JobEvent) error {
 
 func (lt *listenerTest) JobCompleted(_ context.Context, event types.JobEvent) error {
 	return lt.event(event, "completed "+event.Result)
+}
+
+func (lt *listenerTest) JobGivenBack(event types.JobEvent) error {
+	return lt.event(event, "given back")
 }
 
 func (lt *listenerTest) event(event types.JobEvent, what string) error {
@@ -155,7 +181,8 @@ func newListenerTest(t *testing.T, pools ...config.PoolConfig) *listenerTest {
 		api: &fakeAPI{jobs: map[int64]Job{}, hidden: map[int64]bool{}, getErrs: map[int64]error{}},
 	}
 	log := logging.NewWithOutput("debug", zerolog.SyncWriter(lt.log))
-	lt.l = NewListener(lt.api, 10*time.Second, pool.NewManager(pools, s, log), s, lt, lt, log)
+	lt.pools = pool.NewManager(pools, s, log)
+	lt.l = NewListener(lt.api, 10*time.Second, lt.pools, s, lt, lt, log)
 	return lt
 }
 
@@ -261,6 +288,7 @@ func TestListener_Demand(t *testing.T) {
 		{"best group disabled", []config.PoolConfig{disabled(linux), x64}, func(lt *listenerTest) { lt.queued(1, "linux") }, one("linux,x64", 1, 0)},
 		{"all groups disabled", []config.PoolConfig{disabled(linux), disabled(x64)}, func(lt *listenerTest) { lt.queued(1, "linux") }, one("linux", 1, 0)},
 		{"other case", []config.PoolConfig{linux}, func(lt *listenerTest) { lt.queued(1, "Linux") }, one("linux", 1, 0)},
+		{"other case in the pool", []config.PoolConfig{giteaPool("a", "Linux", "ARM64")}, func(lt *listenerTest) { lt.queued(1, "linux", "Arm64") }, one("arm64,linux", 1, 0)},
 		{"all labels needed", []config.PoolConfig{linux, x64}, func(lt *listenerTest) { lt.queued(1, "x64", "linux") }, one("linux,x64", 1, 0)},
 		{"labels too long", []config.PoolConfig{linux}, func(lt *listenerTest) {
 			lt.api.jobs[1] = Job{ID: 1, Status: JobQueued, LabelsTooLong: true, Repository: "o/r"}
@@ -278,6 +306,12 @@ func TestListener_Demand(t *testing.T) {
 		{"failed runner", []config.PoolConfig{linux}, func(lt *listenerTest) {
 			lt.runner("r1", "a", 42, "failed")
 			lt.running(1, 42, "r1", "linux")
+		}, demands{}},
+		{"draining and completed runners", []config.PoolConfig{linux}, func(lt *listenerTest) {
+			lt.runner("r1", "a", 42, "draining")
+			lt.runner("r2", "a", 43, "completed")
+			lt.running(1, 42, "r1", "linux")
+			lt.running(2, 43, "r2", "linux")
 		}, demands{}},
 		{"runner of another name", []config.PoolConfig{linux}, func(lt *listenerTest) {
 			lt.runner("r1", "a", 42, "idle")
@@ -334,11 +368,24 @@ func TestListener_JobsWithoutPool(t *testing.T) {
 	lt := newListenerTest(t, giteaPool("a", "linux"))
 	lt.queued(1)
 	lt.queued(2, "evil\x1b[31m\nlabel")
+	lt.queued(3, "x64", "windows")
+	lt.queued(4, "Windows", "x64")
 	lt.poll()
 	lt.poll()
 	lt.wantDemand(demands{})
-	lt.wantLogged("No Gitea pool has the labels of a job", 1)
+	lt.wantLogged("No Gitea pool has the labels of a job", 2)
 	lt.wantLogged("\x1b", 0)
+	lt.wantLogged(`"jobs":3,`, 2)
+	if len(lt.l.tracked) != 0 {
+		t.Errorf("Expected no job to be tracked, got %d", len(lt.l.tracked))
+	}
+
+	for id := range int64(500) {
+		lt.queued(id+10, fmt.Sprintf("label-%d", id))
+	}
+	lt.poll()
+	lt.wantLogged("No Gitea pool has the labels of a job", maxLabelSets)
+	lt.wantLogged("Not logging further labels", 1)
 }
 
 // Jobs that an incomplete list lacks still wait until Gitea says something else.
@@ -687,17 +734,52 @@ func TestListener_LookupLimit(t *testing.T) {
 		lt.api.getErrs[id] = errServer
 	}
 	lt.poll()
-	if len(lt.api.gets) != maxLookups || lt.api.gets[0] != 500 {
-		t.Errorf("Expected %d requests, starting with the job of a runner, got %d: %v", maxLookups, len(lt.api.gets), lt.api.gets)
+	if len(lt.api.gets) != 1+maxLookups || lt.api.gets[0] != 500 {
+		t.Errorf("Expected 1+%d requests, starting with the job of a runner, got %d: %v", maxLookups, len(lt.api.gets), lt.api.gets)
 	}
+	// Newer ones must not be asked for first
+	lt.later(time.Minute)
+	for id := range int64(100) {
+		lt.queued(id+600, "linux")
+	}
+	lt.api.hidden = map[int64]bool{}
+	lt.poll()
+	for id := range lt.api.jobs {
+		lt.api.hidden[id] = true
+		lt.api.getErrs[id] = errServer
+	}
+	lt.later(time.Minute)
+	lt.poll()
+	lt.later(time.Minute)
+	lt.poll()
 	lt.later(time.Minute)
 	lt.poll()
 	asked := map[int64]bool{}
 	for _, id := range lt.api.gets {
 		asked[id] = true
 	}
-	if len(asked) != 151 {
+	if len(asked) != 251 {
 		t.Errorf("Expected all jobs to have their turn, got %d", len(asked))
+	}
+}
+
+// A job without an answer has its turn again, although new ones never stop.
+func TestListener_LookupTurns(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	lt.queued(1, "linux")
+	lt.api.getErrs[1] = errServer
+	for i := range int64(10) {
+		for id := range int64(150) {
+			lt.queued(1000*(i+1)+id, "linux")
+		}
+		lt.poll()
+		lt.later(10 * time.Second)
+		for id := range lt.api.jobs {
+			lt.api.hidden[id] = true
+		}
+	}
+	if n := len(slices.DeleteFunc(lt.api.gets, func(id int64) bool { return id != 1 })); n < 3 {
+		t.Errorf("Expected several requests for the oldest job, got %d", n)
 	}
 }
 
@@ -803,4 +885,527 @@ func TestListener_Loops(t *testing.T) {
 			t.Errorf("Expected a check every 10 seconds, got %d", lt.converges)
 		}
 	})
+}
+
+// useDispatcher creates runners with the real dispatcher.
+func (lt *listenerTest) useDispatcher(maxRunners int, c dispatcher.RunnerCreator) {
+	lt.create = dispatcher.New(maxRunners, c, lt.pools, logging.NewWithOutput("error", lt.log))
+}
+
+// creator stores runners that wait for a job at once.
+type creator struct {
+	lt      *listenerTest
+	next    int64
+	created []string // The pools
+}
+
+func (c *creator) CreateRunner(_ context.Context, poolName string, _ types.JITConfigurer) (string, error) {
+	c.next++
+	name := fmt.Sprintf("r%d", c.next)
+	c.lt.runner(name, poolName, c.next, "idle")
+	c.created = append(c.created, poolName)
+	return name, nil
+}
+
+func TestListener_Places(t *testing.T) {
+	a, z := giteaPool("a", "a"), giteaPool("z", "z")
+	withMin := func(p config.PoolConfig, n int) config.PoolConfig {
+		p.MinRunners = n
+		return p
+	}
+	limited := func(p config.PoolConfig, n int) config.PoolConfig {
+		p.MaxRunners = n
+		return p
+	}
+	for _, tt := range []struct {
+		name  string
+		limit int
+		pools []config.PoolConfig
+		jobs  []string // Labels, oldest first
+		want  []string
+	}{
+		{"oldest first", 2, []config.PoolConfig{a, z}, []string{"z", "a", "a", "a"}, []string{"z", "a"}},
+		{"in turns", 4, []config.PoolConfig{a, z}, []string{"z", "a", "z", "a", "a"}, []string{"z", "a", "z", "a"}},
+		{"enough places", 9, []config.PoolConfig{a, z}, []string{"z", "a", "a"}, []string{"z", "a", "a"}},
+		{"group at its limit", 3, []config.PoolConfig{a, limited(z, 1)}, []string{"z", "z", "a", "a"}, []string{"z", "a", "a"}},
+		{"min_runners after jobs", 3, []config.PoolConfig{withMin(a, 2), z}, []string{"z", "a"}, []string{"z", "a", "a"}},
+		{"no place for min_runners", 3, []config.PoolConfig{withMin(a, 1), z}, []string{"a", "z", "z"}, []string{"a", "z", "z"}},
+		{"min_runners without jobs", 3, []config.PoolConfig{withMin(a, 2), withMin(z, 1)}, nil, []string{"a", "a", "z"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lt := newListenerTest(t, tt.pools...)
+			c := &creator{lt: lt}
+			lt.useDispatcher(tt.limit, c)
+			want := demands{}
+			for i, label := range tt.jobs {
+				lt.queued(int64(i+1), label)
+				want[label] = dispatcher.Demand{Assigned: want[label].Assigned + 1}
+			}
+			lt.poll()
+			if !slices.Equal(c.created, tt.want) {
+				t.Errorf("Expected runners in %q, got %q", tt.want, c.created)
+			}
+			lt.wantDemand(want) // The dispatcher has the whole demand in the end
+			lt.poll()
+			if len(c.created) != len(tt.want) {
+				t.Errorf("Expected no more runners, got %q", c.created)
+			}
+		})
+	}
+
+	t.Run("idle runners take the oldest jobs", func(t *testing.T) {
+		lt := newListenerTest(t, a, z)
+		c := &creator{lt: lt, next: 10}
+		lt.useDispatcher(2, c)
+		lt.runner("r1", "a", 1, "idle")
+		for i, label := range []string{"a", "z", "a"} {
+			lt.queued(int64(i+1), label)
+		}
+		lt.poll()
+		if !slices.Equal(c.created, []string{"z"}) {
+			t.Errorf("Expected a runner in z, got %q", c.created)
+		}
+	})
+	t.Run("pool that waits after a failure", func(t *testing.T) {
+		lt := newListenerTest(t, a, z)
+		c := &creator{lt: lt}
+		lt.useDispatcher(2, c)
+		lt.pools.ProvisionFailed("z")
+		for i, label := range []string{"z", "z", "a", "a"} {
+			lt.queued(int64(i+1), label)
+		}
+		lt.poll()
+		if !slices.Equal(c.created, []string{"a", "a"}) {
+			t.Errorf("Expected both places for a, got %q", c.created)
+		}
+	})
+}
+
+// Users can create and cancel jobs as fast as they like.
+func TestListener_ManyJobs(t *testing.T) {
+	t.Run("replaced in each poll", func(t *testing.T) {
+		lt := newListenerTest(t, giteaPool("a", "linux"))
+		lt.runner("r1", "a", 42, "busy")
+		id := int64(1000)
+		for i := range 30 {
+			clear(lt.api.jobs)
+			if i < 25 {
+				lt.running(1, 42, "r1", "linux")
+			} else {
+				lt.completed(1, 42, "success")
+			}
+			for range 5000 {
+				id++
+				lt.queued(id, "linux")
+			}
+			lt.poll()
+			lt.later(10 * time.Second)
+			if n := len(lt.l.tracked); n > maxMissing+5001 {
+				t.Fatalf("Expected at most %d jobs to be tracked, got %d", maxMissing+5001, n)
+			}
+			lt.wantDemand(demands{"linux": {Assigned: 5000 + min(1, max(0, 25-i)), Running: min(1, max(0, 25-i))}})
+			if i == 25 { // The end of a job is noticed at once
+				lt.wantEvents("1 on 42 started", "1 on 42 completed succeeded")
+				if err := lt.store.DeleteRunner("r1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i == 24 {
+				if err := lt.store.DeleteRunner("r1"); err != nil {
+					t.Fatal(err)
+				}
+				lt.runner("r1", "a", 42, "terminating")
+			}
+		}
+		lt.wantLogged("Too many jobs left the lists", 1)
+	})
+	t.Run("canceled with incomplete lists", func(t *testing.T) {
+		lt := newListenerTest(t, giteaPool("a", "linux"))
+		for id := range int64(2000) {
+			lt.queued(id+1, "linux")
+		}
+		lt.api.onList = func(_ context.Context, _ string, list *JobList) { list.Incomplete = errListLimit }
+		lt.poll()
+		for id := range int64(2000) {
+			lt.completed(id+1, 0, "cancelled")
+		}
+		polls := 0
+		for ; lt.demand["linux"].Assigned > 0 && polls < 100; polls++ {
+			lt.poll()
+			lt.later(10 * time.Second)
+		}
+		if polls != 2000/maxLookups {
+			t.Errorf("Expected the demand to be right after %d polls, got %d", 2000/maxLookups, polls)
+		}
+	})
+	t.Run("deleted repository", func(t *testing.T) {
+		lt := newListenerTest(t, giteaPool("a", "linux"))
+		lt.queued(9000, "linux") // Its end must not wait for the others either
+		for id := range int64(5000) {
+			lt.queued(id+1, "linux")
+			job := lt.api.jobs[id+1]
+			job.Repository = "o/gone"
+			lt.api.jobs[id+1] = job
+			lt.api.getErrs[id+1] = ErrRepositoryNotFound
+		}
+		lt.runner("r1", "a", 42, "idle")
+		lt.poll()
+		clear(lt.api.jobs)
+		lt.completed(9000, 42, "success")
+		lt.poll()
+		lt.wantEvents("9000 on 42 completed succeeded")
+		if len(lt.api.gets) != 2 || len(lt.l.tracked) != 0 {
+			t.Errorf("Expected one request for each repository, got %d, and %d tracked jobs", len(lt.api.gets), len(lt.l.tracked))
+		}
+	})
+}
+
+func TestListener_GivenBack(t *testing.T) {
+	start := func(t *testing.T) *listenerTest {
+		lt := newListenerTest(t, giteaPool("a", "linux"))
+		lt.runner("r1", "a", 42, "busy")
+		lt.runner("r2", "a", 43, "idle")
+		lt.running(7, 42, "r1", "linux")
+		lt.poll()
+		return lt
+	}
+	const started, back = "7 on 42 started", "7 on 42 given back"
+	t.Run("waits again", func(t *testing.T) {
+		lt := start(t)
+		lt.queued(7, "linux")
+		lt.poll()
+		lt.poll()
+		lt.wantEvents(started, back)
+		lt.wantDemand(demands{"linux": {Assigned: 1}})
+		lt.running(7, 42, "r1", "linux")
+		lt.poll()
+		lt.wantEvents(started, back, started)
+	})
+	t.Run("recording fails", func(t *testing.T) {
+		lt := start(t)
+		lt.queued(7, "linux")
+		lt.eventErr = errServer
+		lt.poll()
+		lt.eventErr = nil
+		lt.poll()
+		lt.wantEvents(started, back)
+	})
+	t.Run("waits again but is not listed", func(t *testing.T) {
+		lt := start(t)
+		lt.queued(7, "linux")
+		lt.api.hidden[7] = true
+		lt.poll()
+		lt.wantEvents(started, back)
+		lt.wantDemand(demands{"linux": {Assigned: 1}})
+	})
+	t.Run("has another runner", func(t *testing.T) {
+		lt := start(t)
+		lt.running(7, 43, "r2", "linux")
+		lt.poll()
+		lt.wantEvents(started, back, "7 on 43 started")
+	})
+	t.Run("has a runner that is not arvm's", func(t *testing.T) {
+		lt := start(t)
+		lt.running(7, 99, "other", "linux")
+		lt.poll()
+		lt.wantEvents(started, back)
+		lt.wantDemand(demands{})
+	})
+	t.Run("completed on another runner", func(t *testing.T) {
+		lt := start(t)
+		lt.completed(7, 43, "success")
+		lt.poll()
+		lt.wantEvents(started, back, "7 on 43 completed succeeded")
+	})
+	// Completing it on its old runner would end the runner's next job
+	t.Run("canceled while it waited", func(t *testing.T) {
+		lt := start(t)
+		lt.completed(7, 0, "cancelled")
+		lt.running(8, 42, "r1", "linux")
+		lt.poll()
+		lt.poll()
+		lt.wantEvents(started, "8 on 42 started", back, "8 on 42 started")
+	})
+	t.Run("canceled while it waited, recording fails", func(t *testing.T) {
+		lt := start(t)
+		lt.completed(7, 0, "cancelled")
+		lt.eventErr = errServer
+		lt.poll()
+		lt.eventErr = nil
+		lt.poll()
+		lt.wantEvents(started, back)
+	})
+	t.Run("runner has another job", func(t *testing.T) {
+		lt := start(t)
+		lt.queued(7, "linux")
+		lt.running(8, 42, "r1", "linux")
+		lt.poll()
+		lt.wantEvents(started, back, "8 on 42 started")
+	})
+	// Gitea was installed again, so that the IDs stand for others
+	t.Run("same IDs", func(t *testing.T) {
+		lt := start(t)
+		lt.runner("new", "a", 42, "idle")
+		lt.running(7, 42, "new", "linux")
+		lt.poll()
+		lt.wantEvents(started, started)
+	})
+	t.Run("same ID with labels of no pool after a restart", func(t *testing.T) {
+		lt := newListenerTest(t, giteaPool("a", "linux"))
+		lt.storeJob(7, "r1")
+		lt.queued(7, "windows")
+		lt.poll()
+		if len(lt.l.tracked) != 0 {
+			t.Error("Expected the job not to be tracked")
+		}
+	})
+	t.Run("same ID on another runner after a restart", func(t *testing.T) {
+		lt := newListenerTest(t, giteaPool("a", "linux"))
+		lt.storeJob(7, "r1")
+		lt.runner("r2", "a", 43, "idle")
+		lt.running(7, 43, "r2", "linux")
+		lt.poll()
+		lt.wantEvents("7 on 43 started")
+		lt.wantDemand(demands{"linux": {Assigned: 1, Running: 1}})
+	})
+}
+
+func TestListener_SlowLookups(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	for id := range int64(5) {
+		name := fmt.Sprintf("r%d", id)
+		lt.runner(name, "a", 42+id, "busy")
+		lt.running(id+1, 42+id, name, "linux")
+	}
+	for id := range int64(10) {
+		lt.queued(id+10, "linux")
+	}
+	lt.poll()
+	for id := range lt.api.jobs {
+		lt.api.hidden[id] = true
+	}
+	lt.completed(5, 46, "success")
+	synctest.Test(t, func(t *testing.T) {
+		lt.api.onGet = func(ctx context.Context, id int64) {
+			if id != 5 && id != 15 {
+				<-ctx.Done()
+			}
+		}
+		lt.l.wake = make(chan struct{}, 1)
+		start := time.Now()
+		poll := func() {
+			if err := lt.l.poll(context.Background(), context.Background()); err != nil {
+				t.Error(err)
+			}
+		}
+		poll()
+		if took := time.Since(start); took > 2*lookupsTimeout {
+			t.Errorf("Expected the requests to end after %s, took %s", 2*lookupsTimeout, took)
+		}
+		poll()
+		for _, id := range []int64{1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 15} {
+			if !slices.Contains(lt.api.gets, id) {
+				t.Errorf("Expected each job to have its turn, but %d had none in %v", id, lt.api.gets)
+			}
+		}
+	})
+	if !slices.Contains(lt.events, "5 on 46 completed succeeded") {
+		t.Errorf("Expected the end of job 5, got %q", lt.events)
+	}
+}
+
+// Runners that are being created must not end with the listener.
+func TestListener_RunnerContext(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checked := make(chan struct{}, 10)
+	lt.onConverge = func() { checked <- struct{}{} }
+	if err := lt.l.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-checked
+	lt.l.Stop()
+	if err := lt.runnerCtx.Err(); err != nil {
+		t.Errorf("Expected the context of the runners to go on, got %v", err)
+	}
+	cancel()
+	if lt.runnerCtx.Err() == nil {
+		t.Error("Expected the context of the runners to end with that of Start")
+	}
+}
+
+// world is a simple Gitea server with runners, and a stand-in for the runner manager.
+type world struct {
+	*listenerTest
+	*creator
+	rnd     *rand.Rand
+	jobOf   map[int64]int64 // By the ID of the runner
+	dead    map[int64]bool
+	ends    map[int64]int
+	overrun map[int64]int // How many newer jobs started before a waiting one
+}
+
+func (w *world) set(name, state string, job int64) {
+	if _, err := w.store.DB().Exec("UPDATE runners SET state = ?, current_job_id = ? WHERE id = ?", state, sql.NullInt64{Int64: job, Valid: job != 0}, name); err != nil {
+		w.Fatal(err)
+	}
+}
+
+func (w *world) event(event types.JobEvent, name string) (*store.Runner, bool) {
+	r, err := w.store.GetRunnerByProviderID("gitea", event.RunnerID)
+	if err != nil || r == nil {
+		w.Fatalf("%s of an unknown runner: %+v, %v", name, event, err)
+	}
+	return r, r.CurrentJobID.Int64 == event.RequestID
+}
+
+func (w *world) JobStarted(event types.JobEvent) error {
+	if r, _ := w.event(event, "start"); r.State == "idle" {
+		w.set(r.ID, "busy", event.RequestID)
+	}
+	return nil
+}
+
+func (w *world) JobGivenBack(event types.JobEvent) error {
+	if r, same := w.event(event, "return"); same {
+		w.set(r.ID, "idle", 0)
+	}
+	return nil
+}
+
+func (w *world) JobCompleted(_ context.Context, event types.JobEvent) error {
+	if r, _ := w.store.GetRunnerByProviderID("gitea", event.RunnerID); r == nil {
+		return nil // It was idle, and deleted before the end of its job was noticed
+	}
+	r, same := w.event(event, "end")
+	if r.CurrentJobID.Valid && !same {
+		return nil
+	}
+	if job := w.jobOf[event.RunnerID]; job != 0 {
+		w.Errorf("The runner %d was deleted at the end of job %d, but has job %d", event.RunnerID, event.RequestID, job)
+	}
+	return w.store.DeleteRunner(r.ID)
+}
+
+// step lets Gitea and its runners do something.
+func (w *world) step(create bool) {
+	if create {
+		for range w.rnd.IntN(4) {
+			label := "a"
+			if w.rnd.IntN(4) == 0 {
+				label = "z"
+			}
+			w.queued(int64(len(w.api.jobs)+1), label)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(w.api.jobs)) {
+		job := w.api.jobs[id]
+		switch {
+		case job.Status == JobQueued && w.rnd.IntN(60) == 0:
+			w.completed(id, 0, "cancelled")
+		case job.Status == JobInProgress && w.rnd.IntN(60) == 0: // Given back, and the runner is gone
+			delete(w.jobOf, job.RunnerID)
+			w.dead[job.RunnerID] = true
+			w.queued(id, job.Labels...)
+		case job.Status == JobInProgress && w.rnd.IntN(20) == 0: // Being canceled
+			w.api.hidden[id] = true
+		case job.Status == JobInProgress && w.ends[id] <= 0:
+			delete(w.jobOf, job.RunnerID)
+			w.dead[job.RunnerID] = true
+			delete(w.api.hidden, id)
+			w.completed(id, job.RunnerID, "success")
+		}
+		w.ends[id]--
+	}
+
+	runners, err := w.store.ListRunners("", "")
+	if err != nil {
+		w.Fatal(err)
+	}
+	if len(runners) > 3 {
+		w.Errorf("Expected at most 3 runners, got %d", len(runners))
+	}
+	for _, r := range runners {
+		id := r.GitHubRunnerID.Int64
+		if w.dead[id] {
+			// Like the check of idle runners. A busy one is kept until its job ends
+			if r.State == "idle" && w.rnd.IntN(3) == 0 {
+				_ = w.store.DeleteRunner(r.ID)
+			}
+			continue
+		}
+		if w.jobOf[id] != 0 || w.rnd.IntN(3) == 0 {
+			continue
+		}
+		for _, jobID := range slices.Sorted(maps.Keys(w.api.jobs)) {
+			if job := w.api.jobs[jobID]; job.Status == JobQueued && job.Labels[0] == r.PoolID {
+				w.running(jobID, id, r.Name, job.Labels...)
+				w.jobOf[id], w.ends[jobID] = jobID, 1+w.rnd.IntN(5)
+				for old, job := range w.api.jobs {
+					if old < jobID && job.Status == JobQueued {
+						w.overrun[old]++
+					}
+				}
+				break
+			}
+		}
+	}
+}
+
+// Whatever happens, no runner is deleted during a job, no job waits forever, and none
+// is overtaken by many others.
+func TestListener_Random(t *testing.T) {
+	for seed := range uint64(5) {
+		lt := newListenerTest(t, giteaPool("a", "a"), giteaPool("z", "z"))
+		w := &world{
+			listenerTest: lt, creator: &creator{lt: lt}, rnd: rand.New(rand.NewPCG(seed, 0)),
+			jobOf: map[int64]int64{}, dead: map[int64]bool{}, ends: map[int64]int{}, overrun: map[int64]int{},
+		}
+		lt.l.jobs = w
+		lt.useDispatcher(3, w.creator)
+		lt.api.onList = func(_ context.Context, _ string, list *JobList) {
+			if w.rnd.IntN(4) == 0 {
+				list.Incomplete = errListLimit
+				list.Jobs = slices.DeleteFunc(list.Jobs, func(Job) bool { return w.rnd.IntN(3) == 0 })
+			}
+		}
+		done := func() bool {
+			for _, job := range lt.api.jobs {
+				if job.Status != JobCompleted {
+					return false
+				}
+			}
+			runners, _ := lt.store.ListRunners("", "")
+			// Runners whose job was canceled wait for the next one
+			return !slices.ContainsFunc(runners, func(r *store.Runner) bool { return r.State != "idle" })
+		}
+		for i := 0; i < 100 || !done(); i++ {
+			if i == 3000 {
+				t.Fatalf("Seed %d: some jobs never end:\n%+v", seed, lt.api.jobs)
+			}
+			w.step(i < 100)
+			clear(lt.api.getErrs)
+			for id := range lt.api.jobs {
+				if w.rnd.IntN(4) == 0 {
+					lt.api.getErrs[id] = errServer
+				}
+			}
+			lt.api.listErr = nil
+			if w.rnd.IntN(10) == 0 {
+				lt.api.listErr = errServer
+			}
+			_ = lt.l.poll(t.Context(), t.Context())
+			lt.l.converge(t.Context(), t.Context())
+			lt.later(10 * time.Second)
+		}
+		most := 0
+		for _, n := range w.overrun {
+			most = max(most, n)
+		}
+		if most > 8 {
+			t.Errorf("Seed %d: a job was overtaken by %d newer ones", seed, most)
+		}
+		t.Logf("Seed %d: %d jobs, %d runners, overtaken by at most %d", seed, len(lt.api.jobs), len(w.created), most)
+	}
 }

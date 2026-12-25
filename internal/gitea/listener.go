@@ -1,6 +1,7 @@
 package gitea
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,11 +19,20 @@ import (
 )
 
 const (
-	// maxLookups and lookupTimeout limit the requests for single jobs after each
-	// poll, so that many jobs that end at once do not hold up the next one. The
-	// jobs that are left have their turn after the next poll.
-	maxLookups    = 100
-	lookupTimeout = 30 * time.Second
+	// These limit the requests for single jobs after each poll, so that many jobs
+	// that end at once do not hold up the next one. The jobs that are left have
+	// their turn after the next poll. Those of arvm's runners and the others have
+	// limits of their own. lookupTimeout is for one job.
+	maxLookups     = 100
+	lookupsTimeout = 15 * time.Second
+	lookupTimeout  = 5 * time.Second
+
+	// maxMissing is how many jobs without a runner of arvm are remembered after
+	// they left the lists. Without it, users could fill arvm's memory by creating
+	// and canceling jobs.
+	maxMissing = 10000
+	// maxLabelSets is for how many sets of labels arvm logs that no pool has them
+	maxLabelSets = 100
 
 	// trackingLimit is how long arvm asks for a job that Gitea does not list any
 	// more, without learning that it is completed
@@ -40,7 +50,8 @@ type API interface {
 	JITConfigurer(labels []string) types.JITConfigurer
 }
 
-// Dispatcher creates runners to meet demand.
+// Dispatcher creates runners to meet demand. A runner counts for the usage of its pool
+// once Converge returns.
 type Dispatcher interface {
 	Converge(ctx context.Context, g pool.Group, demand dispatcher.Demand, jit types.JITConfigurer) error
 }
@@ -49,6 +60,9 @@ type Dispatcher interface {
 type JobTracker interface {
 	JobStarted(event types.JobEvent) error
 	JobCompleted(ctx context.Context, event types.JobEvent) error
+	// JobGivenBack is called if a job that started waits for a runner again, or has
+	// another one now
+	JobGivenBack(event types.JobEvent) error
 }
 
 // Listener asks Gitea for jobs, since Gitea does not send them. It passes on the
@@ -80,6 +94,8 @@ type Listener struct {
 	loaded     bool                  // The unfinished jobs of the store are tracked
 	last       time.Time             // The last poll that worked
 	incomplete bool                  // The jobs of the last poll were not all
+	forgot     bool                  // Jobs were forgotten because of maxMissing
+	labelSets  map[string]bool       // The labels that were logged since no pool has them
 }
 
 // trackedJob is a job until Gitea says that it is completed.
@@ -91,7 +107,6 @@ type trackedJob struct {
 	started bool
 	// waiting is set if the job is known or likely to wait for a runner
 	waiting bool
-	logged  bool // That no pool has its labels
 	warned  bool // That Gitea does not say what became of it
 
 	missing time.Time // Since when Gitea says nothing about the job. Zero if it does
@@ -99,6 +114,16 @@ type trackedJob struct {
 	// lost is since when the job's repository is gone and its runner not busy, and
 	// lostSeen when that was last so
 	lost, lostSeen time.Time
+}
+
+// ours reports whether the job matters even if it does not wait any more.
+func (t *trackedJob) ours() bool { return t.runner != "" || t.stored }
+
+// givenBack reports whether the job has left the runner that it had. Gitea takes a job
+// back from a runner that did not get the answer with the job.
+func (t *trackedJob) givenBack(job Job) bool {
+	return t.stored && t.job.RunnerID != 0 && job.RunnerID != t.job.RunnerID &&
+		(job.RunnerID != 0 || job.Status != JobInProgress)
 }
 
 // NewListener creates a listener for the pools of Gitea. Jobs are also tracked
@@ -118,6 +143,7 @@ func NewListener(api API, interval time.Duration, pools *pool.Manager, s *store.
 		minBackoff:       5 * time.Second,
 		maxBackoff:       5 * time.Minute,
 		tracked:          make(map[int64]*trackedJob),
+		labelSets:        make(map[string]bool),
 	}
 }
 
@@ -218,21 +244,29 @@ func (l *Listener) poll(ctx, runnerCtx context.Context) error {
 		return err
 	}
 
-	missing := l.update(queued, running)
+	ours, others := l.update(queued, running)
 	l.Wake()
-
-	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
-	defer cancel()
-	for _, m := range missing[:min(len(missing), maxLookups)] {
-		if lookupCtx.Err() != nil {
-			break
-		}
-		l.lookUp(lookupCtx, runnerCtx, m)
-	}
-	if len(missing) > 0 {
+	l.lookUpAll(ctx, runnerCtx, ours)
+	l.lookUpAll(ctx, runnerCtx, others)
+	if len(ours)+len(others) > 0 {
 		l.Wake()
 	}
 	return nil
+}
+
+// lookUpAll asks for as many jobs as the limits allow.
+func (l *Listener) lookUpAll(ctx, runnerCtx context.Context, missing []missingJob) {
+	limited, cancel := context.WithTimeout(ctx, lookupsTimeout)
+	defer cancel()
+	requests := 0
+	for _, m := range missing {
+		if requests == maxLookups || limited.Err() != nil {
+			return
+		}
+		if l.lookUp(limited, runnerCtx, m) {
+			requests++
+		}
+	}
 }
 
 // load tracks the unfinished jobs of the store, which may have ended while arvm was
@@ -274,9 +308,9 @@ type missingJob struct {
 	repository string
 }
 
-// update applies two lists, and returns the jobs that are in neither, in the order in
-// which to ask for them.
-func (l *Listener) update(queued, running *JobList) []missingJob {
+// update applies two lists. It returns the jobs that are in neither, in the order in
+// which to ask for them: those of arvm's runners, and the others.
+func (l *Listener) update(queued, running *JobList) (ours, others []missingJob) {
 	l.stateMu.Lock()
 	defer l.stateMu.Unlock()
 	now := l.now()
@@ -284,15 +318,29 @@ func (l *Listener) update(queued, running *JobList) []missingJob {
 	complete := l.noteIncomplete(queued, running)
 
 	listed := make(map[int64]bool, len(queued.Jobs)+len(running.Jobs))
-	for _, job := range running.Jobs {
-		listed[job.ID] = true
-		l.see(job)
-	}
-	for _, job := range queued.Jobs {
-		if !listed[job.ID] {
-			listed[job.ID] = true
-			l.see(job)
+	jobs := make([]Job, 0, len(queued.Jobs)+len(running.Jobs))
+	for _, list := range [][]Job{running.Jobs, queued.Jobs} {
+		for _, job := range list {
+			if !listed[job.ID] {
+				listed[job.ID] = true
+				jobs = append(jobs, job)
+			}
 		}
+	}
+	// First, since the runner of such a job can have another one already
+	for _, job := range jobs {
+		l.giveBack(job)
+	}
+	groups := l.pools.GroupsOf(config.ProviderGitea)
+	withoutPool := 0
+	for _, job := range jobs {
+		if !l.see(groups, job) {
+			withoutPool++
+			l.logLabels(job)
+		}
+	}
+	if withoutPool > 0 {
+		l.log.Debug().Int("jobs", withoutPool).Msg("No Gitea pool has the labels of some jobs")
 	}
 
 	var missing []*trackedJob
@@ -316,24 +364,77 @@ func (l *Listener) update(queued, running *JobList) []missingJob {
 		}
 		missing = append(missing, t)
 	}
-	// Those of arvm's runners first, so that others cannot hold them up
+	// The longest wait for an answer first, so that each has its turn
 	slices.SortFunc(missing, func(a, b *trackedJob) int {
-		if ours := a.runner != "" || a.stored; ours != (b.runner != "" || b.stored) {
-			if ours {
-				return -1
-			}
-			return 1
-		}
-		if c := a.asked.Compare(b.asked); c != 0 {
-			return c
-		}
-		return int(min(1, max(-1, a.job.ID-b.job.ID)))
+		return cmp.Or(a.since().Compare(b.since()), cmp.Compare(a.job.ID, b.job.ID))
 	})
-	result := make([]missingJob, 0, len(missing))
-	for _, t := range missing {
-		result = append(result, missingJob{t.job.ID, t.job.Repository})
+	for _, t := range l.limitMissing(missing) {
+		m := missingJob{t.job.ID, t.job.Repository}
+		if t.ours() {
+			ours = append(ours, m)
+		} else {
+			others = append(others, m)
+		}
 	}
-	return result
+	return ours, others
+}
+
+// since returns when arvm last asked for a job, or when it left the lists.
+func (t *trackedJob) since() time.Time {
+	if t.asked.After(t.missing) {
+		return t.asked
+	}
+	return t.missing
+}
+
+// limitMissing forgets the jobs that left the lists first if there are too many. The
+// caller holds stateMu.
+func (l *Listener) limitMissing(missing []*trackedJob) []*trackedJob {
+	var others []*trackedJob
+	for _, t := range missing {
+		if !t.ours() {
+			others = append(others, t)
+		}
+	}
+	excess := len(others) - maxMissing
+	if excess <= 0 {
+		return missing
+	}
+	if !l.forgot {
+		l.forgot = true
+		l.log.Warn().Int("limit", maxMissing).
+			Msg("Too many jobs left the lists of Gitea at about the same time, so arvm forgets the oldest ones")
+	}
+	slices.SortFunc(others, func(a, b *trackedJob) int {
+		return cmp.Or(a.missing.Compare(b.missing), cmp.Compare(a.job.ID, b.job.ID))
+	})
+	for _, t := range others[:excess] {
+		delete(l.tracked, t.job.ID)
+	}
+	return slices.DeleteFunc(missing, func(t *trackedJob) bool { return l.tracked[t.job.ID] != t })
+}
+
+// logLabels logs once for each set of labels that no pool has it. The caller holds
+// stateMu.
+func (l *Listener) logLabels(job Job) {
+	if len(job.Labels) == 0 || len(l.labelSets) >= maxLabelSets {
+		return
+	}
+	labels := slices.Clone(job.Labels)
+	for i := range labels {
+		labels[i] = strings.ToLower(labels[i])
+	}
+	slices.Sort(labels)
+	key := fmt.Sprintf("%q", slices.Compact(labels))
+	if l.labelSets[key] {
+		return
+	}
+	l.labelSets[key] = true
+	l.log.Info().Int64("job_id", job.ID).Str("repository", job.Repository).Strs("labels", job.Labels).
+		Msg("No Gitea pool has the labels of a job")
+	if len(l.labelSets) == maxLabelSets {
+		l.log.Info().Int("limit", maxLabelSets).Msg("Not logging further labels that no Gitea pool has")
+	}
 }
 
 // noteIncomplete reports whether the lists have all jobs, and warns when that
@@ -357,13 +458,36 @@ func (l *Listener) noteIncomplete(lists ...*JobList) (complete bool) {
 	return reason == nil
 }
 
-// see updates a job that Gitea knows and that is not completed. The caller holds
-// stateMu.
-func (l *Listener) see(job Job) {
+// giveBack frees the runner of a job that Gitea took back from it. The runner would
+// otherwise seem to be busy forever. The caller holds stateMu.
+func (l *Listener) giveBack(job Job) {
 	t := l.tracked[job.ID]
-	if t == nil || (t.stored && job.Status == JobQueued && job.RunnerID == 0) {
-		// A job never waits again after it had a runner, so this is another one with
-		// the same ID, from after Gitea was installed again
+	if t == nil || !t.givenBack(job) {
+		return
+	}
+	if err := l.jobs.JobGivenBack(jobEvent(t.job)); err != nil {
+		// The next poll tries again
+		l.log.Error().Err(err).Int64("job_id", job.ID).Msg("Failed to record that a job left its runner")
+		return
+	}
+	delete(l.tracked, job.ID)
+	for _, other := range l.tracked {
+		if other.runner == t.runner {
+			// The runner manager did not take it while the runner had this one
+			other.started = false
+		}
+	}
+}
+
+// see updates a job that Gitea knows and that is not completed. It returns false if no
+// pool can run it. The caller holds stateMu and has called giveBack.
+func (l *Listener) see(groups []pool.Group, job Job) (hasPool bool) {
+	t := l.tracked[job.ID]
+	if t != nil && t.givenBack(job) {
+		return true // That could not be recorded
+	}
+	if t == nil || (t.stored && job.RunnerID == 0 && job.Status != JobInProgress) {
+		// The runner that a stored job had is gone
 		t = &trackedJob{}
 	}
 	t.missing, t.lost = time.Time{}, time.Time{}
@@ -373,30 +497,38 @@ func (l *Listener) see(job Job) {
 		case err != nil:
 			// The next poll tries again
 			l.log.Error().Err(err).Int64("job_id", job.ID).Msg("Failed to load the runner of a job")
-			return
+			return true
 		case r != nil:
+			if t.runner != "" && t.runner != r.ID {
+				// Another job with the same ID, from after Gitea was installed again
+				t = &trackedJob{}
+			}
 			t.runner = r.ID
 		case !t.stored:
 			// Another runner has it, so that arvm has nothing to do with it
 			delete(l.tracked, job.ID)
-			return
+			return true
 		default:
-			return // Only the end of the job still matters
+			return true // Only the end of the job still matters
 		}
+	} else if _, ok := matchGroup(groups, nil, job.Labels); !ok {
+		delete(l.tracked, job.ID)
+		return len(job.Labels) == 0 && !job.LabelsTooLong
 	}
 	t.job = job
 	t.waiting = job.Status == JobQueued && t.runner == ""
 	l.tracked[job.ID] = t
 
 	if t.runner == "" || t.started {
-		return
+		return true
 	}
 	t.stored = true
 	if err := l.jobs.JobStarted(jobEvent(job)); err != nil {
 		l.log.Error().Err(err).Int64("job_id", job.ID).Msg("Failed to record that a job started")
-		return
+		return true
 	}
 	t.started = true
+	return true
 }
 
 // runnerOf returns arvm's runner that has a job, or nil if it is not one of them. IDs
@@ -423,34 +555,49 @@ func (l *Listener) expired(t *trackedJob, now time.Time) bool {
 }
 
 // lookUp asks for a job that no list has. It may be completed, being canceled, or
-// have changed its place in the list while that was read.
-func (l *Listener) lookUp(ctx, runnerCtx context.Context, m missingJob) {
+// have changed its place in the list while that was read. It returns false if the job was
+// forgotten in the meantime, together with others of its repository.
+func (l *Listener) lookUp(parent, runnerCtx context.Context, m missingJob) (asked bool) {
 	l.stateMu.Lock()
 	t := l.tracked[m.id]
+	if t == nil {
+		l.stateMu.Unlock()
+		return false
+	}
 	t.asked = l.now() // Also without an answer, so that the others come first next time
 	l.stateMu.Unlock()
 
+	ctx, cancel := context.WithTimeout(parent, lookupTimeout)
+	defer cancel()
 	job, err := l.api.GetJob(ctx, m.repository, m.id)
-	if ctx.Err() != nil {
-		return
+	if err != nil && errors.Is(parent.Err(), context.Canceled) {
+		return true // arvm stops
 	}
 
 	l.stateMu.Lock()
+	if err == nil {
+		l.giveBack(*job)
+	}
 	switch {
 	case err == nil && job.Status == JobCompleted:
-		if job.RunnerID == 0 {
+		if t.givenBack(*job) {
+			if l.tracked[m.id] != nil {
+				break // That could not be recorded, so the next poll tries again
+			}
+			t = &trackedJob{}
+		} else if job.RunnerID == 0 {
 			job.RunnerID = t.job.RunnerID
 		}
 		l.complete(runnerCtx, t, *job)
 	case err == nil:
-		l.see(*job)
+		l.see(l.pools.GroupsOf(config.ProviderGitea), *job)
 	case errors.Is(err, ErrNotFound):
 		gone := t.job
 		gone.Conclusion = ""
 		l.complete(runnerCtx, t, gone)
 	default:
 		if errors.Is(err, ErrRepositoryNotFound) {
-			t.waiting = false
+			l.forgetRepository(m.repository)
 		}
 		if t.stored && !t.warned {
 			t.warned = true
@@ -463,6 +610,17 @@ func (l *Listener) lookUp(ctx, runnerCtx context.Context, m missingJob) {
 
 	if askRunner {
 		l.checkLost(ctx, runnerCtx, t, runnerID)
+	}
+	return true
+}
+
+// forgetRepository forgets the jobs of a repository that is gone. Those that a runner of
+// arvm had still matter for it. The caller holds stateMu.
+func (l *Listener) forgetRepository(repository string) {
+	for id, t := range l.tracked {
+		if t.job.Repository == repository && !t.missing.IsZero() && !t.ours() {
+			delete(l.tracked, id)
+		}
 	}
 }
 
@@ -530,25 +688,98 @@ func (l *Listener) converge(ctx, runnerCtx context.Context) {
 		return // Nothing is known about the jobs yet
 	}
 	groups := l.pools.GroupsOf(config.ProviderGitea)
-	demand, err := l.demand(groups)
+	demand, waiting, err := l.demand(groups)
 	if err != nil {
 		l.log.Error().Err(err).Msg("Failed to determine the demand for Gitea runners")
 		return
 	}
+	l.shareOut(ctx, runnerCtx, groups, demand, waiting)
 	for _, g := range groups {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := l.dispatcher.Converge(runnerCtx, g, demand[g.Key()], l.api.JITConfigurer(g.Labels)); err != nil {
-			l.log.Error().Err(err).Strs("labels", g.Labels).Msg("Failed to create runners")
+		l.convergeGroup(runnerCtx, g, demand[g.Key()])
+	}
+}
+
+func (l *Listener) convergeGroup(ctx context.Context, g pool.Group, demand dispatcher.Demand) {
+	if err := l.dispatcher.Converge(ctx, g, demand, l.api.JITConfigurer(g.Labels)); err != nil {
+		l.log.Error().Err(err).Strs("labels", g.Labels).Msg("Failed to create runners")
+	}
+}
+
+// shareOut creates runners one at a time, each for the group with the oldest job that
+// has none, until no group gets one. Otherwise the group that comes first could take
+// all places of max_concurrent_runners forever. min_runners come later, when Converge
+// gets the whole demand. The caller holds stateMu.
+func (l *Listener) shareOut(ctx, runnerCtx context.Context, groups []pool.Group, demand map[string]dispatcher.Demand, waiting map[string][]int64) {
+	type share struct {
+		group   pool.Group
+		demand  dispatcher.Demand
+		waiting []int64 // The IDs of the jobs without a runner, oldest first
+		serving int
+	}
+	serving := func(g pool.Group) (int, error) {
+		total := 0
+		for _, name := range g.Pools {
+			usage, err := l.pools.GetUsage(name)
+			if err != nil {
+				return 0, fmt.Errorf("failed to count runners of pool %s: %w", name, err)
+			}
+			total += usage.Serving
 		}
+		return total, nil
+	}
+
+	var shares []*share
+	for _, g := range groups {
+		n, err := serving(g)
+		if err != nil {
+			l.log.Error().Err(err).Msg("Failed to share out runners")
+			return
+		}
+		s := &share{group: g, demand: demand[g.Key()], waiting: waiting[g.Key()], serving: n}
+		// The runners that are not busy take the oldest jobs
+		if free := n - s.demand.Running; free > 0 {
+			s.waiting = s.waiting[min(free, len(s.waiting)):]
+		}
+		if len(s.waiting) > 0 {
+			shares = append(shares, s)
+		}
+	}
+
+	// With one group left, the whole demand has the same result
+	for len(shares) > 1 && ctx.Err() == nil {
+		s := slices.MinFunc(shares, func(a, b *share) int { return cmp.Compare(a.waiting[0], b.waiting[0]) })
+		one := s.demand
+		one.Assigned = s.serving + 1
+		for _, p := range l.pools.EnabledConfigs(s.group) {
+			one.Assigned -= p.MinRunners // Converge adds them
+		}
+		l.convergeGroup(runnerCtx, s.group, one)
+		n, err := serving(s.group)
+		if err != nil {
+			l.log.Error().Err(err).Msg("Failed to share out runners")
+			return
+		}
+		if n > s.serving {
+			s.serving = n
+			s.waiting = s.waiting[1:]
+		} else {
+			s.waiting = nil // There is no room, or its pools wait after a failure
+		}
+		shares = slices.DeleteFunc(shares, func(s *share) bool { return len(s.waiting) == 0 })
+	}
+	if len(shares) == 1 {
+		l.convergeGroup(runnerCtx, shares[0].group, shares[0].demand)
 	}
 }
 
 // demand counts the jobs of each group by its key. A job that a runner has counts for
 // the runner's pool, whatever its labels are, since that runner is not free for
-// others. The caller holds stateMu.
-func (l *Listener) demand(groups []pool.Group) (map[string]dispatcher.Demand, error) {
+// others. waiting has the IDs of the waiting jobs, oldest first. The caller holds
+// stateMu.
+func (l *Listener) demand(groups []pool.Group) (demand map[string]dispatcher.Demand, waiting map[string][]int64, err error) {
 	enabled := make(map[string]bool, len(groups))
 	groupOf := make(map[string]string) // By pool
 	for _, g := range groups {
@@ -558,12 +789,13 @@ func (l *Listener) demand(groups []pool.Group) (map[string]dispatcher.Demand, er
 		}
 	}
 
-	demand := make(map[string]dispatcher.Demand, len(groups))
+	demand = make(map[string]dispatcher.Demand, len(groups))
+	waiting = make(map[string][]int64, len(groups))
 	for _, t := range l.tracked {
 		if t.runner != "" {
 			r, err := l.store.GetRunner(t.runner)
 			if err != nil {
-				return nil, fmt.Errorf("failed to load runner %s: %w", t.runner, err)
+				return nil, nil, fmt.Errorf("failed to load runner %s: %w", t.runner, err)
 			}
 			if r == nil || slices.Contains([]string{"draining", "terminating", "completed", "failed"}, r.State) {
 				continue // It does not count as one that runs a job, so the job must not either
@@ -576,29 +808,32 @@ func (l *Listener) demand(groups []pool.Group) (map[string]dispatcher.Demand, er
 			}
 			continue
 		}
-		if !t.waiting || len(t.job.Labels) == 0 { // Also if they are too long
+		if !t.waiting {
 			continue
 		}
 		key, ok := matchGroup(groups, enabled, t.job.Labels)
 		if !ok {
-			if !t.logged {
-				t.logged = true
-				l.log.Info().Int64("job_id", t.job.ID).Str("repository", t.job.Repository).Strs("labels", t.job.Labels).
-					Msg("No Gitea pool has the labels of a job")
-			}
 			continue
 		}
+		waiting[key] = append(waiting[key], t.job.ID)
 		d := demand[key]
 		d.Assigned++
 		demand[key] = d
 	}
-	return demand, nil
+	for _, ids := range waiting {
+		slices.Sort(ids)
+	}
+	return demand, waiting, nil
 }
 
 // matchGroup returns the key of the group that a waiting job counts for. Any group
 // that has all of its labels could run it. The one with the fewest others is chosen,
-// and one without an enabled pool only if there is no other.
+// and one without an enabled pool only if there is no other. A job without labels has
+// none, also if they were too long to keep.
 func matchGroup(groups []pool.Group, enabled map[string]bool, labels []string) (string, bool) {
+	if len(labels) == 0 {
+		return "", false
+	}
 	var best *pool.Group
 	for i := range groups { // Sorted by key
 		g := &groups[i]
