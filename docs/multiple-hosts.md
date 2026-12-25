@@ -4,6 +4,14 @@ A single arvm server can create runners on several machines, such as a group of 
 
 Running one arvm server per host also works, but each then needs its own [`scale_set_prefix`](configuration.md#github), and GitHub decides which one gets a job without knowing how busy the hosts are. A single server sees every host and sends each job to the one with the most room.
 
+If you run one server per host in the same repository or organization:
+
+- Give each its own `scale_set_prefix`. Two servers with the same prefix and labels compete for one scale set.
+- Give each its own data directory. Never run two servers with the same one, since arvm deletes the other's unfinished runners when it starts.
+- Give each its own private key of the GitHub App, so that you can revoke one alone.
+- Use different labels if a job must run on a certain host. With the same labels, GitHub may give a job to a host that is full while another is free.
+- A host that is off may keep jobs that GitHub has already assigned to it. They can wait even if another host is free.
+
 ## Separate Incus servers
 
 This suits hosts that should stay independent. If one fails, the others continue.

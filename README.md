@@ -73,6 +73,7 @@ See the [command reference](docs/command-reference.md) for all flags and options
 - [Getting started](docs/getting-started.md) - why arvm, installation, and your first job
 - [Command reference](docs/command-reference.md) - all `arvm` and `arvmctl` commands, flags and arguments
 - [Configuration](docs/configuration.md) - every setting in the configuration file, with defaults
+- [Workflows](docs/workflows.md) - switching to GitHub's runners when arvm is off, and public repositories
 - [Backends](docs/backends.md) - choosing where runners run, and setting up Orbstack, Incus and LXD
 - [Multiple hosts](docs/multiple-hosts.md) - spreading runners over several machines
 - [Nested containers](docs/nested-containers.md) - running Docker inside runners with Incus, Sysbox or Kata Containers
