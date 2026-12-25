@@ -240,18 +240,18 @@ func TestCoordinatorInitialize(t *testing.T) {
 }
 
 func TestWarnIgnoredSettings(t *testing.T) {
-	all := config.InstanceConfig{Image: "i", Arch: "arm64", CPUs: 2, MemoryMB: 2048, DiskGB: 20, Nested: true}
+	all := config.InstanceConfig{Image: "i", Arch: "arm64", CPUs: 2, MemoryMB: 2048, DiskGB: 20, UserData: "/u.yaml", Nested: true}
 	cases := []struct {
 		backend  string
 		instance config.InstanceConfig
 		want     []string
 	}{
 		{"orbstack", all, nil},
-		{"incus-vm", all, []string{"instance.arch"}},
-		{"incus-container", all, []string{"instance.arch"}},
-		{"lxd", all, []string{"instance.arch"}},
-		{"docker", all, []string{"instance.arch", "instance.disk_gb"}},
-		{"firecracker", all, []string{"instance.arch"}},
+		{"incus-vm", all, []string{"instance.arch", "instance.user_data"}},
+		{"incus-container", all, []string{"instance.arch", "instance.user_data"}},
+		{"lxd", all, []string{"instance.arch", "instance.user_data"}},
+		{"docker", all, []string{"instance.arch", "instance.disk_gb", "instance.user_data"}},
+		{"firecracker", all, []string{"instance.arch", "instance.user_data"}},
 		{"docker", config.InstanceConfig{Image: "i", CPUs: 2, MemoryMB: 2048, Nested: true}, nil},
 	}
 	for _, tc := range cases {

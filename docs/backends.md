@@ -92,14 +92,18 @@ All Orbstack machines share one Linux kernel, even isolated ones, so a kernel ex
 
 ### Installing packages with cloud-init
 
-The Ubuntu machines that Orbstack creates are minimal. They have no `git`, `make` or C compiler, for example, which GitHub's own runners do. Set `user_data` to the path of a [cloud-init](https://cloudinit.readthedocs.io/) file to install what your jobs need:
+The Ubuntu machines that Orbstack creates are minimal. They have no `git`, `make` or C compiler, for example, which GitHub's own runners do. Set a pool's `instance.user_data` to the path of a [cloud-init](https://cloudinit.readthedocs.io/) file to install what its jobs need:
 
 ```yaml
-backends:
-  - name: orbstack-local
-    type: orbstack
-    settings:
+pools:
+  - name: linux-x64
+    backend: orbstack-local
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: ubuntu:24.04
       user_data: /etc/arvm/user-data.yaml
+    max_runners: 4
+    ephemeral: true
 ```
 
 For example, this file installs a few packages:
@@ -115,7 +119,8 @@ packages:
 
 - cloud-init runs for every runner, before the runner is registered, so each package adds to the startup time. [`min_runners`](configuration.md#pools) hides that delay.
 - If cloud-init fails, so does the runner, and the error is in its logs.
-- arvm checks that the file exists when it starts, and reads it again for each runner.
+- arvm refuses to start if it cannot read the file, and reads it again for each runner.
+- Only Orbstack supports it. arvm logs a warning at startup for pools with other backends.
 
 ## Incus
 

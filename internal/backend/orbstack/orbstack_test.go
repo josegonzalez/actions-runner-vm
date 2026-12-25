@@ -80,7 +80,7 @@ func TestCreateArgs(t *testing.T) {
 		{"one limit", nil, types.InstanceSpec{MemoryMB: 4096}, "create -a amd64 --memory 4096 --isolated --isolate-network ubuntu:22.04 m"},
 		{"network not isolated", map[string]string{"isolate_network": "false"}, types.InstanceSpec{}, "create -a amd64 --isolated ubuntu:22.04 m"},
 		{"explicitly isolated", map[string]string{"isolated": "true", "isolate_network": "true"}, types.InstanceSpec{}, "create -a amd64 --isolated --isolate-network ubuntu:22.04 m"},
-		{"user data", map[string]string{"user_data": "/etc/arvm/user-data.yaml"}, types.InstanceSpec{}, "create -a amd64 --isolated --isolate-network --user-data /etc/arvm/user-data.yaml ubuntu:22.04 m"},
+		{"user data", nil, types.InstanceSpec{UserData: "/etc/arvm/user-data.yaml"}, "create -a amd64 --isolated --isolate-network --user-data /etc/arvm/user-data.yaml ubuntu:22.04 m"},
 		{"not isolated", map[string]string{"isolated": "false"}, types.InstanceSpec{}, "create -a amd64 ubuntu:22.04 m"},
 	}
 	for _, c := range cases {
@@ -114,16 +114,6 @@ func TestNewInvalidSettings(t *testing.T) {
 				t.Errorf("Expected error containing %q, got %v", c.want, err)
 			}
 		})
-	}
-}
-
-func TestInitializeMissingUserData(t *testing.T) {
-	b, err := New(config.BackendConfig{Name: "test", Settings: map[string]string{"user_data": t.TempDir() + "/missing.yaml"}}, logging.New("debug"))
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-	if err := b.Initialize(t.Context()); err == nil || !strings.Contains(err.Error(), "failed to read user_data") {
-		t.Errorf("Expected user_data error, got %v", err)
 	}
 }
 

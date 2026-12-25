@@ -106,6 +106,7 @@ pools:
 | `instance.cpus` | Backend default | Number of CPUs. |
 | `instance.memory_mb` | Backend default | Memory in MB. |
 | `instance.disk_gb` | Backend default | Disk size in GB. Docker ignores it. See [Resource limits](backends.md#resource-limits). |
+| `instance.user_data` | None | Path of a cloud-init file that sets up each runner. Only Orbstack uses it. See [Installing packages with cloud-init](backends.md#installing-packages-with-cloud-init). |
 | `instance.nested` | `false` | Install Docker in the instance. See [Nested containers](nested-containers.md). |
 
 arvm logs a warning at startup for each pool that sets an instance setting its backend ignores.

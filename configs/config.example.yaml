@@ -30,7 +30,6 @@ backends:
     # settings:
     #   isolated: false         # allow access to the Mac and its files
     #   isolate_network: false  # allow access to servers on the Mac and other machines
-    #   user_data: /etc/arvm/user-data.yaml  # cloud-init file, to install packages
 
   # - name: incus-vms
   #   type: incus-vm
@@ -84,6 +83,7 @@ pools:
       cpus: 8
       memory_mb: 16384
       disk_gb: 100
+      # user_data: /etc/arvm/user-data.yaml  # cloud-init file, to install packages
     max_runners: 10
     min_runners: 0
     ephemeral: true

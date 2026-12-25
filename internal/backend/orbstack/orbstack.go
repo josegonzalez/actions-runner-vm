@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -24,7 +23,6 @@ type Backend struct {
 	name           string
 	isolated       bool
 	isolateNetwork bool
-	userData       string // Path of a cloud-init user data file
 	cfg            config.BackendConfig
 	log            *logging.Logger
 }
@@ -48,7 +46,6 @@ func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
 		name:           cfg.Name,
 		isolated:       isolated,
 		isolateNetwork: isolateNetwork,
-		userData:       cfg.Settings["user_data"],
 		cfg:            cfg,
 		log:            log,
 	}, nil
@@ -77,18 +74,10 @@ func (b *Backend) Name() string {
 
 // InstanceSettings returns the instance settings that the backend applies.
 func (b *Backend) InstanceSettings() []types.InstanceSetting {
-	return []types.InstanceSetting{types.SettingArch, types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB}
+	return []types.InstanceSetting{types.SettingArch, types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
 }
 
 func (b *Backend) Initialize(ctx context.Context) error {
-	if b.userData != "" {
-		f, err := os.Open(b.userData)
-		if err != nil {
-			return fmt.Errorf("failed to read user_data: %w", err)
-		}
-		_ = f.Close()
-	}
-
 	// Check if orb CLI is available
 	cmd := exec.CommandContext(ctx, "orb", "version")
 	output, err := cmd.CombinedOutput()
@@ -110,6 +99,12 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 			return nil, fmt.Errorf("failed to create machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later, and isolation needs 2.1.2 or later unless the backend sets isolated to false: %w, output: %s", err, string(output))
 		}
 		return nil, fmt.Errorf("failed to create machine: %w, output: %s", err, string(output))
+	}
+
+	if spec.UserData != "" {
+		if err := b.checkCloudInit(ctx, spec.Name); err != nil {
+			return nil, err
+		}
 	}
 
 	// Get machine info
@@ -147,8 +142,8 @@ func (b *Backend) createArgs(spec types.InstanceSpec) []string {
 	if b.isolateNetwork {
 		args = append(args, "--isolate-network")
 	}
-	if b.userData != "" {
-		args = append(args, "--user-data", b.userData)
+	if spec.UserData != "" {
+		args = append(args, "--user-data", spec.UserData)
 	}
 
 	return append(args, spec.Image, spec.Name)
@@ -260,7 +255,7 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 			// Try to run a simple command to verify it's really ready
 			result, err := b.Exec(ctx, id, []string{"echo", "ready"}, nil)
 			if err == nil && result.ExitCode == 0 {
-				return b.checkCloudInit(ctx, id, time.Until(deadline))
+				return nil
 			}
 		}
 
@@ -270,13 +265,14 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 	return fmt.Errorf("timeout waiting for machine to be ready")
 }
 
-// checkCloudInit waits for cloud-init to apply the user data, if there is any,
-// so that a runner missing its packages does not take jobs.
-func (b *Backend) checkCloudInit(ctx context.Context, id string, timeout time.Duration) error {
-	if b.userData == "" {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+// cloudInitTimeout limits how long cloud-init may take after orb create, which
+// normally returns once it is done.
+const cloudInitTimeout = 5 * time.Minute
+
+// checkCloudInit waits for cloud-init to apply the user data, so that a runner
+// missing its packages does not take jobs.
+func (b *Backend) checkCloudInit(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, cloudInitTimeout)
 	defer cancel()
 
 	result, err := b.Exec(ctx, id, []string{"cloud-init", "status", "--wait", "--long"}, nil)

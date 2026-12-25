@@ -358,6 +358,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, p config
 		CPUs:     p.Instance.CPUs,
 		MemoryMB: p.Instance.MemoryMB,
 		DiskGB:   p.Instance.DiskGB,
+		UserData: p.Instance.UserData,
 		Nested:   p.Instance.Nested,
 	})
 	if err != nil {

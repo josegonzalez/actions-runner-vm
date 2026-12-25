@@ -85,6 +85,7 @@ type InstanceConfig struct {
 	CPUs     int    `yaml:"cpus" toml:"cpus" json:"cpus"`
 	MemoryMB int    `yaml:"memory_mb" toml:"memory_mb" json:"memory_mb"`
 	DiskGB   int    `yaml:"disk_gb" toml:"disk_gb" json:"disk_gb"`
+	UserData string `yaml:"user_data" toml:"user_data" json:"user_data"` // Path of a cloud-init file
 	Nested   bool   `yaml:"nested" toml:"nested" json:"nested"`
 }
 
