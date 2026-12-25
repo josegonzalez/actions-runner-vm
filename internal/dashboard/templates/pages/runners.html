@@ -29,7 +29,7 @@
 <tbody>
 {{range .Runners -}}
 <tr data-runner="{{.ID}}">
-<td><a href="/runners/{{.ID}}">{{.Name}}</a></td>
+<td><a id="runner-{{.ID}}" href="/runners/{{.ID}}">{{.Name}}</a></td>
 <td>{{.PoolID}}</td>
 <td>{{.BackendType}}</td>
 <td>{{.Provider}}</td>
@@ -37,8 +37,8 @@
 <td>{{if .CurrentJobID}}{{.CurrentJobID}}{{end}}</td>
 <td class="text-nowrap">{{time .CreatedAt}}</td>
 <td class="text-end text-nowrap">
-<a class="btn btn-sm btn-secondary" href="/runners/{{.ID}}/logs">Logs</a>
-{{if $view.CanWrite}}<a class="btn btn-sm btn-outline-danger" href="/runners/{{.ID}}/delete" hx-post="/runners/{{.ID}}/delete" hx-confirm="Delete runner {{.Name}} and its instance?" hx-target="closest tr" hx-swap="outerHTML" data-action="delete">Delete</a>{{end}}
+<a id="runner-{{.ID}}-logs" class="btn btn-sm btn-secondary" href="/runners/{{.ID}}/logs">Logs</a>
+{{if $view.CanWrite}}<a id="runner-{{.ID}}-delete" class="btn btn-sm btn-outline-danger" href="/runners/{{.ID}}/delete" hx-post="/runners/{{.ID}}/delete" hx-confirm="Delete runner {{.Name}} and its instance?" hx-target="closest tr" hx-swap="outerHTML" data-action="delete">Delete</a>{{end}}
 </td>
 </tr>
 {{- end}}

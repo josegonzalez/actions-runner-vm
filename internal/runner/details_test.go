@@ -95,6 +95,25 @@ func TestShownImage(t *testing.T) {
 		{[]types.BackendType{vm, container, lxd}, "images:ubuntu/22.04", "images:ubuntu/22.04"},
 		{[]types.BackendType{vm, container, lxd}, "ubuntu-daily:24.04", "ubuntu-daily:24.04"},
 		{[]types.BackendType{vm, container, lxd}, "ubuntu/22.04", "ubuntu/22.04"},
+		{[]types.BackendType{vm, container, lxd}, "ubuntu-minimal:24.04", "ubuntu-minimal:24.04"},
+		{[]types.BackendType{vm, container, lxd}, "ubuntu-minimal-daily:24.04", "ubuntu-minimal-daily:24.04"},
+		{[]types.BackendType{vm, container, lxd}, "images:ubuntu/22.04/cloud", "images:ubuntu/22.04/cloud"},
+		{[]types.BackendType{docker, firecracker}, "proxy.example.com/registry.example.com/team/image:1", ""},
+		{[]types.BackendType{docker, firecracker}, "proxy.example.com/team/pi1:5000/image", ""},
+		{[]types.BackendType{docker, firecracker}, "team/registry.example.com/image", ""},
+		{[]types.BackendType{docker, firecracker}, "registry.example.com/a/b/image:1.2", "a/b/image:1.2"},
+		{[]types.BackendType{docker, firecracker, types.BackendOrbstack}, "image@sha256:" + strings.Repeat("0f", 32), "image@sha256:" + strings.Repeat("0f", 32)},
+		{all, "me@pi1", ""},
+		{all, "me@sha256:0f@pi1", ""},
+		{all, "image@sha256:", ""},
+		{all, "a\nb", ""},
+		{all, "image\n", ""},
+		{all, "a b", ""},
+		{all, "a%2fb", ""},
+		{all, "im\u00e4ge", ""},
+		{all, "a_b-c+d.e", "a_b-c+d.e"},
+		{all, strings.Repeat("a", 255), strings.Repeat("a", 255)},
+		{all, strings.Repeat("a", 256), ""},
 		{[]types.BackendType{"unknown"}, "ubuntu:24.04", ""},
 	} {
 		for _, b := range tt.backends {
@@ -168,5 +187,25 @@ func TestStartScript_SetupInfo(t *testing.T) {
 				t.Errorf("Expected %q, got %q", want, groups)
 			}
 		})
+	}
+}
+
+// A file that is only written in part must not stay.
+func TestStartScript_SetupInfoDiskFull(t *testing.T) {
+	dir := t.TempDir()
+	// Under the limit, files can be created but not written
+	run := "#!/bin/sh\nif [ -e .setup_info ]; then touch left; fi\ntouch started\n"
+	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte(run), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer(runnerLogPath, filepath.Join(dir, "log"), "/home/runner/actions-runner", dir).Replace(startScript)
+	cmd := exec.Command("bash", "-c", `trap "" XFSZ; ulimit -f 0; exec bash -c "$@"`, "limit", script, "start", "[]")
+	cmd.Stdin = strings.NewReader("config\n")
+	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
+		t.Fatalf("Unexpected result: %v, %q", err, output)
+	}
+	waitFor(t, func() bool { _, err := os.Stat(filepath.Join(dir, "started")); return err == nil })
+	if _, err := os.Stat(filepath.Join(dir, "left")); err == nil {
+		t.Error("Expected no file that is empty or cut off")
 	}
 }

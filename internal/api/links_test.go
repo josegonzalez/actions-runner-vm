@@ -118,28 +118,49 @@ func TestDashboard_RunnerJob(t *testing.T) {
 
 // htmx only puts the focus back on an element with an id after it has reloaded a
 // table.
-func TestDashboard_JobLinkIDs(t *testing.T) {
+func TestDashboard_TableIDs(t *testing.T) {
 	srv, s := setupLinks(t)
-	for id := range int64(3) {
-		addJob(t, s, "", 7+id, 42, "me/app", "build")
+	for i := range int64(3) {
+		addJob(t, s, "", 7+i, 42, "me/app", "build")
 	}
 	if _, err := s.DB().Exec("UPDATE jobs SET runner_id = 'r1'"); err != nil {
 		t.Fatal(err)
 	}
-	body := visit(srv, http.MethodGet, "/jobs", "", "").Body.String()
-	_, table, _ := strings.Cut(body, "<tbody>")
-	table, _, _ = strings.Cut(table, "</tbody>")
-	links := strings.Count(table, "<a ")
-	ids := map[string]bool{}
-	for _, match := range regexp.MustCompile(`<a id="([^"]+)"`).FindAllStringSubmatch(table, -1) {
-		ids[match[1]] = true
-	}
-	if links != 6 || len(ids) != links {
-		t.Errorf("Expected 6 links with different ids, got %d links and %v", links, ids)
-	}
-	for id := range ids {
-		if n := strings.Count(body, ` id="`+id+`"`); n != 1 {
-			t.Errorf("Expected the id %s once, got %d", id, n)
+	createRunner(t, s, "r1", "test-pool", "busy")
+	createRunner(t, s, "r2", "old-pool", "idle")
+
+	control := regexp.MustCompile(`<(?:a|button) [^>]*>`)
+	withID := regexp.MustCompile(` id="([^"]+)"`)
+	for _, tt := range []struct {
+		path     string
+		disabled bool
+		want     int
+	}{
+		{"/jobs", false, 6},
+		{"/runners", false, 6},
+		{"/pools", false, 2},
+		{"/pools", true, 2},
+		{"/", false, 2},
+	} {
+		if tt.disabled {
+			if err := srv.poolMgr.Disable("test-pool"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		body := visit(srv, http.MethodGet, tt.path, "", "").Body.String()
+		_, table, _ := strings.Cut(body, "<tbody>")
+		table, _, _ = strings.Cut(table, "</tbody>")
+		controls := control.FindAllString(table, -1)
+		if len(controls) != tt.want {
+			t.Errorf("%s: expected %d links and buttons, got %q", tt.path, tt.want, controls)
+		}
+		for _, c := range controls {
+			id := withID.FindStringSubmatch(c)
+			if id == nil {
+				t.Errorf("%s: expected an id in %s", tt.path, c)
+			} else if n := strings.Count(body, id[0]); n != 1 {
+				t.Errorf("%s: expected the id %s once, got %d", tt.path, id[1], n)
+			}
 		}
 	}
 }

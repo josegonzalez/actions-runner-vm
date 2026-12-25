@@ -117,8 +117,10 @@ arvm
 |---------|------------------|-------|
 | All | A path that starts with `/`, `.` or `~`, or a name that ends in `.ext4` | No image |
 | `docker`, `firecracker` | `registry.example.com:5000/team/image:1` | `team/image:1`, without the registry |
-| `incus-vm`, `incus-container`, `lxd` | `pi1:base` | `base`, without the remote. `images`, `ubuntu` and `ubuntu-daily` are public and stay. |
+| `incus-vm`, `incus-container`, `lxd` | `pi1:base` | `base`, without the remote. `images`, `ubuntu`, `ubuntu-daily`, `ubuntu-minimal` and `ubuntu-minimal-daily` are public and stay. |
 | `orbstack` | `ubuntu:24.04` | `ubuntu:24.04` |
+
+arvm also shows no image if another registry can follow the first one, as in `proxy.example.com/registry.example.com/image`, if it is longer than 255 characters, or if it has other characters than letters, digits and `._-/:+`, except for a digest such as `@sha256:...`.
 
 The names of pools and the rest of an image's name are shown as they are, so check them before you turn this on. The runner's name has the pool's name in it in any case, but shortened if it is long.
 
