@@ -95,6 +95,7 @@ type limits struct {
 	create  time.Duration // Creating an instance without cloning, until it is ready
 	ready   time.Duration // Until a new instance is ready
 	install time.Duration // From the first install script to the end of the start script
+	connect time.Duration // From the end of the start script until the runner is connected
 	remove  time.Duration // Each attempt to delete an instance
 	// late is how long an instance may still appear after the command that creates
 	// it was stopped at a limit. Its server can go on, such as with a download.
@@ -123,13 +124,17 @@ type Manager struct {
 	// earlyDeleteInterval is the time between attempts to delete an instance whose
 	// creation has not ended.
 	earlyDeleteInterval time.Duration
-	// requestTimeout limits looking up a runner at its provider.
+	// requestTimeout limits each question about a runner to its provider.
 	requestTimeout time.Duration
-	now            func() time.Time
-	bases          *bases
-	jitConfigs     sync.Map // func() []string by runner ID, with the secrets to keep out of logs
-	stopCh         chan struct{}
-	wg             sync.WaitGroup
+	// connectInterval is how often the provider is asked whether a new runner is
+	// connected, and connectionRound limits a round of checks of idle runners.
+	connectInterval time.Duration
+	connectionRound time.Duration
+	now             func() time.Time
+	bases           *bases
+	jitConfigs      sync.Map // func() []string by runner ID, with the secrets to keep out of logs
+	stopCh          chan struct{}
+	wg              sync.WaitGroup
 
 	mu      sync.Mutex // serializes updates of runners and jobs in the store
 	running bool
@@ -145,6 +150,10 @@ type Manager struct {
 	interrupted map[string]bool      // Registered, but not ready when arvm stopped
 	warned      map[string]time.Time // Last warning that the instance is kept
 	offline     map[string]bool      // Idle, but not connected at the last check
+	// notConnected is like offline, but for checkConnections.
+	notConnected map[string]bool
+	// lastAsked is the runner that checkConnections asked about last.
+	lastAsked string
 	// lastFailed has the runner whose request ended the last round of checks
 	// early, by provider.
 	lastFailed map[string]string
@@ -198,26 +207,30 @@ func NewManager(
 			create:  30 * time.Minute,
 			ready:   5 * time.Minute,
 			install: 30 * time.Minute,
+			connect: 2 * time.Minute,
 			remove:  5 * time.Minute,
 			late:    30 * time.Minute,
 		},
 
 		earlyDeleteInterval: 10 * time.Second,
 
-		requestTimeout: 10 * time.Second,
-		now:            time.Now,
-		stopCh:         make(chan struct{}),
-		ctx:            context.Background(),
-		removals:       make(map[string]*removal),
-		deletions:      make(map[string]*deletion),
-		deleteSlots:    make(map[string]*deleteSlots),
-		creating:       make(map[string]*creation),
-		mayAppear:      make(map[string]time.Time),
-		settingUp:      make(map[string]bool),
-		lastFailed:     make(map[string]string),
-		interrupted:    make(map[string]bool),
-		warned:         make(map[string]time.Time),
-		offline:        make(map[string]bool),
+		requestTimeout:  10 * time.Second,
+		connectInterval: 5 * time.Second,
+		connectionRound: 30 * time.Second,
+		now:             time.Now,
+		stopCh:          make(chan struct{}),
+		ctx:             context.Background(),
+		removals:        make(map[string]*removal),
+		deletions:       make(map[string]*deletion),
+		deleteSlots:     make(map[string]*deleteSlots),
+		creating:        make(map[string]*creation),
+		mayAppear:       make(map[string]time.Time),
+		settingUp:       make(map[string]bool),
+		lastFailed:      make(map[string]string),
+		interrupted:     make(map[string]bool),
+		warned:          make(map[string]time.Time),
+		offline:         make(map[string]bool),
+		notConnected:    make(map[string]bool),
 	}
 	if providers.Gitea != nil {
 		m.gitea = newGiteaProvider(providers.Gitea, s, log)
@@ -365,7 +378,13 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 		took := time.Since(start)
 		<-m.provisionSem
 
-		if err != nil && !m.setupFailed(ctx, runnerID, err) {
+		var works bool
+		if err != nil {
+			works = m.setupFailed(ctx, runnerID, err)
+		} else {
+			works = m.waitUntilConnected(ctx, runnerID)
+		}
+		if !works {
 			return
 		}
 		m.metrics.RunnerProvisioned(poolName, p.Config.Backend, took)
@@ -592,6 +611,7 @@ func (m *Manager) createInstance(ctx context.Context, b types.Backend, id, name 
 	return instance, nil
 }
 
+// provisionRunner creates an instance and starts a runner in it.
 func (m *Manager) provisionRunner(ctx context.Context, id, name string, created time.Time, p config.PoolConfig, jit types.JITConfigurer) error {
 	m.log.Info().Str("runner", id).Str("pool", p.Name).Msg("Provisioning runner")
 
@@ -671,10 +691,6 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return errors.New("failed to start runner: " + cleanOutput(err.Error(), secrets...))
 	}
 
-	if err := m.runnerStarted(id); err != nil {
-		return err
-	}
-	m.log.Info().Str("runner", id).Msg("Runner ready")
 	return nil
 }
 
@@ -729,25 +745,6 @@ func (m *Manager) discardRegistration(ctx context.Context, id, name string, prov
 		r.State = string(StateProvisioning)
 	}
 	m.save(r)
-}
-
-// runnerStarted marks a runner as idle, unless it already got a job. That may even
-// be over, and the runner deleted.
-func (m *Manager) runnerStarted(id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	r, err := m.store.GetRunner(id)
-	if err != nil {
-		return fmt.Errorf("failed to load runner %s: %w", id, err)
-	}
-	if r == nil || r.State != string(StateRegistering) {
-		return nil
-	}
-	r.State = string(StateIdle)
-	if err := m.store.UpdateRunner(r); err != nil {
-		return fmt.Errorf("failed to save runner %s: %w", id, err)
-	}
-	return nil
 }
 
 // dockerInstallScript installs Docker for nested containers when it is missing.

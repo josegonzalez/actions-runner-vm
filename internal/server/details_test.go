@@ -43,13 +43,17 @@ printf '%s\n' "$arg" >>'` + calls + `'
 			t.Fatal(err)
 		}
 		m := srv.runnerMgr.(*runner.Manager)
+		if err := m.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 		id, err := m.CreateRunner(context.Background(), "p1", func(context.Context, string) (*types.JITConfig, error) {
 			return &types.JITConfig{RunnerID: 1, Encoded: "secret"}, nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for deadline := time.Now().Add(10 * time.Second); m.Get(id).State != runner.StateIdle; time.Sleep(5 * time.Millisecond) {
+		// It waits for GitHub then. Stopping waits until the start script has ended
+		for deadline := time.Now().Add(10 * time.Second); m.Get(id).State != runner.StateRegistering; time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("Expected the runner to start, got %+v", m.Get(id))
 			}

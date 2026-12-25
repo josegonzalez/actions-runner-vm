@@ -77,6 +77,7 @@ func (tt *tracked) startOnce() {
 // restart replaces the manager by one that has nothing in memory.
 func (tt *tracked) restart(gh GitHubClient) {
 	tt.m = NewManager(tt.s, tt.b, Providers{GitHub: gh}, tt.m.poolMgr, Options{}, tt.m.log)
+	tt.m.connectInterval = time.Millisecond
 }
 
 // want checks a runner's state, and whether it has an instance.

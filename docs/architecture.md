@@ -62,8 +62,9 @@ If arvm restarts before step 3, the pools are enabled again, so start over.
 2. The dispatcher compares that number, plus the pools' `min_runners`, with the runners that exist. It creates the missing ones in the pool with the most free capacity, within `max_runners` and `max_concurrent_runners`.
 3. The runner manager creates an instance, waits until it is ready, and installs the Actions runner. With [cloning](backends.md#cloning-runners-from-a-base), the instance is a clone of a base that already has the runner.
 4. arvm registers the runner with a just-in-time configuration, which is valid for a single runner.
-5. GitHub gives the job to any idle runner in the scale set. This may not be the one created for it.
-6. When the job completes, arvm deletes the instance.
+5. arvm starts the runner and waits until GitHub says that it is [connected](#runners-that-do-not-connect).
+6. GitHub gives the job to any connected runner in the scale set. This may not be the one created for it.
+7. When the job completes, arvm deletes the instance.
 
 Creating an instance until it is ready may take 30 minutes, and installing, registering and starting the runner another 30 minutes. A runner that takes longer fails, so that a step that hangs does not keep its job waiting forever. The time in which a runner waits for its turn or for a [base](#bases) does not count. With cloning, building a base may take 30 minutes, and cloning an instance and waiting until it is ready 5 minutes each.
 
@@ -86,7 +87,7 @@ On backends with cloning, runners with the same image and setup share a base. It
 |-------|---------|
 | `pending` | Waiting to be provisioned. |
 | `provisioning` | The instance is being created, or the runner installed. Includes waiting for a [base](#bases). |
-| `registering` | Registered on GitHub, and starting. |
+| `registering` | Registered on GitHub, and starting. Lasts until the runner is [connected to GitHub](#runners-that-do-not-connect), or gets a job. |
 | `idle` | Ready for a job. |
 | `busy` | Running a job. |
 | `terminating` | Being deleted. Counts towards the limits until its instance is gone. |
@@ -111,6 +112,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 - Runners whose setup was interrupted by a restart are deleted at startup. If a runner was already registered, it may have a job, so arvm first asks GitHub to remove it.
 - Unfinished [bases](#bases), those that no pool uses, and all but the newest of each kind are deleted at startup, before arvm creates runners. This only happens if a backend has cloning enabled. After a build, the older bases that it replaces are deleted too.
 - Idle and busy runners that GitHub no longer knows are deleted. A runner unregisters after its job, so these are done.
+- Idle runners that are [not connected to GitHub](#runners-that-do-not-connect), for example since their host was restarted, are replaced.
 - The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
 - If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart.
 - If the instance is gone, but GitHub cannot be reached to remove the runner there, the runner stays `terminating` and arvm tries again every five minutes, for up to a day. It no longer counts towards the limits.
@@ -123,15 +125,28 @@ If creating an instance is stopped at its time limit, the backend may still go o
 
 Another GitHub server does not know the existing runners. arvm would take them for done, and delete them during their jobs. It therefore remembers the server that its runners belong to. If `github.api_url` names another one, arvm exits at startup, before it changes anything, until the runners are gone. `failed` runners whose instance is deleted do not count. See [Changing the server](configuration.md#changing-the-server) for the steps.
 
+### Runners that do not connect
+
+A runner whose process does not run would otherwise count as one that takes the next job, and the job would wait for it. arvm therefore asks GitHub whether its runners are connected:
+
+- After it has started a runner, arvm asks every 5 seconds for up to 2 minutes. Most runners are connected at the first question. If GitHub still says that the runner is offline, its setup has failed with `the runner did not connect to GitHub within 2m0s`. During the wait, the runner no longer counts towards [`dispatch_concurrency`](configuration.md#global).
+- Every minute, arvm asks about runners that have been idle for more than 2 minutes, at most 20 of them in turn. One that is offline in two checks in a row is replaced, and arvm logs a warning with its pool.
+
+In both cases, arvm asks GitHub to remove the runner first, and keeps it if it [has a job](#runners-that-may-have-a-job). It also keeps a runner if GitHub does not answer, or does not clearly say that the runner is offline. Busy runners are not checked, since GitHub itself ends the job of a runner that is gone.
+
+These questions count towards the hourly limit that GitHub has for the requests of an app. A new runner usually takes one, and the checks take at most 1200 an hour.
+
 ### Runners that may have a job
 
-Setting up a runner can fail after it was started, for example if the connection to its host breaks. The runner may have a job in spite of that. arvm therefore asks GitHub to remove a registered runner before it deletes the instance, which GitHub refuses while the runner has a job:
+Setting up a runner can fail after it was started, for example if the connection to its host breaks or if GitHub says that it is offline. The runner may have a job in spite of that. arvm therefore asks GitHub to remove a registered runner before it deletes the instance, which GitHub refuses while the runner has a job:
 
 | GitHub's answer | What happens after a failed setup |
 |-----------------|-----------------------------------|
 | The runner was removed | The runner becomes `failed`, and its instance is deleted. |
 | The runner has a job, or is unknown because its job is over | The runner is kept as if its setup had worked, and deleted after its job. |
 | An error | The runner becomes `failed`, but its instance is kept until GitHub answers. |
+
+An idle runner that is offline is only deleted after the first answer. After any other, it stays idle.
 
 The same question comes before each further attempt to delete an instance, also if you deleted the runner yourself. If the first attempt failed and the runner has a job, arvm only tries again after that job, so repeat the deletion if it cannot wait.
 

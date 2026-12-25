@@ -180,7 +180,9 @@ type fakeGitHub struct {
 	err      error
 	onExists func(ctx context.Context, name string) (bool, error)
 	onRemove func(ctx context.Context, name string) (types.Removal, error)
-	calls    *callLog
+	// onConnection answers whether a runner is connected. Without it, all are
+	onConnection func(ctx context.Context, name string) (types.Connection, error)
+	calls        *callLog
 
 	mu      sync.Mutex
 	removed []int64
@@ -208,6 +210,14 @@ func (g *fakeGitHub) RemoveUnlessBusy(ctx context.Context, name string, id int64
 	return types.RemovalDone, nil
 }
 
+func (g *fakeGitHub) RunnerConnection(ctx context.Context, name string, _ int64) (types.Connection, error) {
+	g.calls.add("connection " + name)
+	if g.onConnection != nil {
+		return g.onConnection(ctx, name)
+	}
+	return types.ConnectionOnline, nil
+}
+
 func setupLifecycle(t *testing.T) (*Manager, *store.Store, *fakeBackend, *fakeGitHub) {
 	t.Helper()
 	m, s := setupManagerTest(t)
@@ -215,6 +225,7 @@ func setupLifecycle(t *testing.T) (*Manager, *store.Store, *fakeBackend, *fakeGi
 	calls := &callLog{}
 	b, gh := &fakeBackend{calls: calls}, &fakeGitHub{known: map[string]bool{}, calls: calls}
 	m.backends, m.ghClient, m.runnerVersion = b, gh, "9.9.9"
+	m.connectInterval = time.Millisecond
 	return m, s, b, gh
 }
 

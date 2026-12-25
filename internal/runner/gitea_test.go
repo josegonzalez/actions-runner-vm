@@ -165,6 +165,7 @@ func newGiteaTest(t *testing.T) *giteaTest {
 // replaceManager replaces the manager by one that has nothing in memory.
 func (gt *giteaTest) replaceManager(providers Providers) {
 	gt.m = NewManager(gt.s, gt.b, providers, gt.m.poolMgr, Options{RunnerVersion: "9.9.9", GiteaRunnerVersion: "6.6.6"}, gt.m.log)
+	gt.m.connectInterval = time.Millisecond
 	if gt.m.gitea != nil {
 		gt.m.gitea.settle = 5 * time.Millisecond
 	}

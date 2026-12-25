@@ -284,6 +284,7 @@ func (m *Manager) forget(id string) error {
 	delete(m.warned, id)
 	delete(m.mayAppear, id)
 	delete(m.offline, id)
+	delete(m.notConnected, id)
 	return nil
 }
 
