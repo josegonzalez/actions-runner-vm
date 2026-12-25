@@ -29,9 +29,9 @@ Unit tests use fakes for GitHub and the backends, so they need no credentials an
 
 ## Integration tests
 
-Unit tests cannot show whether a backend's command line tool behaves as arvm expects. The integration tests create real instances to check that. They need Linux and use `sudo`.
+Unit tests cannot show whether a backend's command line tool or a Gitea server behaves as arvm expects. The integration tests create real instances to check that. They need Linux and use `sudo`.
 
-Each backend's tests are skipped unless its variables are set, so you only need the backends you want to test. The [integration workflow](../.github/workflows/integration.yml) shows how CI installs each one. There are no integration tests for Orbstack. The test for Incus containers checks `disk_gb`, so the default profile must use a storage pool that [supports it](backends.md#disk-size-on-incus-and-lxd).
+The tests of each backend and of Gitea are skipped unless their variables are set, so you only need what you want to test. The [integration workflow](../.github/workflows/integration.yml) shows how CI installs each one. There are no integration tests for Orbstack. The test for Incus containers checks `disk_gb`, so the default profile must use a storage pool that [supports it](backends.md#disk-size-on-incus-and-lxd).
 
 ```bash
 ARVM_IT_INCUS_IMAGE=images:ubuntu/24.04 \
@@ -43,7 +43,7 @@ ARVM_IT_DOCKER_IMAGE=nestybox/ubuntu-jammy-systemd-docker \
 make test-integration
 ```
 
-`INTEGRATION_BACKENDS` limits which tests are built and run.
+`INTEGRATION_BACKENDS` limits which tests are built and run. The name for Gitea is `gitea`.
 
 ### Firecracker
 
@@ -82,6 +82,25 @@ ARVM_IT_DOCKER_KATA_IMAGE=arvm-kata-test \
 make test-integration INTEGRATION_BACKENDS=docker
 ```
 
+### Gitea
+
+This test runs a whole arvm server with a real Gitea server and Docker containers as instances. It needs neither KVM nor Sysbox, but the instances download gitea-runner. Build both images first:
+
+```bash
+docker build -t arvm-gitea-test internal/server/testdata/gitea
+docker build -t arvm-gitea-runner-test internal/server/testdata/runner
+```
+
+Then run the test:
+
+```bash
+ARVM_IT_GITEA_IMAGE=arvm-gitea-test \
+ARVM_IT_GITEA_RUNNER_IMAGE=arvm-gitea-runner-test \
+make test-integration INTEGRATION_BACKENDS=gitea
+```
+
+The test publishes Gitea on a free port of the gateway of Docker's default bridge, so that the instances reach it at the same address as arvm. It removes the containers `arvm-it-server` and `arvm-it-gitea-*` at the start and at the end.
+
 ## Configuration schema
 
 The [JSON Schema](configuration.md#editor-support) of the configuration file is generated from the types in `internal/config` and the `Settings` of each backend. Run this after you add or change a setting, and commit both copies of `config.schema.json`:
@@ -108,7 +127,7 @@ It starts the dashboard with sample data, which needs no backend or GitHub App, 
 
 ## Actions runner version
 
-arvm installs the version named in `internal/runner/version/Dockerfile`. That file is never built. It exists because Dependabot can update image tags, and checks this one every week. `internal/runner/version/gitea/Dockerfile` does the same for gitea-runner, which arvm cannot be configured to use yet.
+arvm installs the version named in `internal/runner/version/Dockerfile`. That file is never built. It exists because Dependabot can update image tags, and checks this one every week. `internal/runner/version/gitea/Dockerfile` does the same for gitea-runner.
 
 ## Releasing
 

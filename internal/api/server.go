@@ -46,13 +46,17 @@ type Server struct {
 	deleteWait time.Duration
 	// lastResponse is set by WatchGitHub
 	lastResponse func() (last time.Time, ok bool)
-	now          func() time.Time
+	// lastGiteaResponse is set by WatchGitea, and nil if there is nothing to wait for
+	lastGiteaResponse func() time.Time
+	maxGiteaAge       time.Duration
+	now               func() time.Time
 	// runURL is set by LinkRuns
 	runURL func(*store.Job) string
 }
 
 // maxResponseAge is how long ago GitHub's last answer can be while arvm is ready.
-// GitHub answers each request for jobs after about a minute.
+// GitHub answers each request for jobs after about a minute. Gitea answers at once,
+// but is only asked after each gitea.poll_interval.
 const maxResponseAge = 3 * time.Minute
 
 // NewServer creates a new API server. It serves m and adds the state of runners,
@@ -108,6 +112,15 @@ func (s *Server) WatchGitHub(lastResponse func() (last time.Time, ok bool)) {
 	s.lastResponse = lastResponse
 }
 
+// WatchGitea sets where the time of Gitea's last answer comes from, which is zero
+// before the first one. interval is the time between two requests. Without a call of
+// WatchGitea, Gitea is not checked. It must be called before the server is used, and
+// lastResponse must not block for long.
+func (s *Server) WatchGitea(lastResponse func() time.Time, interval time.Duration) {
+	s.lastGiteaResponse = lastResponse
+	s.maxGiteaAge = maxResponseAge + interval
+}
+
 // LinkRuns sets where the address of a job's run comes from, which is empty if
 // there is none. Without a call of LinkRuns, no job has one. It must be called
 // before the server is used.
@@ -122,10 +135,22 @@ func (s *Server) lastGitHubResponse() (last time.Time, ok bool) {
 	return s.lastResponse()
 }
 
-// ready reports whether arvm can get jobs. It sends no requests.
-func (s *Server) ready() bool {
-	last, ok := s.lastGitHubResponse()
-	return !ok || !last.IsZero() && s.now().Sub(last) <= maxResponseAge
+// disconnected returns the names of the providers that arvm cannot get jobs from. It
+// sends no requests.
+func (s *Server) disconnected() []string {
+	var names []string
+	check := func(name string, last time.Time, maxAge time.Duration) {
+		if last.IsZero() || s.now().Sub(last) > maxAge {
+			names = append(names, name)
+		}
+	}
+	if last, ok := s.lastGitHubResponse(); ok {
+		check("GitHub", last, maxResponseAge)
+	}
+	if s.lastGiteaResponse != nil {
+		check("Gitea", s.lastGiteaResponse(), s.maxGiteaAge)
+	}
+	return names
 }
 
 func (s *Server) setupRoutes() {
@@ -139,7 +164,7 @@ func (s *Server) setupRoutes() {
 	s.handle(http.MethodGet, "/health", scopePublic, s.handleHealth)
 	s.handle(http.MethodGet, "/api/v1/health", scopePublic, s.handleHealth)
 
-	// Connection to GitHub
+	// Connection to GitHub and Gitea
 	s.handle(http.MethodGet, "/ready", scopePublic, s.handleReady)
 	s.handle(http.MethodGet, "/api/v1/ready", scopePublic, s.handleReady)
 
@@ -175,18 +200,18 @@ func (s *Server) setupRoutes() {
 // it can only fail to start because of a mistake in them.
 func (s *Server) setupDashboard() {
 	d, err := dashboard.New(dashboard.Deps{
-		PoolMgr:    s.poolMgr,
-		Store:      s.store,
-		Dispatcher: s.dispatcher,
-		Closing:    s.closing,
-		RunnerMgr:  func() *runner.Manager { return s.runnerMgr },
-		DeleteWait: func() time.Duration { return s.deleteWait },
-		Mode:       func() string { return s.cfg.Auth.Mode },
-		TLS:        func() bool { return s.cfg.TLS.Enabled },
-		CheckHost:  s.checkHost,
-		Ready:      s.ready,
-		RunURL:     func(j *store.Job) string { return s.runURL(j) },
-		Log:        s.log,
+		PoolMgr:      s.poolMgr,
+		Store:        s.store,
+		Dispatcher:   s.dispatcher,
+		Closing:      s.closing,
+		RunnerMgr:    func() *runner.Manager { return s.runnerMgr },
+		DeleteWait:   func() time.Duration { return s.deleteWait },
+		Mode:         func() string { return s.cfg.Auth.Mode },
+		TLS:          func() bool { return s.cfg.TLS.Enabled },
+		CheckHost:    s.checkHost,
+		Disconnected: s.disconnected,
+		RunURL:       func(j *store.Job) string { return s.runURL(j) },
+		Log:          s.log,
 	})
 	if err != nil {
 		panic(err)
@@ -216,7 +241,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // handleReady gives no reason, since it needs no token.
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	if !s.ready() {
+	if len(s.disconnected()) > 0 {
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not ready"})
 		return
 	}

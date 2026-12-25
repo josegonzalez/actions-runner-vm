@@ -27,6 +27,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/duration"
+	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
@@ -127,12 +128,88 @@ func (g *fakeGitHub) send(id int, jobMessages []string, runnerName string, assig
 		"statistics":{"totalAssignedJobs":%d,"totalRunningJobs":%d}}`, id, "["+strings.Join(jobs, ",")+"]", assigned, running)
 }
 
+// fakeGitea has a job once the test queues it. The test decides when a runner gets it
+// and when it completes.
+type fakeGitea struct {
+	*httptest.Server
+
+	mu     sync.Mutex
+	status string // Of job 5, or empty before it exists
+	runner string // Name of the only runner, whose ID is 42 like that at GitHub
+}
+
+func newFakeGitea(t *testing.T) *fakeGitea {
+	t.Helper()
+	g := &fakeGitea{}
+	mux := http.NewServeMux()
+	g.Server = httptest.NewServer(mux)
+	t.Cleanup(g.Close)
+
+	handle := func(pattern string, answer func(w http.ResponseWriter, r *http.Request)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			answer(w, r)
+		})
+	}
+	// Like Gitea, which forgets the name of an ephemeral runner after its job
+	job := func() string {
+		conclusion, runnerID, runnerName, completedAt := "", 0, "", "1970-01-01T00:00:00Z"
+		switch g.status {
+		case "in_progress":
+			runnerID, runnerName = 42, g.runner
+		case "completed":
+			conclusion, runnerID, completedAt = "success", 42, "2026-01-01T00:01:30Z"
+		}
+		return fmt.Sprintf(`{"id":5,"run_id":7,"name":"test","labels":["linux"],"status":%q,"conclusion":%q,"runner_id":%d,"runner_name":%q,
+			"url":"%s/api/v1/repos/my-org/my-repo/actions/jobs/5","created_at":%q,"started_at":"2026-01-01T00:00:00Z","completed_at":%q}`,
+			g.status, conclusion, runnerID, runnerName, g.URL, time.Now().UTC().Format(time.RFC3339), completedAt)
+	}
+	handle("GET /api/v1/orgs/my-org/actions/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if g.status == "" || r.URL.Query().Get("status") != g.status {
+			_, _ = io.WriteString(w, `{"total_count":0,"jobs":[]}`)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[%s]}`, job())
+	})
+	handle("GET /api/v1/repos/my-org/my-repo/actions/jobs/5", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, job()) })
+	handle("POST /api/v1/orgs/my-org/actions/runners/registration-token", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"token":"registration"}`)
+	})
+	handle("POST /api/actions/runner.v1.RunnerService/Register", func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Name, Token string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Token != "registration" || g.runner != "" {
+			t.Errorf("Unexpected registration %+v after runner %q, error: %v", request, g.runner, err)
+		}
+		g.runner = request.Name
+		_, _ = fmt.Fprintf(w, `{"runner":{"id":"42","uuid":"u","name":%q,"token":"own","ephemeral":true}}`, g.runner)
+	})
+	handle("GET /api/v1/orgs/my-org/actions/runners/42", func(w http.ResponseWriter, r *http.Request) {
+		if g.status == "completed" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"not found","url":"u"}`)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"id":42,"name":%q,"status":"online","ephemeral":true}`, g.runner)
+	})
+	handle("GET /api/v1/orgs/my-org/actions/runners", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{"runners":[]}`) })
+	return g
+}
+
+func (g *fakeGitea) setJob(status string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.status = status
+}
+
 // e2eBackend can also create the instance of the fake backend, as a clone of a
 // base.
 type e2eBackend struct {
 	*backendtest.Fake
 	bases   sync.Map
 	runners chan string // Names of runners that were started
+	// giteaRunners has the names and servers of those for Gitea
+	giteaRunners chan string
 }
 
 func (*e2eBackend) Name() string { return "test-backend" }
@@ -150,9 +227,18 @@ func (*e2eBackend) WaitForReady(ctx context.Context, id string, timeout time.Dur
 
 func (b *e2eBackend) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
 	if stdin != nil {
-		// Only the script that starts the runner has input: the JIT config. GitHub
-		// cannot give the runner a job before that.
-		name, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, stdin))
+		// Only the script that starts the runner has input: the JIT config of GitHub, or
+		// the .runner file of Gitea. The runner cannot get a job before that.
+		input, err := io.ReadAll(stdin)
+		if err != nil {
+			return nil, err
+		}
+		var file struct{ Name, Address string }
+		if json.Unmarshal(input, &file) == nil {
+			b.giteaRunners <- file.Name + " " + file.Address
+			return &types.ExecResult{}, nil
+		}
+		name, err := base64.StdEncoding.DecodeString(string(input))
 		if err != nil {
 			return nil, err
 		}
@@ -214,9 +300,10 @@ func checkSeries(got metricstest.Series, want map[string]float64) error {
 	return errors.Join(errs...)
 }
 
-// TestEndToEnd runs a job with everything but GitHub and the backend being real.
+// TestEndToEnd runs a job of each provider with everything but the providers and the
+// backend being real.
 func TestEndToEnd(t *testing.T) {
-	gh := newFakeGitHub(t)
+	gh, gt := newFakeGitHub(t), newFakeGitea(t)
 	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -238,23 +325,31 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	giteaClient, err := gitea.NewClient(config.GiteaConfig{URL: gt.URL, Token: "access", Scope: config.ScopeConfig{Type: "organization", Name: "my-org"}}, m)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	labels := []string{"linux"}
 	poolMgr := pool.NewManager([]config.PoolConfig{
 		{Name: "linux", Backend: "test-backend", Labels: labels, MaxRunners: 1},
+		{Name: "linux-gitea", Provider: config.ProviderGitea, Backend: "test-backend", Labels: labels, MaxRunners: 1},
 		{Name: "broken", Backend: "test-backend", Labels: labels, MaxRunners: 1, Instance: config.InstanceConfig{Image: "missing"}, Enabled: new(false)},
 	}, s, log)
 	fake := &backendtest.Fake{}
-	started := make(chan string, 1)
-	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(&e2eBackend{Fake: fake, runners: started}, m)}, runner.Providers{GitHub: ghClient}, poolMgr, runner.Options{
+	started, startedGitea := make(chan string, 1), make(chan string, 1)
+	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(&e2eBackend{Fake: fake, runners: started, giteaRunners: startedGitea}, m)}, runner.Providers{GitHub: ghClient, Gitea: giteaClient}, poolMgr, runner.Options{
 		FollowInterval: 5 * time.Millisecond,
 		BaseMaxAges:    map[string]time.Duration{"test-backend": 7 * duration.Day},
 		Metrics:        m,
 	}, log)
-	disp := dispatcher.New(10, runnerMgr, poolMgr, log)
-	listener := github.NewListener(ghClient, "arvm", poolMgr.Groups(), disp, runnerMgr, log)
+	// Both providers share the only place for a runner
+	disp := dispatcher.New(1, runnerMgr, poolMgr, log)
+	listener := github.NewListener(ghClient, "arvm", poolMgr.GroupsOf(config.ProviderGitHub), disp, runnerMgr, log)
+	giteaListener := gitea.NewListener(giteaClient, 5*time.Millisecond, poolMgr, s, disp, runnerMgr, log)
 	apiServer := api.NewServer(config.APIConfig{Auth: config.AuthConfig{Mode: "required"}}, s, runnerMgr, poolMgr, disp, m, log)
 	apiServer.WatchGitHub(listener.LastResponse)
+	apiServer.WatchGitea(giteaListener.LastResponse, 5*time.Millisecond)
 	server := httptest.NewServer(apiServer.Handler())
 	t.Cleanup(server.Close)
 
@@ -319,6 +414,14 @@ func TestEndToEnd(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("Timed out waiting for a runner")
 	}
+	if ready, err := reader.Ready(ctx); ready || err != nil {
+		t.Errorf("Expected not to be ready before Gitea answers, got %t and %v", ready, err)
+	}
+	gt.setJob("queued")
+	if err := giteaListener.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(giteaListener.Stop)
 	eventually(t, "the server to be ready", func() error {
 		if ready, err := reader.Ready(ctx); !ready || err != nil {
 			return fmt.Errorf("got %t and %v", ready, err)
@@ -382,13 +485,18 @@ func TestEndToEnd(t *testing.T) {
 		during = scrape()
 		return checkSeries(during, map[string]float64{
 			`arvm_active_jobs`:                        1,
-			`arvm_queue_size`:                         1,
+			`arvm_queue_size`:                         2, // One of each provider
 			`arvm_runners{pool="linux",state="busy"}`: 1,
 			`arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="linux"}`: 1,
 		})
 	})
 
 	// Complete the job
+	select {
+	case name := <-startedGitea:
+		t.Errorf("Expected no runner for Gitea while that of GitHub is busy, got %s", name)
+	default:
+	}
 	gh.send(2, []string{"JobCompleted"}, name, 0, 0)
 	for id, timeout := "", time.After(20*time.Second); id != "2"; {
 		select {
@@ -399,8 +507,8 @@ func TestEndToEnd(t *testing.T) {
 	}
 	// Do not wait for this. arvm also records the demand every 10 seconds, which
 	// would hide that it did not do so for the message.
-	if err := checkSeries(scrape(), map[string]float64{`arvm_active_jobs`: 0, `arvm_queue_size`: 0}); err != nil {
-		t.Errorf("Expected no demand after the job: %v", err)
+	if err := checkSeries(scrape(), map[string]float64{`arvm_active_jobs`: 0, `arvm_queue_size`: 1}); err != nil {
+		t.Errorf("Expected only the demand of Gitea after the job: %v", err)
 	}
 	select {
 	case err := <-followed:
@@ -410,7 +518,7 @@ func TestEndToEnd(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("Timed out waiting for the runner to be deleted")
 	}
-	for poolName, want := range map[string]int{"linux": 1, "broken": 0} {
+	for poolName, want := range map[string]int{"linux": 1, "linux-gitea": 0, "broken": 0} {
 		jobs, err := reader.ListJobs(ctx, time.Hour, poolName)
 		if err != nil || len(jobs) != want {
 			t.Fatalf("Expected %d jobs in %s, got %v, %v", want, poolName, jobs, err)
@@ -418,6 +526,35 @@ func TestEndToEnd(t *testing.T) {
 		if want == 1 && (jobs[0].Result != "succeeded" || jobs[0].RunnerID != r.ID || jobs[0].Repository != "my-org/my-repo" || jobs[0].Provider != "github" || r.Provider != "github") {
 			t.Errorf("Unexpected job: %+v", jobs[0])
 		}
+	}
+
+	// Now there is room for the job of Gitea
+	select {
+	case started := <-startedGitea:
+		if name, address, _ := strings.Cut(started, " "); name == "" || name == r.Name || address != gt.URL {
+			t.Errorf("Expected another runner for %s, got %q", gt.URL, started)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Timed out waiting for a runner for Gitea")
+	}
+	gt.setJob("in_progress")
+	eventually(t, "a busy runner for Gitea", func() error {
+		return checkSeries(scrape(), map[string]float64{
+			`arvm_active_jobs`: 1,
+			`arvm_queue_size`:  0,
+			`arvm_runners{pool="linux-gitea",state="busy"}`: 1,
+		})
+	})
+	gt.setJob("completed")
+	eventually(t, "the runner of Gitea to be deleted", func() error {
+		if runners, err := reader.ListRunners(ctx, "", ""); err != nil || len(runners) != 0 {
+			return fmt.Errorf("got %v, %v", runners, err)
+		}
+		return nil
+	})
+	jobs, err := reader.ListJobs(ctx, time.Hour, "linux-gitea")
+	if err != nil || len(jobs) != 1 || jobs[0].Result != "succeeded" || jobs[0].Repository != "my-org/my-repo" || jobs[0].Provider != "gitea" {
+		t.Errorf("Expected a job of Gitea that succeeded, got %+v, %v", jobs, err)
 	}
 
 	// Look back in days, from the client and with since=7d
@@ -454,23 +591,27 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	if err := checkSeries(after, map[string]float64{
-		`arvm_queue_size`:                                            0,
-		`arvm_active_jobs`:                                           0,
-		`arvm_runners{pool="linux",state="busy"}`:                    0,
-		`arvm_runners{pool="broken",state="failed"}`:                 1,
-		`arvm_jobs_completed_total{pool="linux",result="succeeded"}`: 1,
-		`arvm_job_duration_seconds_sum{pool="linux"}`:                90,
-		`arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="linux"}`:      1,
-		`arvm_backend_operations_total{backend="test-backend",operation="create",result="success"}`: 1,
+		`arvm_queue_size`:                                                                      0,
+		`arvm_active_jobs`:                                                                     0,
+		`arvm_runners{pool="linux",state="busy"}`:                                              0,
+		`arvm_runners{pool="broken",state="failed"}`:                                           1,
+		`arvm_jobs_completed_total{pool="linux",result="succeeded"}`:                           1,
+		`arvm_jobs_completed_total{pool="linux-gitea",result="succeeded"}`:                     1,
+		`arvm_job_duration_seconds_sum{pool="linux"}`:                                          90,
+		`arvm_job_duration_seconds_sum{pool="linux-gitea"}`:                                    90,
+		`arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="linux"}`: 1,
+		// Each provider has a base of its own
+		`arvm_backend_operations_total{backend="test-backend",operation="create",result="success"}`: 2,
 		`arvm_backend_operations_total{backend="test-backend",operation="create",result="error"}`:   1,
-		// The runner, and the machine of the failed build
-		`arvm_backend_operations_total{backend="test-backend",operation="delete",result="success"}`: 2,
-		`arvm_backend_operations_total{backend="test-backend",operation="clone",result="success"}`:  1,
-		`arvm_base_builds_total{backend="test-backend",result="success"}`:                           1,
+		// Both runners, and the machine of the failed build
+		`arvm_backend_operations_total{backend="test-backend",operation="delete",result="success"}`: 3,
+		`arvm_backend_operations_total{backend="test-backend",operation="clone",result="success"}`:  2,
+		`arvm_base_builds_total{backend="test-backend",result="success"}`:                           2,
 		`arvm_base_builds_total{backend="test-backend",result="error"}`:                             1,
 		`arvm_github_requests_total{code="200",endpoint="jit_config",method="POST"}`:                1,
 		`arvm_github_requests_total{code="200",endpoint="acquire_jobs",method="POST"}`:              1,
 		`arvm_github_requests_total{code="200",endpoint="messages",method="GET"}`:                   2,
+		`arvm_gitea_requests_total{code="200",endpoint="register",method="POST"}`:                   1,
 		`arvm_api_requests_total{code="201",method="POST",path="/api/v1/tokens"}`:                   1,
 		`arvm_api_requests_total{code="200",method="GET",path="/api/v1/runners/{id}/logs"}`:         1,
 	}); err != nil {

@@ -45,7 +45,7 @@ arvm
 <footer class="tide-footer py-3">
 <div class="app-container d-flex flex-wrap justify-content-between gap-2">
 <span data-testid="version">{{.Version}}</span>
-<span>Health: <span class="badge {{if .Ready}}tint-ok{{else}}tint-danger{{end}}" data-testid="health">{{if .Ready}}ok{{else}}no connection to GitHub{{end}}</span></span>
+<span>Health: <span class="badge {{if .Disconnected}}tint-danger{{else}}tint-ok{{end}}" data-testid="health">{{if .Disconnected}}no connection to {{.Disconnected}}{{else}}ok{{end}}</span></span>
 </div>
 </footer>
 {{- end}}

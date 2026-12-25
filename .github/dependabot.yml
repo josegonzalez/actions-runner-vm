@@ -20,6 +20,16 @@ updates:
     schedule:
       interval: weekly
 
+  - package-ecosystem: docker
+    directory: /internal/server/testdata/gitea
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /internal/server/testdata/runner
+    schedule:
+      interval: weekly
+
   # Default Actions runner version
   - package-ecosystem: docker
     directory: /internal/runner/version

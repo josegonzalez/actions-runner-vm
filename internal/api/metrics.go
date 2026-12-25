@@ -23,7 +23,7 @@ var (
 	poolEnabledDesc = prometheus.NewDesc("arvm_pool_enabled",
 		"Whether the pool creates runners (1) or is disabled (0).", []string{"pool"}, nil)
 	queueSizeDesc = prometheus.NewDesc("arvm_queue_size",
-		"Jobs that GitHub has assigned to arvm and that wait for a runner.", nil, nil)
+		"Jobs for arvm that wait for a runner.", nil, nil)
 	activeJobsDesc = prometheus.NewDesc("arvm_active_jobs",
 		"Jobs that are running.", nil, nil)
 	lastResponseDesc = prometheus.NewDesc("arvm_github_last_response_timestamp_seconds",

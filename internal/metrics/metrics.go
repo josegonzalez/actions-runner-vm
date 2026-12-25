@@ -47,6 +47,7 @@ type Metrics struct {
 	apiRequests          *prometheus.CounterVec
 	apiRequestDuration   *prometheus.HistogramVec
 	githubRequests       *prometheus.CounterVec
+	giteaRequests        *prometheus.CounterVec
 	backendOperations    *prometheus.CounterVec
 }
 
@@ -63,7 +64,7 @@ func New() *Metrics {
 		registry: registry,
 		jobs: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "arvm_jobs_completed_total",
-			Help: "Jobs that completed, by the result that GitHub reported.",
+			Help: "Jobs that completed, by their result.",
 		}, []string{"pool", "result"}),
 		jobDuration: factory.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "arvm_job_duration_seconds",
@@ -98,6 +99,10 @@ func New() *Metrics {
 		githubRequests: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "arvm_github_requests_total",
 			Help: "HTTP requests sent to GitHub, including retries.",
+		}, []string{"endpoint", "method", "code"}),
+		giteaRequests: factory.NewCounterVec(prometheus.CounterOpts{
+			Name: "arvm_gitea_requests_total",
+			Help: "HTTP requests sent to Gitea.",
 		}, []string{"endpoint", "method", "code"}),
 		backendOperations: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "arvm_backend_operations_total",
@@ -179,11 +184,20 @@ func (m *Metrics) APIRequestDuration(method, path string, d time.Duration) {
 // GitHubRequest records a request to GitHub. endpoint is a fixed name, not the
 // path of the request. code is ignored if there is an error.
 func (m *Metrics) GitHubRequest(endpoint, method string, code int, err error) {
+	countRequest(m.githubRequests, endpoint, method, code, err)
+}
+
+// GiteaRequest is like GitHubRequest, but for a request to Gitea.
+func (m *Metrics) GiteaRequest(endpoint, method string, code int, err error) {
+	countRequest(m.giteaRequests, endpoint, method, code, err)
+}
+
+func countRequest(requests *prometheus.CounterVec, endpoint, method string, code int, err error) {
 	result := strconv.Itoa(code)
 	if err != nil {
 		result = resultOf(err)
 	}
-	m.githubRequests.WithLabelValues(endpoint, knownMethod(method), result).Inc()
+	requests.WithLabelValues(endpoint, knownMethod(method), result).Inc()
 }
 
 // BackendOperation records an operation on a backend.

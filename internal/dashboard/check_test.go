@@ -13,7 +13,7 @@ import (
 )
 
 func TestConfigCheck_OneAtATime(t *testing.T) {
-	d, err := New(Deps{TLS: func() bool { return false }, Mode: func() string { return "none" }, Ready: func() bool { return true }})
+	d, err := New(Deps{TLS: func() bool { return false }, Mode: func() string { return "none" }, Disconnected: func() []string { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func fillChecks(c *configChecks) (results chan error, leave []context.CancelFunc
 }
 
 func TestConfigCheck_TooManyWaiting(t *testing.T) {
-	d, err := New(Deps{TLS: func() bool { return false }, Mode: func() string { return "none" }, Ready: func() bool { return true }})
+	d, err := New(Deps{TLS: func() bool { return false }, Mode: func() string { return "none" }, Disconnected: func() []string { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

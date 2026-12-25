@@ -49,8 +49,8 @@ type Deps struct {
 	// CheckHost returns why a request without a session is rejected because of
 	// the name in its Host header, or "" if it is not
 	CheckHost func(*http.Request) string
-	// Ready reports whether GitHub answers
-	Ready func() bool
+	// Disconnected returns the names of the providers that do not answer
+	Disconnected func() []string
 	// RunURL returns the address of a job's run at its provider, or "" if there
 	// is none
 	RunURL func(*store.Job) string

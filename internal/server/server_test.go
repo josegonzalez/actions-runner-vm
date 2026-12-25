@@ -174,7 +174,7 @@ func TestServerStruct(t *testing.T) {
 	if s.dispatcher != nil {
 		t.Error("Expected nil dispatcher")
 	}
-	if s.listener != nil {
+	if s.listeners != nil {
 		t.Error("Expected nil listener")
 	}
 	if s.apiServer != nil {
@@ -231,10 +231,10 @@ func TestMetricsAreWired(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Stop(canceled, "x", true)
-	if err := srv.listener.Start(context.Background()); err != nil {
+	if err := srv.listeners[0].Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	defer srv.listener.Stop()
+	defer srv.listeners[0].Stop()
 
 	const (
 		backendOperation = `arvm_backend_operations_total{backend="d1",operation="stop",result="canceled"}`
@@ -434,7 +434,7 @@ func TestShutdownGivesAPIServerItsFullTime(t *testing.T) {
 	s := &Server{
 		log:       log,
 		store:     st,
-		listener:  &github.Listener{},
+		listeners: []jobListener{&github.Listener{}},
 		poolMgr:   pool.NewManager(nil, st, log),
 		runnerMgr: runners,
 		apiServer: apiServer,

@@ -29,10 +29,10 @@ type View struct {
 	CanAdmin bool
 	// Flashes are the messages shown above the page content.
 	Flashes []Flash
-	// Version and Ready are shown in the footer. Ready is false if GitHub does
-	// not answer.
-	Version string
-	Ready   bool
+	// Version and Disconnected are shown in the footer. Disconnected names the
+	// providers that do not answer.
+	Version      string
+	Disconnected string
 	// Data is the page's own data.
 	Data any
 }
@@ -112,15 +112,15 @@ func (rd *renderer) execute(page, tmpl string, data any) (*bytes.Buffer, error) 
 // view returns the layout's data for a request.
 func (d *Dashboard) view(w http.ResponseWriter, r *http.Request, title, nav string, data any) View {
 	return View{
-		Title:    title,
-		Nav:      nav,
-		Token:    tokenFrom(r),
-		CanWrite: d.can(r, store.ScopeWrite),
-		CanAdmin: d.can(r, store.ScopeAdmin),
-		Flashes:  d.flasher().Take(w, r),
-		Version:  version.Info(),
-		Ready:    d.deps.Ready(),
-		Data:     data,
+		Title:        title,
+		Nav:          nav,
+		Token:        tokenFrom(r),
+		CanWrite:     d.can(r, store.ScopeWrite),
+		CanAdmin:     d.can(r, store.ScopeAdmin),
+		Flashes:      d.flasher().Take(w, r),
+		Version:      version.Info(),
+		Disconnected: strings.Join(d.deps.Disconnected(), " and "),
+		Data:         data,
 	}
 }
 

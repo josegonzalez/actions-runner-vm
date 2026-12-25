@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -86,13 +87,16 @@ type Listener struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	// last is when the last poll worked, or nil. It is not protected, since stateMu can
+	// be held for long
+	last atomic.Pointer[time.Time]
+
 	// stateMu protects the fields below. Converge runs while it is held, since it
 	// would create a runner too many if it saw that a job's runner is done, but not
 	// that the job is.
 	stateMu    sync.Mutex
 	tracked    map[int64]*trackedJob // By the ID of the job
 	loaded     bool                  // The unfinished jobs of the store are tracked
-	last       time.Time             // The last poll that worked
 	incomplete bool                  // The jobs of the last poll were not all
 	forgot     bool                  // Jobs were forgotten because of maxMissing
 	labelSets  map[string]bool       // The labels that were logged since no pool has them
@@ -198,11 +202,12 @@ func (l *Listener) Wake() {
 }
 
 // LastResponse returns when Gitea last sent its lists of jobs. It is zero until
-// then.
+// then. It does not wait for anything.
 func (l *Listener) LastResponse() time.Time {
-	l.stateMu.Lock()
-	defer l.stateMu.Unlock()
-	return l.last
+	if last := l.last.Load(); last != nil {
+		return *last
+	}
+	return time.Time{}
 }
 
 // pollLoop polls until ctx is done. The wait starts after a poll, since one can take
@@ -314,7 +319,7 @@ func (l *Listener) update(queued, running *JobList) (ours, others []missingJob) 
 	l.stateMu.Lock()
 	defer l.stateMu.Unlock()
 	now := l.now()
-	l.last = now
+	l.last.Store(&now)
 	complete := l.noteIncomplete(queued, running)
 
 	listed := make(map[int64]bool, len(queued.Jobs)+len(running.Jobs))
@@ -597,14 +602,14 @@ func (l *Listener) lookUp(parent, runnerCtx context.Context, m missingJob) (aske
 		l.complete(runnerCtx, t, gone)
 	default:
 		if errors.Is(err, ErrRepositoryNotFound) {
-			l.forgetRepository(m.repository)
+			l.forgetRepository(runnerCtx, m.repository)
 		}
-		if t.stored && !t.warned {
+		if l.tracked[m.id] == t && t.stored && !t.warned {
 			t.warned = true
 			l.log.Warn().Err(err).Int64("job_id", m.id).Msg("Cannot tell whether a job is completed, trying again")
 		}
 	}
-	askRunner := errors.Is(err, ErrRepositoryNotFound) && t.runner != "" && t.job.RunnerID != 0
+	askRunner := errors.Is(err, ErrRepositoryNotFound) && l.tracked[m.id] == t && t.runner != "" && t.job.RunnerID != 0
 	runnerID := t.job.RunnerID
 	l.stateMu.Unlock()
 
@@ -615,12 +620,30 @@ func (l *Listener) lookUp(parent, runnerCtx context.Context, m missingJob) (aske
 }
 
 // forgetRepository forgets the jobs of a repository that is gone. Those that a runner of
-// arvm had still matter for it. The caller holds stateMu.
-func (l *Listener) forgetRepository(repository string) {
+// arvm had still matter for it. Once arvm has no such runner any more, nothing can say
+// how its job ended, so the job is completed without a result. The caller holds stateMu.
+func (l *Listener) forgetRepository(ctx context.Context, repository string) {
+	ended := 0
 	for id, t := range l.tracked {
-		if t.job.Repository == repository && !t.missing.IsZero() && !t.ours() {
-			delete(l.tracked, id)
+		if t.job.Repository != repository || t.missing.IsZero() {
+			continue
 		}
+		if !t.ours() {
+			delete(l.tracked, id)
+			continue
+		}
+		r, err := l.store.GetRunner(t.runner)
+		if err != nil {
+			l.log.Error().Err(err).Int64("job_id", id).Msg("Failed to load the runner of a job")
+		} else if r == nil {
+			if l.complete(ctx, t, t.job); l.tracked[id] == nil {
+				ended++
+			}
+		}
+	}
+	if ended > 0 {
+		l.log.Warn().Str("repository", repository).Int("jobs", ended).
+			Msg("Completed jobs without a result, since their repository and their runners are gone")
 	}
 }
 
@@ -684,7 +707,7 @@ func (l *Listener) convergeLoop(ctx, runnerCtx context.Context) {
 func (l *Listener) converge(ctx, runnerCtx context.Context) {
 	l.stateMu.Lock()
 	defer l.stateMu.Unlock()
-	if l.last.IsZero() {
+	if l.last.Load() == nil {
 		return // Nothing is known about the jobs yet
 	}
 	groups := l.pools.GroupsOf(config.ProviderGitea)

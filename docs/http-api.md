@@ -134,7 +134,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/health`, `/api/v1/health` | Check that the server responds. It does not check GitHub or the backends. |
-| GET | `/ready`, `/api/v1/ready` | Check that arvm [can get jobs](#check-the-connection-to-github). |
+| GET | `/ready`, `/api/v1/ready` | Check that arvm [can get jobs](#check-the-connection-to-github-and-gitea). |
 | GET | `/api/v1/runners` | List runners. Filter with `pool` and `state`. |
 | GET | `/api/v1/runners/{id}` | Get one runner, including why it failed. |
 | GET | `/api/v1/runners/{id}/logs` | Get a [runner's logs](#runner-logs) as text. Follow them with `follow=true`. |
@@ -328,7 +328,7 @@ curl http://localhost:8443/api/v1/metrics
 Part of an example output:
 
 ```text
-# HELP arvm_queue_size Jobs that GitHub has assigned to arvm and that wait for a runner.
+# HELP arvm_queue_size Jobs for arvm that wait for a runner.
 # TYPE arvm_queue_size gauge
 arvm_queue_size 3
 # HELP arvm_runners Runners that exist, by state.
@@ -337,9 +337,14 @@ arvm_runners{pool="linux-runners",state="busy"} 2
 arvm_runners{pool="linux-runners",state="failed"} 0
 ```
 
-### Check the connection to GitHub
+### Check the connection to GitHub and Gitea
 
-`/ready` answers `200` with `{"status":"ready"}` if GitHub answered for every scale set in the last 3 minutes, or if there are no GitHub pools. Otherwise it answers `503` with `{"status":"not ready"}`. The log says why.
+`/ready` answers `200` with `{"status":"ready"}` if arvm can get jobs from each provider that has pools:
+
+- **GitHub:** it answered for every scale set in the last 3 minutes.
+- **Gitea:** it answered in the last 3 minutes plus `gitea.poll_interval`, which is 10 seconds by default.
+
+Otherwise it answers `503` with `{"status":"not ready"}`. The log says why.
 
 ```bash
 curl --max-time 5 http://localhost:8443/ready
@@ -348,8 +353,9 @@ curl --max-time 5 http://localhost:8443/ready
 - GitHub answers each request for jobs after about a minute, also if there are none. Only these answers count, and the first session after a start or after such an answer. Further sessions do not, so that arvm is also not ready if it can connect again and again but gets no jobs. arvm is therefore also not ready while GitHub refuses its requests for longer than 3 minutes, for example because of a rate limit or a revoked key. A question to `/ready` sends no request to GitHub.
 - arvm follows redirects of GitHub only on the same server. Otherwise the error in the log contains `refused a redirect to another server` and the address of that server. If `github.api_url` is outdated, correct it. If not, [open an issue](https://github.com/josegonzalez/actions-runner-vm/issues) with the message.
 - arvm also refuses a redirect to an address with a user or password. Errors show the addresses of its requests to GitHub without their query, since it can have a signature. If GitHub reports success with an answer that arvm cannot read, the error only has the status and that the answer is invalid. The text of an answer with an error status is shown, but long texts are cut.
-- After a lost connection, and after the machine slept, it can take 3 minutes until arvm is not ready.
-- After a start, arvm is not ready until GitHub has answered for every scale set. While arvm checks the backends, it does not answer at all, so give each check a time limit of a few seconds.
+- arvm asks Gitea for its jobs after each `gitea.poll_interval`. Only complete answers count, so arvm is also not ready if the token was revoked. A question to `/ready` sends no request to Gitea either.
+- After a lost connection, and after the machine slept, it can take these 3 minutes until arvm is not ready.
+- After a start, arvm is not ready until GitHub has answered for every scale set, and Gitea once. While arvm checks the backends, it does not answer at all, so give each check a time limit of a few seconds.
 - Paused pools and full pools change nothing, and backends are not checked.
 - Do not restart arvm because it is not ready, which does not help against a lost connection. Use `/health` for that.
 
@@ -441,15 +447,15 @@ These are read when Prometheus asks for them:
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `arvm_queue_size` | Gauge | None | Jobs that GitHub has assigned to arvm and that wait for a runner. |
+| `arvm_queue_size` | Gauge | None | Jobs for arvm that wait for a runner. For GitHub, these are the jobs that it assigned to a scale set, and for Gitea the queued jobs whose labels a pool has. |
 | `arvm_active_jobs` | Gauge | None | Jobs that are running. |
 | `arvm_runners` | Gauge | `pool`, `state` | Runners that exist. Each pool has all [states](architecture.md#runner-states), also those with 0 runners. |
 | `arvm_github_last_response_timestamp_seconds` | Gauge | None | Unix time of GitHub's last answer for the [scale set](architecture.md#scale-sets) for which that is the longest ago. `0` until GitHub has answered for all of them. Missing if there are no GitHub pools. |
 | `arvm_pool_max_runners` | Gauge | `pool` | The pool's `max_runners`. |
 | `arvm_pool_enabled` | Gauge | `pool` | `1` if the pool creates runners, `0` if it is disabled. `count(arvm_pool_enabled)` is the number of pools. |
 
-- `arvm_github_last_response_timestamp_seconds` has the same time as [`/ready`](#check-the-connection-to-github).
-- GitHub reports the numbers of waiting and running jobs. They keep their last value while arvm has no connection to GitHub.
+- `arvm_github_last_response_timestamp_seconds` has the same time for GitHub as [`/ready`](#check-the-connection-to-github-and-gitea).
+- The numbers of waiting and running jobs come from GitHub and Gitea. They keep their last value while arvm has no connection to them.
 - If arvm cannot read its database, the request returns `500` without any metrics, instead of wrong numbers. Prometheus then sets `up` to `0`.
 
 ### Events
@@ -466,21 +472,23 @@ Counters and histograms start at 0 when arvm starts:
 | `arvm_api_requests_total` | Counter | `method`, `path`, `code` | Requests to this API and the [dashboard](dashboard.md) that ended. |
 | `arvm_api_request_duration_seconds` | Histogram | `method`, `path` | Time to answer requests to this API and the dashboard. Requests that follow logs are left out, since they take as long as the client wants. |
 | `arvm_github_requests_total` | Counter | `endpoint`, `method`, `code` | HTTP requests sent to GitHub, including retries. |
+| `arvm_gitea_requests_total` | Counter | `endpoint`, `method`, `code` | HTTP requests sent to Gitea. |
 | `arvm_backend_operations_total` | Counter | `backend`, `operation`, `result` | Operations on [backends](backends.md), such as `create`, `exec` and `delete`. |
 
 | Label | Values |
 |-------|--------|
 | `pool`, `backend` | Names from the configuration. |
-| `result` of a job | `succeeded`, `failed`, `canceled`, `skipped` or `abandoned`, as GitHub reports it, and `other` for anything else. |
+| `result` of a job | `succeeded`, `failed`, `canceled`, `skipped` or `abandoned`, as GitHub or Gitea reports it, and `other` for anything else. |
 | `result` of a build | `success`, `error`, or `canceled` if arvm stopped. A build that takes too long is an `error`. |
 | `result` of an operation | `success`, `error`, or `canceled` if arvm stopped or a client stopped following logs. A command in an instance that exits with an error is still a `success`. |
 | `path` | Path from [Endpoints](#endpoints), with placeholders such as `{id}`, or of a dashboard page, such as `/runners/{id}`, and `/static/` for its styles and scripts. `unmatched` for requests to anything else, or with a method that the path does not support. |
 | `method` | HTTP method, or `other` if it is not a common one. |
-| `code` | HTTP status. For GitHub, `error` if there was no response, or `canceled` if arvm stopped waiting for one. |
-| `endpoint` | `access_token`, `registration_token`, `runner_registration`, `scale_sets`, `sessions`, `messages`, `acquire_jobs`, `jit_config`, `runners` or `other`. |
+| `code` | HTTP status. For GitHub and Gitea, `error` if there was no response, or `canceled` if arvm stopped waiting for one. |
+| `endpoint` | For GitHub: `access_token`, `registration_token`, `runner_registration`, `scale_sets`, `sessions`, `messages`, `acquire_jobs`, `jit_config`, `runners` or `other`. For Gitea: `jobs`, `runners`, `registration_token`, `register` or `other`. |
 
 - arvm waits for jobs by asking GitHub for `messages`. GitHub answers when there is one, or after about a minute, so a steady number of these requests is normal.
 - Following the logs of a runner reads them with an `exec` every two seconds.
+- arvm asks Gitea for its queued and its running jobs after each `gitea.poll_interval`, so a steady number of requests for `jobs` is normal too.
 - A job is counted once, also if GitHub reports it again after a restart. Jobs that are canceled before a runner gets them are not counted.
 
 The output also has the standard metrics of the Go runtime and the process, which start with `go_` and `process_`.
