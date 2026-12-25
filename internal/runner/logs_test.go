@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -223,6 +224,37 @@ func TestProvisioningLogs(t *testing.T) {
 	}
 	if strings.Contains(logs, "booting") {
 		t.Errorf("Expected no console log without a failure, got %q", logs)
+	}
+}
+
+// Only the logs of the runner have a long output. It cannot add lines to arvm's own.
+func TestProvisioningFailure_LongOutput(t *testing.T) {
+	tt := newTracked(t)
+	reason := "the runner does not start: "
+	output := strings.Repeat("ä", 5000) + "\nmiddle\n" + strings.Repeat("ö", 5000) + "\nlast lines"
+	tt.b.results = map[string]*types.ExecResult{installScript: {Stderr: reason + output, ExitCode: 1}}
+	id := tt.start()
+	tt.m.wg.Wait()
+
+	message := tt.m.Get(id).ErrorMessage
+	if len(message) > 5<<10 || !utf8.ValidString(message) || strings.Contains(message, "middle") ||
+		!strings.HasPrefix(message, "failed to install runner: install script failed with exit code 1: "+reason+"ä") || !strings.HasSuffix(message, "ö\nlast lines") {
+		t.Errorf("Unexpected message of %d bytes: %.100q", len(message), message)
+	}
+	var event string
+	if err := tt.s.DB().QueryRow("SELECT data FROM events WHERE event_type = 'runner_failed'").Scan(&event); err != nil || strings.Contains(event, "middle") {
+		t.Errorf("Expected a short event, got %d bytes, %v", len(event), err)
+	}
+	if logs := getLogs(t, tt.m, id); !strings.Contains(logs, "middle") {
+		t.Error("Expected the logs of the runner to have the whole output")
+	}
+	for line := range strings.Lines(tt.log.String()) {
+		if !strings.HasPrefix(line, "{") {
+			t.Errorf("Expected only entries of arvm in its log, got %.100q", line)
+		}
+		if strings.Contains(line, "last line") && !strings.Contains(line, `"message":"Failed to set up a runner"`) {
+			t.Errorf("Expected a fixed message, got %.200q", line)
+		}
 	}
 }
 

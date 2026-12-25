@@ -39,7 +39,9 @@ type fakeBackend struct {
 	onCreate  func(ctx context.Context, name string) error
 	onReady   func(ctx context.Context) error
 	onExec    func(ctx context.Context, script string) error // Runs before a setup command
+	onDocker  func() (*types.ExecResult, error)              // Answers docker info
 	onLogs    func(ctx context.Context)                      // Like onConsole, with the context
+	typ       types.BackendType
 	calls     *callLog
 	// results has the answers of setup commands, by script
 	results map[string]*types.ExecResult
@@ -99,6 +101,8 @@ func (v backendView) Get(ctx context.Context, id string) (*types.Instance, error
 	return v.f.instance.Get(ctx, id)
 }
 
+func (v backendView) Type() types.BackendType { return v.f.typ }
+
 func (v backendView) CreatesLocally() bool { return v.f.local }
 
 func (v backendView) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
@@ -121,9 +125,16 @@ func (v backendView) WaitForReady(ctx context.Context, id string, timeout time.D
 }
 
 func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
-	if cmd[2] == readLogScript {
+	if len(cmd) > 2 && cmd[2] == readLogScript {
 		v.f.calls.add("output")
 		return v.f.instance.Exec(ctx, id, cmd, stdin)
+	}
+	if slices.Equal(cmd, []string{"docker", "info"}) {
+		v.f.calls.add("docker info")
+		if v.f.onDocker != nil {
+			return v.f.onDocker()
+		}
+		return &types.ExecResult{}, nil
 	}
 	call := execCall{cmd: cmd}
 	if stdin != nil {

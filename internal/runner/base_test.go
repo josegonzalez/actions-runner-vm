@@ -717,15 +717,16 @@ func TestDockerInstallScript(t *testing.T) {
 }
 
 // runInstallScript runs the script with commands that stand in for those of an
-// instance. It returns whether it downloaded the runner.
-func runInstallScript(t *testing.T, installed string, depsExit int, args ...string) (downloaded bool, err error) {
+// instance. The downloaded runner runs unpacked. It returns whether it downloaded the
+// runner, and what the script printed to stdout and stderr.
+func runInstallScript(t *testing.T, installed, unpacked string, depsExit int, args ...string) (downloaded bool, stdout, stderr string, err error) {
 	t.Helper()
 	home, bin := t.TempDir(), t.TempDir()
 	write := func(path, script string) { t.Helper(); writeScript(t, path, script) }
 	write(filepath.Join(bin, "uname"), "echo x86_64")
 	write(filepath.Join(bin, "curl"), "touch "+filepath.Join(home, "downloaded"))
-	write(filepath.Join(bin, "tar"), ":")
-	write(filepath.Join(home, "actions-runner/bin/installdependencies.sh"), fmt.Sprintf("exit %d", depsExit))
+	write(filepath.Join(bin, "tar"), fmt.Sprintf("printf '#!/bin/sh\\n%%s\\n' '%s' >bin/Runner.Listener; chmod +x bin/Runner.Listener", unpacked))
+	write(filepath.Join(home, "actions-runner/bin/installdependencies.sh"), fmt.Sprintf("echo packages >&2; exit %d", depsExit))
 	if installed != "" {
 		write(filepath.Join(home, "actions-runner/bin/Runner.Listener"), `[ "$1" = --version ] && echo `+installed)
 	}
@@ -733,32 +734,55 @@ func runInstallScript(t *testing.T, installed string, depsExit int, args ...stri
 	script := strings.ReplaceAll(installScript, "/home/runner", home)
 	cmd := exec.Command("bash", append([]string{"-c", script, "install"}, args...)...)
 	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
 	_, statErr := os.Stat(filepath.Join(home, "downloaded"))
-	return statErr == nil, err
+	return statErr == nil, out.String(), errOut.String(), err
 }
 
 func TestInstallScript(t *testing.T) {
+	const (
+		works  = "echo 9.9.9; echo a warning >&2"
+		broken = "echo no ICU package >&2; exit 134"
+		// What is printed for a runner that does not start
+		message = "the Actions runner does not start in this image: no ICU package\n"
+		// What is printed if the packages of a base cannot be installed
+		missing = "could not install the packages that the Actions runner needs: packages\n"
+	)
 	tests := []struct {
 		name       string
 		installed  string
+		unpacked   string
 		depsExit   int
 		args       []string
 		downloaded bool
 		fails      bool
+		stderr     string
 	}{
-		{"new", "", 0, []string{"9.9.9"}, true, false},
-		{"new base", "", 0, []string{"9.9.9", "strict"}, true, false},
-		{"dependencies fail", "", 1, []string{"9.9.9"}, true, false},
-		{"dependencies of a base fail", "", 1, []string{"9.9.9", "strict"}, true, true},
-		{"installed", "9.9.9", 0, []string{"9.9.9"}, false, false},
-		{"other version installed", "9.9.8", 0, []string{"9.9.9"}, true, false},
+		{"new", "", works, 0, []string{"9.9.9"}, true, false, ""},
+		{"new base", "", works, 0, []string{"9.9.9", "strict"}, true, false, ""},
+		{"dependencies fail", "", works, 1, []string{"9.9.9"}, true, false, ""},
+		{"dependencies of a base fail", "", works, 1, []string{"9.9.9", "strict"}, true, true, missing},
+		{"does not start", "", broken, 0, []string{"9.9.9"}, true, true, message},
+		{"dependencies fail and does not start", "", broken, 1, []string{"9.9.9"}, true, true, message},
+		{"runner of a base does not start", "", broken, 0, []string{"9.9.9", "strict"}, true, true, message},
+		{"installed", "9.9.9", broken, 0, []string{"9.9.9"}, false, false, ""},
+		{"other version installed", "9.9.8", works, 0, []string{"9.9.9"}, true, false, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			downloaded, err := runInstallScript(t, tt.installed, tt.depsExit, tt.args...)
+			downloaded, stdout, stderr, err := runInstallScript(t, tt.installed, tt.unpacked, tt.depsExit, tt.args...)
 			if downloaded != tt.downloaded || (err != nil) != tt.fails {
 				t.Errorf("Expected downloaded=%v fails=%v, got %v and %v", tt.downloaded, tt.fails, downloaded, err)
+			}
+			// Only the reason is on stderr, since the error has all of that
+			wantOut := ""
+			if tt.downloaded && tt.stderr != missing {
+				wantOut = "packages\n"
+			}
+			if stdout != wantOut || stderr != tt.stderr {
+				t.Errorf("Expected %q and %q on stderr, got %q and %q", wantOut, tt.stderr, stdout, stderr)
 			}
 		})
 	}

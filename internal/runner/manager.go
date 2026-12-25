@@ -465,17 +465,29 @@ func (m *Manager) failUnregistered(id, message string) bool {
 	return true
 }
 
+// shorten cuts an error message that has the output of a script. It keeps the
+// beginning, which has the reason, and the end of the output.
+func shorten(message string) string {
+	const start, end, cut = 1 << 10, 3 << 10, "\n(output was cut, see the runner's logs)\n"
+	if len(message) <= start+len(cut)+end {
+		return message
+	}
+	return strings.ToValidUTF8(message[:start], "") + cut + strings.ToValidUTF8(message[len(message)-end:], "")
+}
+
 // fail marks a runner as failed, delays the next runner of its pool, and records
 // the reason so that it stays visible after the runner is cleaned up. The caller
 // holds the mutex.
 func (m *Manager) fail(r *store.Runner, message string) {
-	m.log.Error().Str("runner", r.ID).Msg(message)
+	m.addLog(r.ID, logLevelError, message)
+	message = shorten(message)
+	// It can have the output of an instance, so it is not the message of the entry
+	m.log.Error().Str("error", message).Str("runner", r.ID).Msg("Failed to set up a runner")
 
 	data, _ := json.Marshal(map[string]string{"error": message})
 	if err := m.store.AddEvent("runner_failed", "runner", r.ID, string(data), "system"); err != nil {
 		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to record runner failure")
 	}
-	m.addLog(r.ID, logLevelError, message)
 	m.metrics.ProvisioningFailed(r.PoolID, r.BackendType)
 	m.poolMgr.ProvisionFailed(r.PoolID)
 
@@ -648,6 +660,14 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	if err := m.installRunner(limited, b, instance.ID, sw, p.Instance.Nested, false, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", limit(err))
 	}
+	// Docker may still be starting. Clones and bases have waited for it already.
+	// Containers have too if their image has Docker, and otherwise it may never
+	// start, as with Kata Containers.
+	if p.Instance.Nested && !m.bases.enabled(p.Backend) && b.Type() != types.BackendDocker {
+		if err := m.bases.waitForDocker(limited, b, instance.ID); err != nil {
+			return limit(err)
+		}
+	}
 
 	// Only GitHub's runner reads the file
 	var startArgs []string
@@ -762,7 +782,9 @@ rm -f "$INSTALLER"
 // installScript downloads the runner build matching the instance architecture.
 // Its first argument is the runner version. It does nothing if that version is
 // installed. If its second argument is "strict", it fails when the packages that
-// the runner needs cannot be installed.
+// the runner needs cannot be installed. Otherwise the image may have them, so only
+// a runner that does not start is an error. Errors begin with their reason, and only
+// the output that belongs to it is on stderr.
 const installScript = `#!/bin/bash
 set -e
 RUNNER_VERSION="$1"
@@ -778,7 +800,17 @@ mkdir -p actions-runner && cd actions-runner
 if [ "$(./bin/Runner.Listener --version 2>/dev/null)" = "$RUNNER_VERSION" ]; then exit 0; fi
 curl -fsSL -o "${RUNNER_TARBALL}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
 tar xzf "./${RUNNER_TARBALL}"
-./bin/installdependencies.sh || [ "$2" != strict ]
+PACKAGES=installed
+PACKAGES_OUTPUT="$(./bin/installdependencies.sh 2>&1)" || PACKAGES=missing
+if [ "$PACKAGES" = missing ] && [ "$2" = strict ]; then
+  echo "could not install the packages that the Actions runner needs: ${PACKAGES_OUTPUT}" >&2
+  exit 1
+fi
+[ -z "$PACKAGES_OUTPUT" ] || printf '%s\n' "$PACKAGES_OUTPUT"
+if ! RUNNER_OUTPUT="$(./bin/Runner.Listener --version 2>&1)"; then
+  echo "the Actions runner does not start in this image: ${RUNNER_OUTPUT}" >&2
+  exit 1
+fi
 `
 
 // installRunner installs what a runner needs in an instance. logOutput gets the

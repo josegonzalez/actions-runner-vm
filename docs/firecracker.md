@@ -96,7 +96,7 @@ For pools with `user_data`, arvm writes the file into each copy as a [NoCloud](h
 
 ### Docker in the VM
 
-For workflows that use Docker, set `instance.nested: true` to install it in each VM, or include it in the image.
+For workflows that use Docker, set `instance.nested: true` to install it in each VM, or include it in the image. With `nested`, arvm waits up to two minutes for the Docker daemon to respond before it starts the runner, and the runner fails if it does not. Set it also if the image includes Docker, so that no job starts before the daemon.
 
 ## Networking
 
