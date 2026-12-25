@@ -319,7 +319,7 @@ arvm_runners{pool="linux-runners",state="failed"} 0
 
 ### Scrape with Prometheus
 
-Create a token with only the `read` scope, as in [Use a token](#use-a-token), and save it in a file that Prometheus can read. In `none` and `optional` mode, you can leave out `authorization` if the target is `localhost`, an IP address or a name in [`api.allowed_hosts`](configuration.md#api).
+Create a token with only the `read` scope, as in [Use a token](#use-a-token), and save it in a file that only Prometheus's user can read (`chmod 600`). In `none` and `optional` mode, you can leave out `authorization` if the target is `localhost`, an IP address or a name in [`api.allowed_hosts`](configuration.md#api).
 
 ```yaml
 scrape_configs:
@@ -335,7 +335,7 @@ Add `scheme: https` if you enabled [TLS](configuration.md#api).
 
 ### Read with an OpenTelemetry collector
 
-The [Prometheus receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/prometheusreceiver) of the OpenTelemetry collector reads the metrics as Prometheus does, without a Prometheus server. The core and the contrib distribution both have it. Create a token with only the `read` scope, as for Prometheus, and save it in a file that the collector can read:
+The [Prometheus receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/prometheusreceiver) of the OpenTelemetry collector reads the metrics as Prometheus does, without a Prometheus server. The core and the contrib distribution both have it. Create a token with only the `read` scope, as for Prometheus, and save it in a file that only the collector's user can read (`chmod 600`):
 
 ```yaml
 receivers:
@@ -360,11 +360,11 @@ service:
       exporters: [otlp_http]
 ```
 
-- Leave out `authorization`, and add `scheme: https` for TLS, in the same cases as for Prometheus.
-- The names of the metrics are those in the tables below. The receiver adds `up`, which is `0` if it cannot read them, and a few about reading, such as `scrape_duration_seconds`. A histogram is one metric there, and not three with `_bucket`, `_sum` and `_count`.
-- In a container, `localhost` is the container itself. Use an address of the host at which arvm listens. Over HTTP, arvm refuses a host name such as `runner-host` unless [`api.allowed_hosts`](configuration.md#api) has it or, in `optional` and `required` mode, the request has a valid token.
-- `otlp_http` was called `otlphttp` in older collectors. The example was tested with version 0.167.0.
-- The collector has to reach arvm's API. If only arvm can reach the collector, for example behind a router, run a collector next to arvm that passes the data on.
+- You can leave out `authorization` in the same cases as for Prometheus. Add `scheme: https` if you enabled TLS.
+- The names of the metrics are those in the tables below. The receiver adds `up`, which is `0` if it cannot read them, and a few about reading, such as `scrape_duration_seconds`. A histogram is one metric there, and not three with `_bucket`, `_sum` and `_count`. The metrics contain the names of pools and backends.
+- arvm only listens on `localhost` by default. On Linux, run the collector's container with `--network host` and leave it so. If arvm has to listen on another address, set `api.auth.mode` to `required` and use TLS, see [Remote access](#remote-access): in `optional` mode, anyone who reaches the API can leave out the token and delete runners.
+- Before version 0.144.0, `otlp_http` was called `otlphttp`. The example was tested with version 0.167.0.
+- The collector has to reach arvm's API. Running a collector next to arvm that passes the data on is better than opening the API to the network.
 - The receiver has the stability "beta", and its README lists limitations when several copies of a collector run: each one reads arvm's metrics.
 
 ### Alert when jobs wait
