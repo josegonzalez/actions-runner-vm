@@ -31,8 +31,8 @@ var flock = syscall.Flock
 
 // FileLock is the lock that a server has on its database.
 type FileLock struct {
-	// file is nil if the lock was released, or if there is none because the file
-	// system does not support it
+	// file is nil if the lock was released, or if there is none: for a database
+	// in memory, or if the file system does not support locks
 	file *os.File
 }
 
@@ -47,8 +47,13 @@ type FileLock struct {
 // could lock the deleted file while a third one locks a new one.
 func Lock(path string, log *logging.Logger) (*FileLock, error) {
 	file, err := databaseFile(path)
+	// Messages do not need the options
+	path, _, _ = strings.Cut(path, "?")
 	if err != nil {
 		return nil, fmt.Errorf("failed to lock %s: %w", path, err)
+	}
+	if file == "" {
+		return &FileLock{}, nil
 	}
 	f, err := openLockFile(file + ".lock")
 	if err != nil {
@@ -108,10 +113,14 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 func openLockFile(path string) (*os.File, error) {
 	for {
 		// The directory can belong to a user with fewer permissions, who must not
-		// be able to make arvm create or change a file elsewhere
-		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		// be able to make arvm create or change a file elsewhere, or wait for
+		// someone to write to a named pipe
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			return regularFile(f)
+		}
 		if !errors.Is(err, fs.ErrNotExist) {
-			return f, err
+			return nil, err
 		}
 		f, err = os.OpenFile(path, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if errors.Is(err, fs.ErrExist) {
@@ -129,12 +138,30 @@ func openLockFile(path string) (*os.File, error) {
 	}
 }
 
+// regularFile returns f, or closes it and returns an error if it is not a
+// regular file.
+func regularFile(f *os.File) (*os.File, error) {
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", f.Name())
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // databaseFile returns the file that SQLite opens for a database path, so that
-// all paths to it lead to the same lock. The file does not need to exist.
+// all paths to it lead to the same lock. The file does not need to exist. It
+// returns no file for a database in memory.
 func databaseFile(path string) (string, error) {
 	// The driver takes what follows a question mark as options
 	if i := strings.IndexByte(path, '?'); i > 0 {
 		path = path[:i]
+	}
+	if path == ":memory:" || path == "file::memory:" {
+		return "", nil
 	}
 	if strings.HasPrefix(path, "file:") {
 		u, err := url.Parse(path)

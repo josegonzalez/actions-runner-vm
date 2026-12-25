@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 )
@@ -228,6 +230,54 @@ func TestLock_DoesNotFollowLockFile(t *testing.T) {
 	}
 }
 
+// Only a user who can write to the directory can put something else there.
+func TestLock_NotARegularFile(t *testing.T) {
+	for name, create := range map[string]func(path string) error{
+		"named pipe": func(path string) error { return syscall.Mkfifo(path, 0o644) },
+		"directory":  func(path string) error { return os.Mkdir(path, 0o755) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.db")
+			if err := create(path + ".lock"); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Lock(path, quiet)
+			if err == nil || !strings.Contains(err.Error(), "state.db.lock is not a regular file") {
+				t.Errorf("Expected an error about the lock file, got %v", err)
+			}
+		})
+	}
+}
+
+func TestLock_InMemory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, path := range []string{":memory:", ":memory:?x=1", "file::memory:", "file::memory:?cache=shared"} {
+		for range 2 {
+			l, err := Lock(path, quiet)
+			if err != nil {
+				t.Fatalf("Unexpected error for %s: %v", path, err)
+			}
+			defer l.Release()
+		}
+	}
+	if files, err := os.ReadDir("."); err != nil || len(files) != 0 {
+		t.Errorf("Expected no files, got %v and %v", files, err)
+	}
+}
+
+func TestLock_MessageWithoutOptions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	l, err := Lock(path+"?x=1", quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	_, err = Lock("file:"+path+"?x=1", quiet)
+	if want := "another arvm server is already using file:" + path; err == nil || err.Error() != want {
+		t.Errorf("Expected %q, got %v", want, err)
+	}
+}
+
 func TestNewLocked_ClosesDatabaseFirst(t *testing.T) {
 	defer func() { flock = syscall.Flock }()
 	path := filepath.Join(t.TempDir(), "state.db")
@@ -274,7 +324,8 @@ func TestLockHelper(t *testing.T) {
 	if path == "" {
 		t.Skip("only used by TestLock_ProcessKilled")
 	}
-	if _, err := Lock(path, quiet); err != nil {
+	l, err := Lock(path, quiet)
+	if err != nil {
 		t.Fatal(err)
 	}
 	child := exec.Command("sleep", "60")
@@ -282,7 +333,10 @@ func TestLockHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Printf("child %d\n", child.Process.Pid)
-	select {}
+	// Go ends a process that can only wait forever, and closes files that
+	// nothing refers to
+	time.Sleep(time.Minute)
+	runtime.KeepAlive(l)
 }
 
 // A killed process cannot unlock the file, so this shows that its children do
