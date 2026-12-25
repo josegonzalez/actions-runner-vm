@@ -65,25 +65,26 @@ pools:
 
 - `instance.arch` is `amd64` by default, which Apple silicon has to emulate. Use `arm64` there unless your jobs need x64.
 - `cpus`, `memory_mb` and `disk_gb` need Orbstack 2.2.0 or later. With older versions, creating a runner fails while any of them is set. Without them, machines share the resources given to Orbstack.
-- Orbstack machines can access files on your Mac, unless you [isolate them](#isolated-machines).
+- Runners cannot access your Mac or its files by default, which needs Orbstack 2.1.2 or later. See [Isolated machines](#isolated-machines).
 
 ### Isolated machines
 
-Two backend settings limit what runners can reach. Both are off by default, and need an Orbstack version whose `orb create --help` lists the flags.
+Two backend settings limit what runners can reach. Both are on by default. Turn them off if your jobs need files on your Mac or other Orbstack machines, or if you use an Orbstack version before 2.1.2, where creating a runner fails otherwise:
 
 ```yaml
 backends:
   - name: orbstack-local
     type: orbstack
     settings:
-      isolated: "true"
-      isolate_network: "true"
+      isolated: false
 ```
 
-| Setting | `orb create` flag | Effect |
-|---------|-------------------|--------|
-| `isolated` | `--isolated` | Runners cannot access files on your Mac, run commands on it or connect to it. |
-| `isolate_network` | `--isolate-network` | Runners also cannot connect to other Orbstack machines or host IPs. They keep internet access. Needs `isolated`. |
+| Setting | Default | Effect when `true` |
+|---------|---------|--------------------|
+| `isolated` | `true` | Runners cannot access files on your Mac, run commands on it or connect to it. |
+| `isolate_network` | Same as `isolated` | Runners also cannot connect to other Orbstack machines or host IPs. They keep internet access. Needs `isolated`. |
+
+Backend settings are strings, so TOML and JSON configuration files need quotes around the value: `"false"`. YAML does not.
 
 Docker still works inside isolated runners, with [`nested: true`](nested-containers.md).
 

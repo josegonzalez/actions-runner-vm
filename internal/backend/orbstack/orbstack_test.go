@@ -74,13 +74,13 @@ func TestCreateArgs(t *testing.T) {
 		spec     types.InstanceSpec
 		want     string
 	}{
-		{"defaults", nil, types.InstanceSpec{}, "create -a amd64 ubuntu:22.04 m"},
-		{"arch", nil, types.InstanceSpec{Arch: "arm64"}, "create -a arm64 ubuntu:22.04 m"},
-		{"all limits", nil, types.InstanceSpec{CPUs: 2, MemoryMB: 4096, DiskGB: 50}, "create -a amd64 --cpus 2 --memory 4096 --disk 50 ubuntu:22.04 m"},
-		{"one limit", nil, types.InstanceSpec{MemoryMB: 4096}, "create -a amd64 --memory 4096 ubuntu:22.04 m"},
-		{"isolated", map[string]string{"isolated": "true"}, types.InstanceSpec{}, "create -a amd64 --isolated ubuntu:22.04 m"},
-		{"isolated network", map[string]string{"isolated": "true", "isolate_network": "true"}, types.InstanceSpec{CPUs: 2}, "create -a amd64 --cpus 2 --isolated --isolate-network ubuntu:22.04 m"},
-		{"isolation off", map[string]string{"isolated": "false", "isolate_network": "false"}, types.InstanceSpec{}, "create -a amd64 ubuntu:22.04 m"},
+		{"defaults", nil, types.InstanceSpec{}, "create -a amd64 --isolated --isolate-network ubuntu:22.04 m"},
+		{"arch", nil, types.InstanceSpec{Arch: "arm64"}, "create -a arm64 --isolated --isolate-network ubuntu:22.04 m"},
+		{"all limits", nil, types.InstanceSpec{CPUs: 2, MemoryMB: 4096, DiskGB: 50}, "create -a amd64 --cpus 2 --memory 4096 --disk 50 --isolated --isolate-network ubuntu:22.04 m"},
+		{"one limit", nil, types.InstanceSpec{MemoryMB: 4096}, "create -a amd64 --memory 4096 --isolated --isolate-network ubuntu:22.04 m"},
+		{"network not isolated", map[string]string{"isolate_network": "false"}, types.InstanceSpec{}, "create -a amd64 --isolated ubuntu:22.04 m"},
+		{"explicitly isolated", map[string]string{"isolated": "true", "isolate_network": "true"}, types.InstanceSpec{}, "create -a amd64 --isolated --isolate-network ubuntu:22.04 m"},
+		{"not isolated", map[string]string{"isolated": "false"}, types.InstanceSpec{}, "create -a amd64 ubuntu:22.04 m"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -104,7 +104,7 @@ func TestNewInvalidSettings(t *testing.T) {
 	}{
 		{"isolated", map[string]string{"isolated": "yes"}, "setting isolated must be true or false"},
 		{"isolate_network", map[string]string{"isolated": "true", "isolate_network": "on"}, "setting isolate_network must be true or false"},
-		{"network without isolated", map[string]string{"isolate_network": "true"}, "needs isolated to be true"},
+		{"network without isolated", map[string]string{"isolated": "false", "isolate_network": "true"}, "needs isolated to be true"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -27,13 +27,14 @@ type Backend struct {
 	log            *logging.Logger
 }
 
-// New creates a new Orbstack backend.
+// New creates a new Orbstack backend. Its machines are isolated unless the
+// settings say otherwise.
 func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
-	isolated, err := boolSetting(cfg.Settings, "isolated")
+	isolated, err := boolSetting(cfg.Settings, "isolated", true)
 	if err != nil {
 		return nil, err
 	}
-	isolateNetwork, err := boolSetting(cfg.Settings, "isolate_network")
+	isolateNetwork, err := boolSetting(cfg.Settings, "isolate_network", isolated)
 	if err != nil {
 		return nil, err
 	}
@@ -50,11 +51,11 @@ func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
 	}, nil
 }
 
-// boolSetting parses a backend setting that is false when it is not set.
-func boolSetting(settings map[string]string, key string) (bool, error) {
+// boolSetting parses a backend setting, which is def when it is not set.
+func boolSetting(settings map[string]string, key string, def bool) (bool, error) {
 	v := settings[key]
 	if v == "" {
-		return false, nil
+		return def, nil
 	}
 	enabled, err := strconv.ParseBool(v)
 	if err != nil {
@@ -95,7 +96,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(output), "unknown flag") {
-			return nil, fmt.Errorf("failed to create machine, resource limits and isolation need a newer Orbstack version: %w, output: %s", err, string(output))
+			return nil, fmt.Errorf("failed to create machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later, and isolation needs 2.1.2 or later unless the backend sets isolated to false: %w, output: %s", err, string(output))
 		}
 		return nil, fmt.Errorf("failed to create machine: %w, output: %s", err, string(output))
 	}

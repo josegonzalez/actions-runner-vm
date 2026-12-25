@@ -26,9 +26,10 @@ backends:
   - name: orbstack-local
     type: orbstack
     # Uses `orb` CLI for machine management
+    # Runners are isolated by default, which needs Orbstack 2.1.2 or later
     # settings:
-    #   isolated: "true"         # no access to the Mac or its files
-    #   isolate_network: "true"  # no access to other machines, needs isolated
+    #   isolated: false         # allow access to the Mac and its files
+    #   isolate_network: false  # only allow access to other machines
 
   # - name: incus-vms
   #   type: incus-vm
