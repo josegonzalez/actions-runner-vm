@@ -1,6 +1,6 @@
-# Groups the generated release notes by pull request label. The
-# pr-labels workflow labels each pull request from its title's semantic
-# prefix, and dependabot labels its own pull requests `dependencies`.
+# Groups the generated release notes by pull request label. Labels are
+# added by hand, except that dependabot labels its own pull requests
+# `dependencies`.
 changelog:
   exclude:
     labels:

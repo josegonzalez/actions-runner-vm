@@ -106,7 +106,7 @@ Releases are cut from `main` by the Release workflow: Actions → Release → Ru
 
 It does not run the integration tests. The integration workflow runs them for every push to `main`, so check that it passed first.
 
-Release notes are grouped by pull request label, which the pr-labels workflow sets from the semantic prefix of each pull request's title.
+Release notes are grouped by pull request label. Add one to each pull request before the release: `enhancement` for features and `bug` for fixes. `documentation` and `internal` leave it out of the notes, and one without a label is listed under "Other changes". Dependabot labels its own pull requests.
 
 To try the release build locally without publishing:
 
