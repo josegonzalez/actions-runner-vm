@@ -153,7 +153,7 @@ Each VM writes its serial console to a log, which shows kernel and boot problems
 <data_dir>/instances/<runner name>/console.log
 ```
 
-The log is deleted with the VM. If a runner could not be provisioned, arvm keeps the end of it in the [runner's logs](http-api.md#runner-logs).
+The log is deleted with the VM. Jobs can write to it too, so arvm checks its size every 10 seconds, and empties it if it is larger than 16 MiB. The start of a long log is then lost. If a runner could not be provisioned, arvm keeps the end of it in the [runner's logs](http-api.md#runner-logs).
 
 ## See also
 

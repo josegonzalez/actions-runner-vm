@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -8,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -587,6 +590,134 @@ func TestCmdlineMatches(t *testing.T) {
 	if cmdlineMatches([]byte("firecracker\x00/d/i/a/vm.json\x00"), "/d/i/a/vm.json") {
 		t.Error("Expected cmdline without --config-file not to match")
 	}
+}
+
+const testConsoleLimit = 1024
+
+// writeConsoleLog creates an instance directory with a console log.
+func writeConsoleLog(t *testing.T, b *Backend, name string, size int) string {
+	t.Helper()
+	if err := os.MkdirAll(b.instanceDir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(b.instanceDir(name), "console.log")
+	if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func waitForSize(t *testing.T, path string, want int64) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Size() == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Expected %s to have %d bytes, got %d", path, want, fi.Size())
+		}
+	}
+}
+
+func TestLimitConsoleLogs_RunningVM(t *testing.T) {
+	b := newTestBackend(t)
+	path := writeConsoleLog(t, b, "vm", 0)
+
+	// Stands in for Firecracker, and writes the rest once told to
+	proceed := filepath.Join(t.TempDir(), "proceed")
+	b.binary = filepath.Join(t.TempDir(), "firecracker")
+	script := "#!/bin/sh\nhead -c 2048 /dev/zero\nwhile [ ! -e '" + proceed + "' ]; do sleep 0.05; done\nprintf after\n"
+	if err := os.WriteFile(b.binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := &meta{}
+	if err := b.launch(b.instanceDir("vm"), m); err != nil {
+		t.Fatal(err)
+	}
+	// It is the leader of its own process group
+	t.Cleanup(func() { _ = syscall.Kill(-m.PID, syscall.SIGKILL) })
+	waitForSize(t, path, 2048)
+
+	b.limitConsoleLogs(testConsoleLimit)
+	if err := os.WriteFile(proceed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForSize(t, path, 5)
+	if got, err := os.ReadFile(path); err != nil || string(got) != "after" {
+		t.Errorf("Expected %q, got %q and %v", "after", got, err)
+	}
+}
+
+func TestLimitConsoleLogs_KeepsSmallLog(t *testing.T) {
+	b := newTestBackend(t)
+	path := writeConsoleLog(t, b, "vm", testConsoleLimit)
+	b.limitConsoleLogs(testConsoleLimit)
+	waitForSize(t, path, testConsoleLimit)
+}
+
+func TestLimitConsoleLogs_AllInstances(t *testing.T) {
+	b := newTestBackend(t)
+	first, second := writeConsoleLog(t, b, "vm1", 2048), writeConsoleLog(t, b, "vm2", 2048)
+	b.limitConsoleLogs(testConsoleLimit)
+	waitForSize(t, first, 0)
+	waitForSize(t, second, 0)
+}
+
+func TestLimitConsoleLogs_Errors(t *testing.T) {
+	var out bytes.Buffer
+	b := newTestBackend(t)
+	b.log = logging.NewWithOutput("debug", &out)
+
+	// No instances directory
+	b.limitConsoleLogs(testConsoleLimit)
+
+	// An instance without a log
+	if err := os.MkdirAll(b.instanceDir("vm0"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b.limitConsoleLogs(testConsoleLimit)
+	if out.Len() != 0 {
+		t.Errorf("Expected no log entries, got %s", out.String())
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can change every file")
+	}
+	first, second := writeConsoleLog(t, b, "vm1", 2048), writeConsoleLog(t, b, "vm2", 2048)
+	if err := os.Chmod(first, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	b.limitConsoleLogs(testConsoleLimit)
+	waitForSize(t, second, 0)
+	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, `"name":"vm1"`) {
+		t.Errorf("Expected one log entry for vm1, got %s", got)
+	}
+}
+
+func TestMaintain_Repeats(t *testing.T) {
+	b := newTestBackend(t)
+	path := writeConsoleLog(t, b, "vm", 2048)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.maintain(ctx, testConsoleLimit, 5*time.Millisecond)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitForSize(t, path, 0)
+	if err := os.WriteFile(path, make([]byte, 2048), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForSize(t, path, 0)
 }
 
 func TestMain(m *testing.M) {
