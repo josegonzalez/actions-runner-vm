@@ -1,0 +1,275 @@
+package runner
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+const (
+	// deletionsPerBackend is how many instances of a backend are deleted at once.
+	deletionsPerBackend = 5
+	// readsPerBackend is how many deletions of a backend read the output of their
+	// instance at once. A job can make that take as long as it is allowed to.
+	readsPerBackend = 10
+	// retryDelay is how long arvm waits before it tries a deletion again, and how
+	// long it keeps the record of a failed runner.
+	retryDelay = 5 * time.Minute
+)
+
+var (
+	// ErrDeleting means that a runner is still being deleted.
+	ErrDeleting = errors.New("the runner is still being deleted")
+
+	errStopped = errors.New("arvm is stopping")
+)
+
+// deleteSlots limits the deletions of a backend.
+type deleteSlots struct {
+	reads, deletions chan struct{}
+}
+
+// withSlot runs f once there is room in slots, unless ctx ends before that.
+func withSlot(ctx context.Context, slots chan struct{}, f func() error) error {
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+		return f()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// deletion is an attempt to delete a runner's instance, and its record unless
+// the runner failed. There is at most one for each runner.
+type deletion struct {
+	done chan struct{} // Closed when the attempt has ended
+	err  error         // Set before done is closed
+	gone bool          // The provider no longer has the runner. Protected by the mutex
+}
+
+// Delete deletes a runner and its instance, even if it has a job. The deletion
+// goes on if ctx ends before it is done, and Delete returns ErrDeleting then. If
+// the instance cannot be deleted, the runner stays terminating and arvm tries
+// again later.
+func (m *Manager) Delete(ctx context.Context, id string) error {
+	d, err := m.startDelete(id)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-d.done:
+		return d.err
+	case <-ctx.Done():
+		return ErrDeleting
+	}
+}
+
+func (m *Manager) startDelete(id string) (*deletion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return nil, errStopped
+	}
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load runner %s: %w", id, err)
+	}
+	if r == nil {
+		return nil, fmt.Errorf("runner not found: %s", id)
+	}
+	delete(m.warned, id) // Someone wants it gone, so say again if that does not work
+	return m.terminate(r, false)
+}
+
+// terminate marks a runner as terminating and starts its deletion. gone says that
+// its provider no longer has it. The caller holds the mutex.
+func (m *Manager) terminate(r *store.Runner, gone bool) (*deletion, error) {
+	if r.State != string(StateTerminating) {
+		r.State = string(StateTerminating)
+		if err := m.store.UpdateRunner(r); err != nil {
+			return nil, fmt.Errorf("failed to save runner %s: %w", r.ID, err)
+		}
+	}
+	return m.startDeletion(r, gone), nil
+}
+
+// startDeletion starts to delete a terminating or failed runner in the
+// background, unless that is already being done. All deletions start here. The
+// caller holds the mutex, and must be tracked by the wait group or have checked
+// that arvm is not stopping.
+func (m *Manager) startDeletion(r *store.Runner, gone bool) *deletion {
+	if d := m.deletions[r.ID]; d != nil {
+		d.gone = d.gone || gone
+		return d
+	}
+	d := &deletion{done: make(chan struct{}), gone: gone}
+	m.deletions[r.ID] = d
+	slots := m.deleteSlots[r.BackendType]
+	if slots == nil {
+		slots = &deleteSlots{reads: make(chan struct{}, readsPerBackend), deletions: make(chan struct{}, deletionsPerBackend)}
+		m.deleteSlots[r.BackendType] = slots
+	}
+
+	ctx, runner, creating := m.ctx, *r, m.creating[r.ID]
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.runDeletion(ctx, &runner, d, slots, creating)
+	}()
+	return d
+}
+
+// runDeletion makes an attempt to delete a runner. creating is nil unless the
+// runner's instance is still being created. Backends do not know the instance
+// before that ends, so deleting it earlier would seem to work.
+func (m *Manager) runDeletion(ctx context.Context, r *store.Runner, d *deletion, slots *deleteSlots, creating chan struct{}) {
+	var err error
+	if creating != nil {
+		select {
+		case <-creating:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if err == nil {
+		err = m.deleteInstance(ctx, r, slots)
+	}
+	current, gone := m.instanceDeleted(ctx, r.ID, d, err)
+	if current == nil {
+		return
+	}
+	if !gone {
+		err = m.deregister(ctx, current)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		if err = m.forget(r.ID); err == nil {
+			m.log.Info().Str("runner", r.ID).Msg("Runner deleted")
+		}
+	}
+	m.endDeletion(r.ID, d, err)
+}
+
+// instanceDeleted saves the result of deleting a runner's instance. It ends the
+// deletion unless the record has to be deleted too, and returns the runner then.
+func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, err error) (r *store.Runner, gone bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, loadErr := m.store.GetRunner(id)
+	if loadErr != nil {
+		m.endDeletion(id, d, errors.Join(err, fmt.Errorf("failed to load runner %s: %w", id, loadErr)))
+		return nil, false
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			m.log.Error().Err(err).Str("runner", id).Msg("Failed to delete instance, trying again later")
+			if r != nil {
+				m.save(r) // The next attempt is due some time after this one
+			}
+		}
+		m.endDeletion(id, d, fmt.Errorf("failed to delete instance: %w", err))
+		return nil, false
+	}
+	if r == nil {
+		m.endDeletion(id, d, nil)
+		return nil, false
+	}
+	if r.InstanceID.Valid {
+		r.InstanceID = sql.NullString{}
+		if err := m.store.UpdateRunner(r); err != nil {
+			m.endDeletion(id, d, fmt.Errorf("failed to save runner %s: %w", id, err))
+			return nil, false
+		}
+	}
+	if r.State != string(StateTerminating) {
+		// A failed runner is kept for a while so that it can be inspected
+		m.endDeletion(id, d, nil)
+		return nil, false
+	}
+	return r, d.gone
+}
+
+// endDeletion ends an attempt. The caller holds the mutex.
+func (m *Manager) endDeletion(id string, d *deletion, err error) {
+	d.err = err
+	delete(m.deletions, id)
+	close(d.done)
+}
+
+// forget deletes a runner's record and what is known about it in memory. The
+// caller holds the mutex.
+func (m *Manager) forget(id string) error {
+	if err := m.store.DeleteRunner(id); err != nil {
+		return fmt.Errorf("failed to delete runner record: %w", err)
+	}
+	m.jitConfigs.Delete(id)
+	delete(m.interrupted, id)
+	delete(m.warned, id)
+	return nil
+}
+
+// save saves a runner and only logs errors. The caller holds the mutex.
+func (m *Manager) save(r *store.Runner) {
+	if err := m.store.UpdateRunner(r); err != nil {
+		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to save runner")
+	}
+}
+
+// deleteInstance deletes a runner's instance after saving its output. It succeeds if the instance does not exist, or if the
+// backend is not in the configuration, so that nothing could delete it.
+func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *deleteSlots) error {
+	name := r.InstanceID.String
+	if name == "" {
+		return nil
+	}
+	b, err := m.backends.Get(r.BackendType)
+	if errors.Is(err, types.ErrBackendNotFound) {
+		m.log.Error().Err(err).Str("runner", r.ID).Str("instance", name).Msg("Forgetting an instance that cannot be deleted")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	if failed := r.State == string(StateFailed); failed || hasOutput(r) {
+		if err := withSlot(ctx, slots.reads, func() error {
+			if failed {
+				m.saveConsole(ctx, r)
+			}
+			m.saveOutput(ctx, r)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return withSlot(ctx, slots.deletions, func() error { return deleteExisting(ctx, b, name) })
+}
+
+// deleteExisting deletes an instance. It succeeds if the backend says that the
+// instance does not exist.
+func deleteExisting(ctx context.Context, b types.Backend, name string) error {
+	err := b.Delete(ctx, name, true)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if _, getErr := b.Get(ctx, name); errors.Is(getErr, types.ErrInstanceNotFound) {
+		return nil
+	}
+	return err
+}
+
+// deleteMachine deletes a machine that no runner in the store refers to, also
+// while arvm stops.
+func (m *Manager) deleteMachine(ctx context.Context, b types.Backend, name string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.deleteTimeout)
+	defer cancel()
+	return deleteExisting(ctx, b, name)
+}

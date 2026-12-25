@@ -258,17 +258,21 @@ func TestCountActiveRunners(t *testing.T) {
 		{"b", "pool-1", "failed"},
 		{"c", "pool-1", "completed"},
 		{"d", "pool-2", "busy"},
+		{"with-instance", "pool-2", "failed"},
 	}
 	for _, r := range runners {
 		s.CreateRunner(&Runner{ID: r.id, Name: r.id, PoolID: r.pool, BackendType: "incus-container", State: r.state, CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	}
+	if _, err := s.DB().Exec("UPDATE runners SET instance_id = CASE id WHEN 'with-instance' THEN 'vm' ELSE '' END"); err != nil {
+		t.Fatal(err)
 	}
 
 	total, err := s.CountActiveRunners("")
 	if err != nil {
 		t.Fatalf("Failed to count runners: %v", err)
 	}
-	if total != 2 {
-		t.Errorf("Expected 2 active runners, got %d", total)
+	if total != 3 {
+		t.Errorf("Expected 3 active runners, got %d", total)
 	}
 
 	pool1, err := s.CountActiveRunners("pool-1")
@@ -328,19 +332,19 @@ func TestCountRunnersByState(t *testing.T) {
 		s.CreateRunner(r)
 	}
 
+	// An empty ID also means that there is no instance
+	if _, err := s.DB().Exec("UPDATE runners SET instance_id = CASE id WHEN 'id-b' THEN 'vm' ELSE '' END WHERE id != 'id-a'"); err != nil {
+		t.Fatal(err)
+	}
+
 	counts, err := s.CountRunnersByState("pool-1")
 	if err != nil {
 		t.Fatalf("Failed to count runners: %v", err)
 	}
 
-	if counts["pending"] != 1 {
-		t.Errorf("Expected 1 pending, got %d", counts["pending"])
-	}
-	if counts["running"] != 2 {
-		t.Errorf("Expected 2 running, got %d", counts["running"])
-	}
-	if counts["idle"] != 1 {
-		t.Errorf("Expected 1 idle, got %d", counts["idle"])
+	want := map[string]StateCount{"pending": {Total: 1}, "running": {Total: 2, WithInstances: 1}, "idle": {Total: 1}}
+	if !maps.Equal(counts, want) {
+		t.Errorf("Expected %v, got %v", want, counts)
 	}
 }
 

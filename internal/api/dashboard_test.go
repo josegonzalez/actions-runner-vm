@@ -457,6 +457,31 @@ func TestDashboard_DeleteRunner(t *testing.T) {
 	}
 }
 
+func TestDashboard_DeleteRunnerTakesLong(t *testing.T) {
+	srv, s, b := setupLogsWith(t, withDashboard("none"))
+	release := blockDeletion(srv, b, 20*time.Millisecond)
+
+	w := visit(srv, http.MethodPost, "/runners/r1/delete", "", "", asHTMX)
+	if w.Code != http.StatusAccepted || w.Body.Len() != 0 || w.Header().Get("HX-Reswap") != "none" {
+		t.Errorf("Expected 202 that keeps the row, got %d, %v, %q", w.Code, w.Header(), w.Body)
+	}
+	if got, want := w.Header().Get("HX-Trigger"), `{"arvm-flash":{"k":"success","m":"Runner r1 is being deleted"}}`; got != want {
+		t.Errorf("Expected HX-Trigger %s, got %s", want, got)
+	}
+
+	w = visit(srv, http.MethodPost, "/runners/r1/delete", "", "")
+	checkStatus(t, w, http.StatusSeeOther, "/runners")
+	flash := setCookie(w, dashboard.FlashCookie)
+	if flash == nil {
+		t.Fatal("Expected a flash message")
+	}
+	w = visit(srv, http.MethodGet, "/runners", "", "", func(r *http.Request) { r.AddCookie(flash) })
+	checkBody(t, w, "Runner r1 is being deleted", "alert-success")
+
+	release()
+	waitDeleted(t, s, b)
+}
+
 func TestDashboard_RevokeToken(t *testing.T) {
 	srv, s := setupDashboard(t, "required")
 	_, admin := createToken(t, s, store.ScopeAdmin)

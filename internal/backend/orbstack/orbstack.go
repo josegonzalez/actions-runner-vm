@@ -238,7 +238,7 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 		}
 	}
 
-	return nil, fmt.Errorf("machine not found: %s", id)
+	return nil, fmt.Errorf("%w: %s", types.ErrInstanceNotFound, id)
 }
 
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {

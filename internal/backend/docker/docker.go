@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -157,7 +158,7 @@ func parseInspect(output []byte) (*types.Instance, error) {
 		return nil, fmt.Errorf("failed to parse container: %w", err)
 	}
 	if len(containers) == 0 {
-		return nil, fmt.Errorf("container not found")
+		return nil, types.ErrInstanceNotFound
 	}
 
 	c := containers[0]
@@ -187,6 +188,12 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	cmd := b.dockerCmd(ctx, "inspect", "--type", "container", id)
 	output, err := cmd.Output()
 	if err != nil {
+		// Docker exits with 1 for every error, so only its message tells a missing
+		// container from a host that does not answer
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && strings.Contains(strings.ToLower(string(exitErr.Stderr)), "no such container") {
+			return nil, fmt.Errorf("%w: %s", types.ErrInstanceNotFound, id)
+		}
 		return nil, fmt.Errorf("failed to get container: %w", err)
 	}
 	return parseInspect(output)

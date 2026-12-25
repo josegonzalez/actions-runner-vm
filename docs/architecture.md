@@ -73,7 +73,7 @@ On backends with cloning, runners with the same image and setup share a base. It
 | `idle` | Ready for a job. |
 | `busy` | Running a job. |
 | `terminating` | Being deleted. Still counts towards the limits. |
-| `failed` | Could not be provisioned. Does not count towards the limits. |
+| `failed` | Could not be provisioned. Counts towards the limits until its instance is deleted, which usually happens at once. |
 
 `draining` and `completed` also exist in the code, but are not used.
 
@@ -91,12 +91,35 @@ Jobs can change anything in their instance, including that file. arvm therefore 
 
 A missed message or a crash must not leave instances behind, so arvm does not rely on GitHub's messages alone. It saves every runner in its SQLite database, and checks them at startup and every minute:
 
-- Runners whose setup was interrupted by a restart are deleted at startup.
+- Runners whose setup was interrupted by a restart are deleted at startup. If a runner was already registered, it may have a job, so arvm first asks GitHub to remove it.
 - Unfinished [bases](#bases), those that no pool uses, and all but the newest of each kind are deleted at startup, before arvm creates runners. This only happens if a backend has cloning enabled. After a build, the older bases that it replaces are deleted too.
 - Idle and busy runners that GitHub no longer knows are deleted. A runner unregisters after its job, so these are done.
-- Runners that have been `failed` or `terminating` for more than five minutes are removed, along with their instance.
+- The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
+- If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart.
 
-If a backend cannot delete an instance at that point, arvm logs an error and forgets the runner. Look for leftover instances whose names start with `arvm-`, or `arvm.build.` for bases.
+Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. An instance that is still being created is deleted once that has ended.
+
+### Runners that may have a job
+
+Setting up a runner can fail after it was started, for example if the connection to its host breaks. The runner may have a job in spite of that. arvm therefore asks GitHub to remove a registered runner before it deletes the instance, which GitHub refuses while the runner has a job:
+
+| GitHub's answer | What happens after a failed setup |
+|-----------------|-----------------------------------|
+| The runner was removed | The runner becomes `failed`, and its instance is deleted. |
+| The runner has a job, or is unknown because its job is over | The runner is kept as if its setup had worked, and deleted after its job. |
+| An error | The runner becomes `failed`, but its instance is kept until GitHub answers. |
+
+The same question comes before each further attempt to delete an instance, also if you deleted the runner yourself. If the first attempt failed and the runner has a job, arvm only tries again after that job, so repeat the deletion if it cannot wait.
+
+arvm logs a warning for each runner that it keeps because it has a job or GitHub cannot be asked, once a day, with the command that deletes it anyway:
+
+```bash
+arvmctl runner delete <runner-id>
+```
+
+### When arvm forgets an instance
+
+arvm only forgets a runner whose instance it could not delete if the backend says that the instance does not exist, or if the backend is no longer in the configuration. Before you remove a backend, delete its runners. Otherwise look for leftover instances on its host whose names start with `arvm-`, or `arvm.build.` for bases.
 
 arvm also deletes old runner logs, jobs and events from the database, at startup and every hour. The [retention settings](configuration.md#storage) say how long it keeps them.
 

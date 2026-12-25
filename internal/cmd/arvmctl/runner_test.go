@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -45,5 +46,38 @@ func TestRunnerLogsFollowEndsWithInterrupt(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Expected Ctrl-C to end following")
+	}
+}
+
+func TestRunnerDelete(t *testing.T) {
+	status := http.StatusNoContent
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	oldURL := serverURL
+	serverURL = server.URL
+	defer func() { serverURL = oldURL }()
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+
+	for code, want := range map[int]string{
+		http.StatusNoContent: "Runner r1 deleted\n",
+		http.StatusAccepted:  "Runner r1 is being deleted\n",
+	} {
+		status = code
+		out, in, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldStdout := os.Stdout
+		os.Stdout = in
+		err = runRunnerDelete(cmd, []string{"r1"})
+		os.Stdout = oldStdout
+		_ = in.Close()
+		got, readErr := io.ReadAll(out)
+		if err != nil || readErr != nil || string(got) != want {
+			t.Errorf("Expected %q, got %q, %v, %v", want, got, err, readErr)
+		}
 	}
 }

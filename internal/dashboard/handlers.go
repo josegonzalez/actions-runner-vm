@@ -231,7 +231,23 @@ func (d *Dashboard) handleDeleteRunnerConfirm(w http.ResponseWriter, r *http.Req
 
 func (d *Dashboard) handleDeleteRunner(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
-	if err := d.deps.RunnerMgr().Delete(r.Context(), id); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), d.deps.DeleteWait())
+	defer cancel()
+	err := d.deps.RunnerMgr().Delete(ctx, id)
+	if errors.Is(err, runner.ErrDeleting) {
+		message := "Runner " + id + " is being deleted"
+		if !isHTMX(r) {
+			d.redirect(w, r, "/runners", FlashSuccess, message)
+			return
+		}
+		// The table shows the runner until it is gone
+		d.headers().Set(w.Header())
+		setSuccessTrigger(w, message)
+		w.Header().Set("HX-Reswap", "none")
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if err != nil {
 		if isHTMX(r) {
 			d.serverError(w, r, err.Error())
 			return

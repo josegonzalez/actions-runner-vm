@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -187,9 +188,8 @@ func TestCoordinatorGetNotFound(t *testing.T) {
 	log := logging.New("debug")
 	c, _ := NewCoordinator(nil, metrics.New(), log)
 
-	_, err := c.Get("nonexistent")
-	if err == nil {
-		t.Error("Expected error for nonexistent backend")
+	if _, err := c.Get("nonexistent"); !errors.Is(err, types.ErrBackendNotFound) {
+		t.Errorf("Expected ErrBackendNotFound, got %v", err)
 	}
 }
 

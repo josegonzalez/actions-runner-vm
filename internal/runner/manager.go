@@ -62,13 +62,19 @@ type Runner struct {
 
 // GitHubClient is an interface for GitHub operations.
 type GitHubClient interface {
-	RemoveRunner(ctx context.Context, runnerID int64) error
+	// RemoveUnlessBusy removes a runner that has no job. The provider must refuse
+	// to remove one that has a job. If its name has another ID there, it is
+	// unknown. It limits how long it takes. With an error, the runner may have a
+	// job.
+	RemoveUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error)
 	// RunnerExists reports whether GitHub still has a runner with this name.
 	RunnerExists(ctx context.Context, name string) (bool, error)
 }
 
 // Backends looks up backends by name.
 type Backends interface {
+	// Get returns an error that wraps types.ErrBackendNotFound if the backend is
+	// not in the configuration.
 	Get(name string) (types.Backend, error)
 }
 
@@ -104,12 +110,29 @@ type Manager struct {
 	logTimeout    time.Duration
 	followEvery   time.Duration
 	deleteTimeout time.Duration // Limits deletions that a shutdown does not cancel
-	bases         *bases
-	jitConfigs    sync.Map   // JIT configs by runner ID, to keep them out of logs
-	mu            sync.Mutex // serializes updates of runners and jobs in the store
-	stopCh        chan struct{}
-	running       bool
-	wg            sync.WaitGroup
+	// requestTimeout limits looking up a runner at its provider.
+	requestTimeout time.Duration
+	now            func() time.Time
+	bases          *bases
+	jitConfigs     sync.Map // JIT configs by runner ID, to keep them out of logs
+	stopCh         chan struct{}
+	wg             sync.WaitGroup
+
+	mu      sync.Mutex // serializes updates of runners and jobs in the store
+	running bool
+	stopped bool
+	ctx     context.Context // For deletions. The context of Start once that was called
+	// These have runners by ID, and deleteSlots limits deletions by backend.
+	removals    map[string]*removal
+	deletions   map[string]*deletion
+	deleteSlots map[string]*deleteSlots
+	creating    map[string]chan struct{} // Closed when the instance was created, or that failed
+	settingUp   map[string]bool          // True once the runner got a job
+	interrupted map[string]bool          // Registered, but not ready when arvm stopped
+	warned      map[string]time.Time     // Last warning that the instance is kept
+	// lastFailed has the runner whose request ended the last round of checks
+	// early, by provider.
+	lastFailed map[string]string
 }
 
 // NewManager creates a new runner manager.
@@ -151,7 +174,19 @@ func NewManager(
 		logTimeout:    opts.LogTimeout,
 		followEvery:   opts.FollowInterval,
 		deleteTimeout: 30 * time.Second,
-		stopCh:        make(chan struct{}),
+
+		requestTimeout: 10 * time.Second,
+		now:            time.Now,
+		stopCh:         make(chan struct{}),
+		ctx:            context.Background(),
+		removals:       make(map[string]*removal),
+		deletions:      make(map[string]*deletion),
+		deleteSlots:    make(map[string]*deleteSlots),
+		creating:       make(map[string]chan struct{}),
+		settingUp:      make(map[string]bool),
+		lastFailed:     make(map[string]string),
+		interrupted:    make(map[string]bool),
+		warned:         make(map[string]time.Time),
 	}
 	m.bases = newBases(m, opts.BaseMaxAges)
 	return m
@@ -178,14 +213,22 @@ func (m *Manager) Start(ctx context.Context) error {
 	}
 
 	m.running = true
+	m.ctx = ctx
+	for _, r := range interrupted {
+		if r.GitHubRunnerID.Int64 != 0 {
+			// It may have a job, so the first check asks its provider
+			m.interrupted[r.ID] = true
+			continue
+		}
+		m.log.Warn().Str("runner", r.ID).Str("state", r.State).Msg("Removing runner interrupted by a restart")
+		if _, err := m.terminate(r, false); err != nil {
+			m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
+		}
+	}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		for _, r := range interrupted {
-			m.log.Warn().Str("runner", r.ID).Str("state", r.State).Msg("Removing runner interrupted by a restart")
-			m.forceCleanup(ctx, r.ID)
-		}
-		m.reconcile(ctx)
+		m.check(ctx)
 		m.cleanupLoop(ctx)
 	}()
 
@@ -202,6 +245,7 @@ func (m *Manager) Stop() {
 	}
 	close(m.stopCh)
 	m.running = false
+	m.stopped = true
 	m.mu.Unlock()
 
 	m.wg.Wait()
@@ -219,8 +263,7 @@ func (m *Manager) cleanupLoop(ctx context.Context) {
 		case <-m.stopCh:
 			return
 		case <-ticker.C:
-			m.cleanupStaleRunners(ctx)
-			m.reconcile(ctx)
+			m.check(ctx)
 		}
 	}
 }
@@ -237,61 +280,6 @@ func (m *Manager) listInterrupted() ([]*store.Runner, error) {
 		interrupted = append(interrupted, runners...)
 	}
 	return interrupted, nil
-}
-
-// reconcileGrace is how long a runner is left alone after a state change. Its
-// completion message usually arrives within that time.
-const reconcileGrace = 2 * time.Minute
-
-// reconcile deletes runners that GitHub no longer knows. A runner unregisters
-// after its job, so these are done but their completion message was missed.
-func (m *Manager) reconcile(ctx context.Context) {
-	if m.ghClient == nil {
-		return
-	}
-	for _, state := range []State{StateIdle, StateBusy} {
-		runners, err := m.store.ListRunners("", string(state))
-		if err != nil {
-			m.log.Error().Err(err).Str("state", string(state)).Msg("Failed to list runners")
-			continue
-		}
-		for _, r := range runners {
-			if time.Since(r.UpdatedAt) < reconcileGrace {
-				continue
-			}
-			exists, err := m.ghClient.RunnerExists(ctx, r.Name)
-			if err != nil {
-				m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to look up runner on GitHub")
-				continue
-			}
-			if exists {
-				continue
-			}
-			m.log.Info().Str("runner", r.ID).Msg("Deleting runner that GitHub no longer knows")
-			if err := m.Delete(ctx, r.ID); err != nil {
-				m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
-			}
-		}
-	}
-}
-
-func (m *Manager) cleanupStaleRunners(ctx context.Context) {
-	// Clean up runners that have been terminating or failed for too long.
-	// Failed runners are kept briefly so they can be inspected.
-	for _, state := range []State{StateTerminating, StateFailed} {
-		runners, err := m.store.ListRunners("", string(state))
-		if err != nil {
-			m.log.Error().Err(err).Str("state", string(state)).Msg("Failed to list runners")
-			continue
-		}
-
-		for _, r := range runners {
-			if time.Since(r.UpdatedAt) > 5*time.Minute {
-				m.log.Warn().Str("runner", r.ID).Str("state", string(state)).Msg("Force cleaning stale runner")
-				m.forceCleanup(ctx, r.ID)
-			}
-		}
-	}
 }
 
 // CreateRunner records a new runner for the given pool and provisions it in the
@@ -320,38 +308,127 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 		return "", fmt.Errorf("failed to save runner: %w", err)
 	}
 
+	m.mu.Lock()
+	m.settingUp[runnerID] = false
+	m.mu.Unlock()
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			delete(m.settingUp, runnerID)
+		}()
 
 		select {
 		case m.provisionSem <- struct{}{}:
-			defer func() { <-m.provisionSem }()
 		case <-ctx.Done():
-			m.failRunner(runnerID, "arvm stopped before the runner was provisioned")
+			// The next start deletes the runner
 			return
 		}
-
 		start := time.Now()
-		if err := m.provisionRunner(ctx, runnerID, runnerName, created, p.Config, jit); err != nil {
-			m.failRunner(runnerID, err.Error())
-			// A runner deleted meanwhile or a shutdown says nothing about the pool
-			r, getErr := m.store.GetRunner(runnerID)
-			if getErr == nil && r == nil {
-				m.jitConfigs.Delete(runnerID)
-			}
-			if ctx.Err() == nil && getErr == nil && r != nil && r.State == string(StateFailed) {
-				m.metrics.ProvisioningFailed(poolName, p.Config.Backend)
-				m.poolMgr.ProvisionFailed(poolName)
-				m.saveConsole(ctx, r)
-			}
+		err := m.provisionRunner(ctx, runnerID, runnerName, created, p.Config, jit)
+		took := time.Since(start)
+		<-m.provisionSem
+
+		if err != nil && !m.setupFailed(ctx, runnerID, err) {
 			return
 		}
-		m.metrics.RunnerProvisioned(poolName, p.Config.Backend, time.Since(start))
+		m.metrics.RunnerProvisioned(poolName, p.Config.Backend, took)
 		m.poolMgr.ProvisionSucceeded(poolName)
 	}()
 
 	return runnerID, nil
+}
+
+// setupFailed handles a runner whose setup ended with an error. If the runner was
+// registered, it may have a job in spite of that, so its provider decides. It
+// reports whether the setup worked anyway, because the runner is kept or got a
+// job. Otherwise the runner failed or was deleted, or arvm stops.
+func (m *Manager) setupFailed(ctx context.Context, id string, cause error) bool {
+	message := cleanOutput(cause.Error(), m.jitConfig(id))
+	if ctx.Err() != nil {
+		m.log.Info().Str("error", message).Str("runner", id).Msg("Setting up a runner was interrupted")
+		return false
+	}
+
+	if m.failUnregistered(id, message) {
+		return false
+	}
+
+	var kept *store.Runner // Failed, but may have a job
+	idle := false
+	registering := func(r *store.Runner) bool { return r.State == string(StateRegistering) }
+	_, err := m.removeUnlessBusy(ctx, id, true, registering, func(r *store.Runner, answer types.Removal, err error) {
+		switch {
+		case err != nil:
+			m.fail(r, message)
+			m.warnKept(r, err)
+			kept = r
+		case answer == types.RemovalDone:
+			m.fail(r, message)
+			m.startDeletion(r, true)
+		default:
+			m.keepIdle(r, answer)
+			idle = true
+		}
+	})
+	if kept != nil {
+		m.saveConsole(ctx, kept)
+		return false
+	}
+	if err != nil && ctx.Err() == nil {
+		m.log.Error().Err(err).Str("runner", id).Msg("Failed to remove runner whose setup failed")
+	}
+
+	m.mu.Lock()
+	works := idle || m.settingUp[id]
+	m.mu.Unlock()
+	if works {
+		m.log.Warn().Str("error", message).Str("runner", id).Msg("Setting up a runner failed after it was started")
+	}
+	return works
+}
+
+// failUnregistered marks a runner as failed and deletes its instance, unless it
+// was registered or deleted. It reports whether it did.
+func (m *Manager) failUnregistered(id, message string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		m.log.Error().Err(err).Str("runner", id).Msg("Failed to load runner")
+		return false
+	}
+	if r == nil {
+		m.jitConfigs.Delete(id)
+		return false
+	}
+	if r.State != string(StatePending) && r.State != string(StateProvisioning) {
+		return false
+	}
+	m.fail(r, message)
+	m.startDeletion(r, false)
+	return true
+}
+
+// fail marks a runner as failed, delays the next runner of its pool, and records
+// the reason so that it stays visible after the runner is cleaned up. The caller
+// holds the mutex.
+func (m *Manager) fail(r *store.Runner, message string) {
+	m.log.Error().Str("runner", r.ID).Msg(message)
+
+	data, _ := json.Marshal(map[string]string{"error": message})
+	if err := m.store.AddEvent("runner_failed", "runner", r.ID, string(data), "system"); err != nil {
+		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to record runner failure")
+	}
+	m.addLog(r.ID, logLevelError, message)
+	m.metrics.ProvisioningFailed(r.PoolID, r.BackendType)
+	m.poolMgr.ProvisionFailed(r.PoolID)
+
+	r.State = string(StateFailed)
+	r.ErrorMessage = sql.NullString{String: message, Valid: true}
+	m.save(r)
 }
 
 // errRunnerDeleted means that a runner was deleted before it was ready.
@@ -371,41 +448,37 @@ func (m *Manager) checkProvisioning(id string) error {
 }
 
 // claimInstance saves the name of a runner's instance just before the instance
-// is created, so that it is cleaned up even if that is interrupted. It returns
-// errRunnerDeleted unless the runner is still being provisioned.
+// is created, so that it is cleaned up even if that is interrupted. From then on,
+// a deletion waits until instanceCreated is called. It returns errRunnerDeleted
+// unless the runner is still being provisioned.
 func (m *Manager) claimInstance(id, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.checkProvisioning(id); err != nil {
 		return err
 	}
-	return m.updateLocked(id, func(r *store.Runner) bool {
+	if err := m.updateLocked(id, func(r *store.Runner) bool {
 		r.InstanceID = sql.NullString{String: name, Valid: true}
 		return true
-	})
-}
-
-// keepInstance returns the result of creating a runner's instance, unless the
-// runner was deleted meanwhile. Nothing else would delete the instance then, so
-// it does. The instance can also exist if creating it failed.
-func (m *Manager) keepInstance(ctx context.Context, b types.Backend, id, name string, instance *types.Instance, err error) (*types.Instance, error) {
-	if checkErr := m.checkProvisioning(id); checkErr != nil {
-		if errors.Is(checkErr, errRunnerDeleted) {
-			if deleteErr := m.deleteMachine(ctx, b, name); deleteErr != nil {
-				m.log.Warn().Err(deleteErr).Str("runner", id).Msg("Failed to delete the instance of a deleted runner")
-			}
-		}
-		return nil, checkErr
+	}); err != nil {
+		return err
 	}
-	return instance, err
+	m.creating[id] = make(chan struct{})
+	return nil
 }
 
-// deleteMachine deletes a machine that no runner in the store refers to, also
-// while arvm stops.
-func (m *Manager) deleteMachine(ctx context.Context, b types.Backend, name string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.deleteTimeout)
-	defer cancel()
-	return b.Delete(ctx, name, true)
+// instanceCreated ends the creation of a runner's instance, so that a deletion
+// that waits for it goes on. That also deletes what a failed creation left. It
+// returns the error of the creation, or errRunnerDeleted.
+func (m *Manager) instanceCreated(id string, err error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	close(m.creating[id])
+	delete(m.creating, id)
+	if checkErr := m.checkProvisioning(id); checkErr != nil {
+		return checkErr
+	}
+	return err
 }
 
 // instanceSpec returns the instance that a pool's runner needs.
@@ -433,8 +506,11 @@ func (m *Manager) createInstance(ctx context.Context, b types.Backend, id, name 
 		return instance, m.bases.waitForClone(ctx, b, instance.ID, p.Instance.Nested)
 	}
 
+	if err := m.claimInstance(id, name); err != nil {
+		return nil, err
+	}
 	instance, err := b.Create(ctx, spec)
-	if instance, err = m.keepInstance(ctx, b, id, name, instance, err); err != nil {
+	if err = m.instanceCreated(id, err); err != nil {
 		return nil, fmt.Errorf("failed to create instance: %w", err)
 	}
 	if err := b.WaitForReady(ctx, instance.ID, 5*time.Minute); err != nil {
@@ -451,9 +527,6 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return err
 	}
 
-	// Instances are identified by name. Save it first so that the instance is
-	// cleaned up even if creating it is interrupted. A clone claims its name
-	// later, since it may first have to wait for a base for a long time.
 	deleted := false
 	if err := m.update(id, func(r *store.Runner) bool {
 		if r.State != string(StatePending) {
@@ -461,9 +534,6 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 			return false
 		}
 		r.State = string(StateProvisioning)
-		if !m.bases.enabled(p.Backend) {
-			r.InstanceID = sql.NullString{String: name, Valid: true}
-		}
 		return true
 	}); err != nil {
 		return err
@@ -502,20 +572,34 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	}
 
 	if err := m.startRunner(ctx, b, instance.ID, jitConfig.Encoded); err != nil {
-		return fmt.Errorf("failed to start runner: %w", err)
+		// Its output can contain the JIT config, which is forgotten if the runner
+		// has been deleted since
+		return errors.New("failed to start runner: " + cleanOutput(err.Error(), jitConfig.Encoded))
 	}
 
-	// The runner may already have picked up a job
-	if err := m.update(id, func(r *store.Runner) bool {
-		if r.State != string(StateRegistering) {
-			return false
-		}
-		r.State = string(StateIdle)
-		return true
-	}); err != nil {
+	if err := m.runnerStarted(id); err != nil {
 		return err
 	}
 	m.log.Info().Str("runner", id).Msg("Runner ready")
+	return nil
+}
+
+// runnerStarted marks a runner as idle, unless it already got a job. That may even
+// be over, and the runner deleted.
+func (m *Manager) runnerStarted(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		return fmt.Errorf("failed to load runner %s: %w", id, err)
+	}
+	if r == nil || r.State != string(StateRegistering) {
+		return nil
+	}
+	r.State = string(StateIdle)
+	if err := m.store.UpdateRunner(r); err != nil {
+		return fmt.Errorf("failed to save runner %s: %w", id, err)
+	}
 	return nil
 }
 
@@ -641,72 +725,6 @@ func (m *Manager) updateLocked(id string, change func(r *store.Runner) bool) err
 	return nil
 }
 
-func (m *Manager) failRunner(runnerID string, message string) {
-	message = cleanOutput(message, m.jitConfig(runnerID))
-	m.log.Error().Str("runner", runnerID).Msg(message)
-
-	// Record the reason so it stays visible after the runner is cleaned up
-	data, _ := json.Marshal(map[string]string{"error": message})
-	if err := m.store.AddEvent("runner_failed", "runner", runnerID, string(data), "system"); err != nil {
-		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to record runner failure")
-	}
-	m.addLog(runnerID, logLevelError, message)
-
-	if err := m.update(runnerID, func(r *store.Runner) bool {
-		if r.State == string(StateTerminating) {
-			return false
-		}
-		r.State = string(StateFailed)
-		r.ErrorMessage = sql.NullString{String: message, Valid: true}
-		return true
-	}); err != nil {
-		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to mark runner as failed")
-	}
-}
-
-// forceCleanup removes a runner even if its instance cannot be deleted.
-func (m *Manager) forceCleanup(ctx context.Context, runnerID string) {
-	r, err := m.store.GetRunner(runnerID)
-	if err != nil || r == nil {
-		return
-	}
-	if err := m.deleteInstance(ctx, r); err != nil {
-		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to delete instance")
-	}
-	m.deregister(ctx, r)
-	if err := m.store.DeleteRunner(runnerID); err != nil {
-		m.log.Error().Err(err).Str("runner", runnerID).Msg("Failed to delete runner record")
-		return
-	}
-	m.jitConfigs.Delete(runnerID)
-}
-
-// deleteInstance deletes a runner's instance after saving the runner's output.
-func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner) error {
-	if r.InstanceID.String == "" {
-		return nil
-	}
-	b, err := m.backends.Get(r.BackendType)
-	if err != nil {
-		return err
-	}
-	m.saveOutput(ctx, r)
-	return b.Delete(ctx, r.InstanceID.String, true)
-}
-
-// deregister removes a runner from GitHub if it is still registered.
-func (m *Manager) deregister(ctx context.Context, r *store.Runner) {
-	if r.GitHubRunnerID.Int64 == 0 || m.ghClient == nil {
-		return
-	}
-	if exists, err := m.ghClient.RunnerExists(ctx, r.Name); err == nil && !exists {
-		return
-	}
-	if err := m.ghClient.RemoveRunner(ctx, r.GitHubRunnerID.Int64); err != nil {
-		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to deregister runner")
-	}
-}
-
 // Get returns a runner by ID, or nil if there is none.
 func (m *Manager) Get(id string) *Runner {
 	r, err := m.store.GetRunner(id)
@@ -751,36 +769,6 @@ func (m *Manager) List(poolID, state string) ([]*Runner, error) {
 	return result, nil
 }
 
-// Delete terminates a runner. If its instance cannot be deleted, the runner
-// stays in the terminating state and the cleanup loop tries once more.
-func (m *Manager) Delete(ctx context.Context, id string) error {
-	if err := m.update(id, func(r *store.Runner) bool {
-		r.State = string(StateTerminating)
-		return true
-	}); err != nil {
-		return err
-	}
-
-	r, err := m.store.GetRunner(id)
-	if err != nil {
-		return fmt.Errorf("failed to load runner %s: %w", id, err)
-	}
-	if r == nil {
-		return nil
-	}
-	if err := m.deleteInstance(ctx, r); err != nil {
-		return fmt.Errorf("failed to delete instance: %w", err)
-	}
-	m.deregister(ctx, r)
-	if err := m.store.DeleteRunner(id); err != nil {
-		return fmt.Errorf("failed to delete runner record: %w", err)
-	}
-	m.jitConfigs.Delete(id)
-
-	m.log.Info().Str("runner", id).Msg("Runner deleted")
-	return nil
-}
-
 // runnerOf returns the runner that an event names, or nil if there is none. A
 // runner of another provider can only have the same name by chance.
 func (m *Manager) runnerOf(event types.JobEvent) (*store.Runner, error) {
@@ -810,13 +798,23 @@ func (m *Manager) JobStarted(event types.JobEvent) error {
 	if err != nil {
 		return err
 	}
+	m.gotJob(r.ID)
 	if job.CompletedAt.Valid {
 		return nil
 	}
 
 	m.log.Info().Str("runner", r.ID).Int64("job_id", event.RequestID).Str("job", event.JobName).Msg("Job started")
 	return m.updateLocked(r.ID, func(r *store.Runner) bool {
-		if r.State != string(StateRegistering) && r.State != string(StateIdle) {
+		switch State(r.State) {
+		case StateRegistering, StateIdle:
+		case StateFailed:
+			// Its setup failed after it was started. Without its instance, the
+			// message is only late.
+			if r.InstanceID.String == "" || m.deletions[r.ID] != nil {
+				return false
+			}
+			r.ErrorMessage = sql.NullString{}
+		default:
 			return false
 		}
 		r.State = string(StateBusy)
@@ -824,6 +822,14 @@ func (m *Manager) JobStarted(event types.JobEvent) error {
 		r.BusyAt = sql.NullTime{Time: time.Now(), Valid: true}
 		return true
 	})
+}
+
+// gotJob notes that a runner got a job, so that its setup worked. The caller holds
+// the mutex.
+func (m *Manager) gotJob(id string) {
+	if _, ok := m.settingUp[id]; ok {
+		m.settingUp[id] = true
+	}
 }
 
 // saveJob returns the record of a job, creating it if needed.
@@ -865,9 +871,9 @@ func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, er
 }
 
 // JobCompleted records a job's result and deletes its runner in the background,
-// since a runner only runs one job. It can be called more than once for the
-// same job.
-func (m *Manager) JobCompleted(ctx context.Context, event types.JobEvent) error {
+// since a runner only runs one job. The deletion does not end with the context.
+// It can be called more than once for the same job.
+func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 	if event.RunnerName == "" {
 		// Canceled or reassigned before a runner picked it up
 		return nil
@@ -885,6 +891,7 @@ func (m *Manager) JobCompleted(ctx context.Context, event types.JobEvent) error 
 	var job *store.Job
 	if r != nil {
 		job, err = m.saveJob(r, event)
+		m.gotJob(r.ID)
 	} else {
 		job, err = m.store.GetJobByProviderID(event.Provider, event.RequestID)
 	}
@@ -919,19 +926,11 @@ func (m *Manager) JobCompleted(ctx context.Context, event types.JobEvent) error 
 		return nil
 	}
 	m.log.Info().Str("runner", r.ID).Int64("job_id", event.RequestID).Str("result", event.Result).Msg("Job completed")
-	if err := m.updateLocked(r.ID, func(r *store.Runner) bool {
+	if m.stopped {
+		// Delete it after the next start
 		r.State = string(StateTerminating)
-		return true
-	}); err != nil {
-		return err
+		return m.store.UpdateRunner(r)
 	}
-
-	m.wg.Add(1)
-	go func() {
-		defer m.wg.Done()
-		if err := m.Delete(ctx, r.ID); err != nil {
-			m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
-		}
-	}()
-	return nil
+	_, err = m.terminate(r, false)
+	return err
 }

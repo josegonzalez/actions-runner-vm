@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -39,6 +40,8 @@ type Deps struct {
 	Closing context.Context
 	// RunnerMgr returns the runner manager to use
 	RunnerMgr func() *runner.Manager
+	// DeleteWait returns how long to wait until a runner is deleted
+	DeleteWait func() time.Duration
 	// Mode returns the current api.auth.mode
 	Mode func() string
 	// TLS reports whether the server serves HTTPS

@@ -109,7 +109,10 @@ func (s *bases) create(ctx context.Context, b types.Backend, backend, runnerID s
 		built := s.built(hash)
 		base, instance, err := s.cloneNewest(ctx, b, backend, hash, runnerID, spec)
 		if base != "" {
-			return s.m.keepInstance(ctx, b, runnerID, spec.Name, instance, err)
+			if err := s.m.instanceCreated(runnerID, err); err != nil {
+				return nil, err
+			}
+			return instance, nil
 		}
 		if err != nil {
 			return nil, err

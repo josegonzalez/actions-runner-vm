@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net"
 	"os"
@@ -563,8 +564,51 @@ func TestWriteMeta(t *testing.T) {
 func TestGetMissing(t *testing.T) {
 	b := newTestBackend(t)
 	_, err := b.Get(context.Background(), "nope")
-	if err == nil || !strings.Contains(err.Error(), "instance not found") {
-		t.Errorf("Expected instance not found error, got %v", err)
+	if !errors.Is(err, types.ErrInstanceNotFound) {
+		t.Errorf("Expected ErrInstanceNotFound, got %v", err)
+	}
+	if err := b.Delete(context.Background(), "nope", true); !errors.Is(err, types.ErrInstanceNotFound) {
+		t.Errorf("Expected ErrInstanceNotFound, got %v", err)
+	}
+}
+
+// Files that an interrupted removal left behind are not forgotten.
+func TestDeletePartlyRemoved(t *testing.T) {
+	b := newTestBackend(t)
+	dir := b.instanceDir("partly")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rootfs.ext4"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Get(context.Background(), "partly"); err == nil || errors.Is(err, types.ErrInstanceNotFound) {
+		t.Errorf("Expected another error, got %v", err)
+	}
+	if err := b.Delete(context.Background(), "partly", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Get(context.Background(), "partly"); !errors.Is(err, types.ErrInstanceNotFound) {
+		t.Errorf("Expected ErrInstanceNotFound, got %v", err)
+	}
+}
+
+func TestDeleteChecksName(t *testing.T) {
+	b := newTestBackend(t)
+	kept := filepath.Join(b.instanceDir("other"), "meta.json")
+	if err := os.MkdirAll(filepath.Dir(kept), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", ".", "..", "../instances", "a/../other"} {
+		if err := b.Delete(context.Background(), name, true); err == nil || errors.Is(err, types.ErrInstanceNotFound) {
+			t.Errorf("Expected an error for %q, got %v", name, err)
+		}
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("Expected other instances to be kept for %q, got %v", name, err)
+		}
 	}
 }
 

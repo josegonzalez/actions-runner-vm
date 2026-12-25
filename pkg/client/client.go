@@ -231,7 +231,12 @@ func (c *Client) FollowRunnerLogs(ctx context.Context, id string, w io.Writer) e
 	return err
 }
 
-// DeleteRunner force terminates a runner.
+// ErrDeleting means that the server is still deleting a runner. It goes on
+// without the client.
+var ErrDeleting = errors.New("the runner is still being deleted")
+
+// DeleteRunner deletes a runner and its instance, even if it has a job. It
+// returns ErrDeleting if that takes longer than the server waits.
 func (c *Client) DeleteRunner(ctx context.Context, id string) error {
 	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/runners/"+url.PathEscape(id), nil, nil)
 	if err != nil {
@@ -239,10 +244,13 @@ func (c *Client) DeleteRunner(ctx context.Context, id string) error {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("unexpected status: %s", resp.Status)
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent:
+		return nil
+	case http.StatusAccepted:
+		return ErrDeleting
 	}
-	return nil
+	return statusError(resp)
 }
 
 // ListPools returns a list of pools.

@@ -139,6 +139,13 @@ func (v fakeClonerView) GetLogs(ctx context.Context, id string, since time.Time)
 	return io.NopCloser(strings.NewReader("")), nil
 }
 
+func (v fakeClonerView) Get(ctx context.Context, id string) (*types.Instance, error) {
+	if !v.f.has(id) {
+		return nil, types.ErrInstanceNotFound
+	}
+	return &types.Instance{ID: id}, nil
+}
+
 func (v fakeClonerView) Delete(ctx context.Context, id string, force bool) error {
 	v.f.record("delete %s", id)
 	if v.f.onDelete != nil {
@@ -968,7 +975,7 @@ func TestBase_CloneTimeLimit(t *testing.T) {
 	}
 
 	bt.wantState(bt.run("p1").ID, StateFailed, "context deadline exceeded")
-	bt.want([]string{"cloned", "delete"}, "cloned "+old, "delete "+old)
+	bt.want([]string{"cloned", "delete arvm.base."}, "cloned "+old, "delete "+old)
 	bt.m.bases.limits.clone = time.Minute
 	bt.wantState(bt.run("p1").ID, StateIdle, "")
 }
@@ -1031,42 +1038,59 @@ func TestBase_RunnerDeletedDuringBuild(t *testing.T) {
 	}
 }
 
+// Backends do not know an instance before it is created, so deleting it earlier
+// seems to work.
 func TestRunnerDeletedWhileCreated(t *testing.T) {
-	for removal, remove := range removals {
-		for _, cloning := range []bool{true, false} {
-			for _, fails := range []bool{true, false} {
-				t.Run(fmt.Sprintf("%s cloning=%v fails=%v", removal, cloning, fails), func(t *testing.T) {
-					opts := baseOptions{}
-					if !cloning {
-						opts.maxAges = map[string]time.Duration{}
+	for _, cloning := range []bool{true, false} {
+		for _, fails := range []bool{true, false} {
+			t.Run(fmt.Sprintf("cloning=%v fails=%v", cloning, fails), func(t *testing.T) {
+				opts := baseOptions{}
+				if !cloning {
+					opts.maxAges = map[string]time.Duration{}
+				}
+				bt := newBaseTest(t, opts)
+				bt.b.add(bt.base(0))
+				var name string
+				var d *deletion
+				hook := func(runner string) error {
+					name = runner
+					r, err := bt.s.GetRunnerByName(name)
+					if err != nil {
+						return err
 					}
-					bt := newBaseTest(t, opts)
-					bt.b.add(bt.base(0))
-					var name string
-					hook := func(runner string) error {
-						name = runner
-						if err := remove(bt.s, name); err != nil {
-							t.Error(err)
-						}
-						if fails {
-							// The machine can exist even so
-							bt.b.add(name)
-							return errTest
-						}
-						return nil
+					if d, err = bt.m.startDelete(r.ID); err != nil {
+						t.Error(err)
+						return err
 					}
-					bt.b.onClone = func(_ context.Context, _, name string) error { return hook(name) }
-					bt.b.onCreate = func(_ context.Context, name string) error { return hook(name) }
-					bt.run("p1")
+					time.Sleep(20 * time.Millisecond)
+					bt.wantState(r.ID, StateTerminating, "")
+					bt.wantCount("delete", 0)
+					if active, err := bt.m.poolMgr.ActiveRunners("p1"); err != nil || active != 1 {
+						t.Errorf("Expected the runner to count, got %d, %v", active, err)
+					}
+					if fails {
+						// The machine can exist even so
+						bt.b.add(name)
+						return errTest
+					}
+					return nil
+				}
+				bt.b.onClone = func(_ context.Context, _, name string) error { return hook(name) }
+				bt.b.onCreate = func(_ context.Context, name string) error { return hook(name) }
+				if r := bt.run("p1"); r != nil {
+					t.Errorf("Expected the record to be deleted, got %+v", r)
+				}
+				if d == nil || d.err != nil {
+					t.Errorf("Expected the deletion to succeed, got %+v", d)
+				}
 
-					bt.want([]string{"delete"}, "delete "+name)
-					if bt.b.has(name) {
-						t.Error("Expected the machine to be deleted")
-					}
-					bt.wantCount("install", 0)
-					bt.wantCount("register", 0)
-				})
-			}
+				bt.want([]string{"delete"}, "delete "+name)
+				if bt.b.has(name) {
+					t.Error("Expected the machine to be deleted")
+				}
+				bt.wantCount("install", 0)
+				bt.wantCount("register", 0)
+			})
 		}
 	}
 }

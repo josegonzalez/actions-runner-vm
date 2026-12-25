@@ -242,32 +242,13 @@ func TestCleanupStaleRunnersRemovesOldFailed(t *testing.T) {
 	s.CreateRunner(&store.Runner{ID: "old-failed", Name: "old-failed", PoolID: "test-pool", BackendType: "test-backend", State: "failed", CreatedAt: old, UpdatedAt: old})
 	s.CreateRunner(&store.Runner{ID: "new-failed", Name: "new-failed", PoolID: "test-pool", BackendType: "test-backend", State: "failed", CreatedAt: time.Now(), UpdatedAt: time.Now()})
 
-	m.cleanupStaleRunners(context.Background())
+	m.check(context.Background())
+	m.wg.Wait()
 
 	if r, _ := s.GetRunner("old-failed"); r != nil {
 		t.Error("Expected old failed runner to be removed")
 	}
 	if r, _ := s.GetRunner("new-failed"); r == nil {
 		t.Error("Expected recent failed runner to be kept")
-	}
-}
-
-func TestForceCleanupStoreOnlyRunner(t *testing.T) {
-	m, s := setupManagerTest(t)
-	defer s.Close()
-
-	coord, err := backend.NewCoordinator(nil, metrics.New(), logging.New("debug"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.backends = coord
-
-	// Runner exists only in the store, as after a restart
-	s.CreateRunner(&store.Runner{ID: "leftover", Name: "leftover", PoolID: "test-pool", BackendType: "test-backend", State: "failed", CreatedAt: time.Now(), UpdatedAt: time.Now()})
-
-	m.forceCleanup(context.Background(), "leftover")
-
-	if r, _ := s.GetRunner("leftover"); r != nil {
-		t.Error("Expected store-only runner to be removed")
 	}
 }

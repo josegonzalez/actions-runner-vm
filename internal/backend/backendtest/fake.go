@@ -24,6 +24,8 @@ type Fake struct {
 	reads   int
 	deletes int
 	onRead  func(ctx context.Context) (*types.ExecResult, error)
+
+	onDelete func(ctx context.Context) error
 }
 
 // Backends returns a lookup that finds the backend under every name.
@@ -54,6 +56,14 @@ func (f *Fake) OnRead(read func(ctx context.Context) (*types.ExecResult, error))
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.onRead = read
+}
+
+// OnDelete sets what runs before the instance is deleted. An error prevents the
+// deletion.
+func (f *Fake) OnDelete(onDelete func(ctx context.Context) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onDelete = onDelete
 }
 
 // Reads returns how many times the runner's log was read.
@@ -109,8 +119,26 @@ func (f *Fake) GetLogs(ctx context.Context, id string, since time.Time) (io.Read
 	return io.NopCloser(strings.NewReader(f.console)), nil
 }
 
+// Get returns the instance until it is deleted.
+func (f *Fake) Get(ctx context.Context, id string) (*types.Instance, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deletes > 0 {
+		return nil, types.ErrInstanceNotFound
+	}
+	return &types.Instance{ID: id, Name: id, Status: types.StatusRunning}, nil
+}
+
 // Delete deletes the instance.
 func (f *Fake) Delete(ctx context.Context, id string, force bool) error {
+	f.mu.Lock()
+	onDelete := f.onDelete
+	f.mu.Unlock()
+	if onDelete != nil {
+		if err := onDelete(ctx); err != nil {
+			return err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

@@ -3,12 +3,14 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -253,6 +255,26 @@ func TestDeleteRunner(t *testing.T) {
 	err := c.DeleteRunner(context.Background(), "r1")
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
+	}
+}
+
+func TestDeleteRunner_Answers(t *testing.T) {
+	status := http.StatusAccepted
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		if status != http.StatusAccepted {
+			_, _ = w.Write([]byte(`{"error": "failed to delete instance: no route to host"}`))
+		}
+	}))
+	defer server.Close()
+
+	c := New(server.URL, "")
+	if err := c.DeleteRunner(context.Background(), "r1"); !errors.Is(err, ErrDeleting) {
+		t.Errorf("Expected ErrDeleting, got %v", err)
+	}
+	status = http.StatusInternalServerError
+	if err := c.DeleteRunner(context.Background(), "r1"); err == nil || !strings.Contains(err.Error(), "no route to host") {
+		t.Errorf("Expected the server's error, got %v", err)
 	}
 }
 

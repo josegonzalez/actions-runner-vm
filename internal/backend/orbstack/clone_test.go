@@ -195,3 +195,14 @@ func TestBaseKey_MissingUserData(t *testing.T) {
 		t.Errorf("Expected an error that names the setting, got %v", err)
 	}
 }
+
+func TestGetMissing(t *testing.T) {
+	o := newOrbTest(t, "other")
+	if _, err := o.b.Get(t.Context(), "runner"); !errors.Is(err, types.ErrInstanceNotFound) {
+		t.Errorf("Expected ErrInstanceNotFound, got %v", err)
+	}
+	o.write("fail", "list")
+	if _, err := o.b.Get(t.Context(), "runner"); err == nil || errors.Is(err, types.ErrInstanceNotFound) {
+		t.Errorf("Expected another error, got %v", err)
+	}
+}

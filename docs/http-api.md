@@ -124,7 +124,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | GET | `/api/v1/runners` | List runners. Filter with `pool` and `state`. |
 | GET | `/api/v1/runners/{id}` | Get one runner, including why it failed. |
 | GET | `/api/v1/runners/{id}/logs` | Get a [runner's logs](#runner-logs) as text. Follow them with `follow=true`. |
-| DELETE | `/api/v1/runners/{id}` | Delete a runner and its instance. |
+| DELETE | `/api/v1/runners/{id}` | Delete a runner and its instance, even if it is running a job. |
 | GET | `/api/v1/pools` | List pools. |
 | GET | `/api/v1/pools/{name}/status` | Count a pool's runners. |
 | POST | `/api/v1/pools/{name}/enable` | Allow new runners in a pool. |
@@ -136,6 +136,8 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | DELETE | `/api/v1/tokens/{id}` | Revoke a token. |
 
 - Deleting a runner, changing a pool and revoking a token return `204 No Content`.
+- If deleting a runner takes longer than 20 seconds, the answer is `202 Accepted`. The deletion goes on, also if the client disconnects before that, and the runner is `terminating` until it is done.
+- If deleting a runner fails, repeat the request. arvm also tries again by itself, but [not while the runner has a job](architecture.md#runners-that-may-have-a-job).
 - Errors are JSON, such as `{"error":"Runner not found"}`. Unknown paths, unsupported methods and errors while collecting metrics return plain text.
 - `401 Unauthorized` means that the token is missing, unknown, revoked or expired. `403 Forbidden` means that it is valid, but does not have the [scope](#scopes) that the request needs, or that a [request without a token](#requests-without-a-token) is not allowed. The error says which.
 - Enabling or disabling a pool that does not exist also returns `204`.
@@ -289,13 +291,13 @@ curl -N "http://localhost:8443/api/v1/runners/1f0c6f5e-7a53-4c0e-9b2e-3d1f4a5b6c
 
 ## Find out why a runner failed
 
-A failed runner is kept for about five minutes so that you can look at it. List the failed runners:
+A failed runner stays listed for about five minutes, but its instance is deleted at once. List the failed runners:
 
 ```bash
 curl "http://localhost:8443/api/v1/runners?state=failed"
 ```
 
-The reason is in each runner's `error_message`. Its [logs](#runner-logs) also have the output of the setup and the console log, and stay available after the runner is deleted.
+The reason is in each runner's `error_message`. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone.
 
 ## Metrics
 

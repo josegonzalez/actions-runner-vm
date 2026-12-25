@@ -263,7 +263,7 @@ func (m *Manager) BackingOff(name string) bool {
 // Usage counts the runners of a pool.
 type Usage struct {
 	Serving int // Can run a job now or soon, or are running one
-	Active  int // Serving runners plus those still being removed
+	Active  int // Serving runners plus others that still have an instance
 }
 
 // GetUsage returns the runner counts of a pool.
@@ -272,12 +272,17 @@ func (m *Manager) GetUsage(name string) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	active := sumCounts(counts) - counts["completed"] - counts["failed"]
-	return Usage{Serving: active - counts["terminating"] - counts["draining"], Active: active}, nil
+	serving := sumCounts(counts)
+	for _, state := range []string{"completed", "failed", "terminating", "draining"} {
+		serving -= counts[state].Total
+	}
+	// The host has room again only once the instance of a failed runner is gone
+	active := serving + counts["terminating"].Total + counts["draining"].Total + counts["failed"].WithInstances
+	return Usage{Serving: serving, Active: active}, nil
 }
 
-// ActiveRunners counts runners that are not completed or failed.
-// An empty name counts runners across all pools.
+// ActiveRunners counts runners that are not completed or failed, and failed ones
+// that still have an instance. An empty name counts runners across all pools.
 func (m *Manager) ActiveRunners(name string) (int, error) {
 	return m.store.CountActiveRunners(name)
 }
@@ -298,9 +303,9 @@ func (m *Manager) GetStatus(name string) (*Status, error) {
 		Name:           name,
 		Enabled:        pool.Enabled,
 		TotalRunners:   sumCounts(counts),
-		IdleRunners:    counts["idle"],
-		BusyRunners:    counts["busy"],
-		PendingRunners: counts["pending"] + counts["provisioning"] + counts["registering"],
+		IdleRunners:    counts["idle"].Total,
+		BusyRunners:    counts["busy"].Total,
+		PendingRunners: counts["pending"].Total + counts["provisioning"].Total + counts["registering"].Total,
 	}, nil
 }
 
@@ -314,10 +319,10 @@ type Status struct {
 	PendingRunners int    `json:"pending_runners"`
 }
 
-func sumCounts(counts map[string]int) int {
+func sumCounts(counts map[string]store.StateCount) int {
 	total := 0
 	for _, c := range counts {
-		total += c
+		total += c.Total
 	}
 	return total
 }
