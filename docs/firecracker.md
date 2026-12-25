@@ -92,7 +92,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 ```
 
-For pools with `user_data`, arvm writes the file into each copy as a [NoCloud](https://cloudinit.readthedocs.io/en/latest/reference/datasources/nocloud.html) seed. It also writes `/etc/cloud/cloud.cfg.d/99-arvm.cfg`, which keeps cloud-init from configuring `eth0`.
+For pools with `user_data`, arvm writes the file into each copy as a [NoCloud](https://cloudinit.readthedocs.io/en/latest/reference/datasources/nocloud.html) seed. It also writes `/etc/cloud/cloud.cfg.d/99-arvm.cfg`, which keeps cloud-init from configuring `eth0` and from resizing the root filesystem, since arvm has already done both.
 
 ### Docker in the VM
 

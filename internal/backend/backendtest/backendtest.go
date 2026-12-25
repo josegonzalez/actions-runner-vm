@@ -147,7 +147,7 @@ write_files:
 // cloud-init.
 func CheckNoCloudInit(t *testing.T, b types.Backend, spec types.InstanceSpec) {
 	t.Helper()
-	create(t, b, spec, "#cloud-config\n", "the image does not contain cloud-init")
+	create(t, b, spec, "#cloud-config\npackage_update: true\n", "the image does not contain cloud-init")
 }
 
 // create creates an instance with user data, and deletes it after the test.

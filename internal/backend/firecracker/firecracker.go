@@ -533,11 +533,13 @@ type guestFile struct {
 	dirMode os.FileMode
 }
 
-// cloudInitConfig makes cloud-init use the seed in the rootfs, and leave eth0
-// alone since the kernel has already configured it.
+// cloudInitConfig makes cloud-init use the seed in the rootfs. It must leave
+// eth0 alone, which the kernel has already configured, and the filesystem, which
+// arvm has already grown and cloud-init fails to resize.
 const cloudInitConfig = `datasource_list: [NoCloud, None]
 network:
   config: disabled
+resize_rootfs: false
 `
 
 // cloudInitFiles returns the files that pass user data to cloud-init as a
