@@ -154,6 +154,8 @@ github.api_url changed from github.com to github.example.com, but 2 runners stil
 
 Nothing is deleted then, and arvm starts again with the old address. Only the host and the port count, so another spelling of the same address is no change. A server with a new host name is another one for arvm, even if it knows the runners.
 
+**After an upgrade** from a version of arvm without this check, start arvm once with the old address before you change it. The first start stores the address that it finds, so arvm cannot notice a change that comes with the upgrade, and deletes runners that have a job.
+
 To change the server without losing jobs:
 
 1. With the old address, disable every pool with [`arvmctl pool disable`](command-reference.md#pools), so that arvm creates no more runners.
@@ -163,7 +165,13 @@ To change the server without losing jobs:
 
 If arvm restarts before the last step, the pools are enabled again. Set `enabled: false` for them to prevent that, and remove it in the last step.
 
-**If the old server is gone,** arvm never learns that a job ended. Start arvm with the old address, disable the pools, and delete the runners with `arvmctl runner delete` once their jobs may end. This also works if the old credentials are gone. `private_key_path` then only has to name a valid private key, such as the one of the new app. The old server refuses it, and arvm keeps the runners after such an error.
+**If the old server is gone,** arvm never learns that a job ended. Start arvm with the old address, disable the pools, and delete the runners with `arvmctl runner delete` once their jobs may end. This also works if the old credentials are gone, since `private_key_path` then only has to name a valid private key. Create one that is used for nothing else:
+
+```bash
+openssl genrsa -out unused.pem 2048
+```
+
+The old server refuses it, and arvm keeps the runners after such an error. Do not use the key of the new app with the old address, since arvm would send logins signed with it to whoever answers there.
 
 **Changing the scope:** follow the same steps before you change `github.scope`. arvm does not notice that change. It deletes the runners of the old scope, also those that have a job.
 

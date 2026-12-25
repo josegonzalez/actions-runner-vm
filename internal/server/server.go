@@ -184,7 +184,8 @@ const changingServerDocs = "https://github.com/josegonzalez/actions-runner-vm/bl
 
 // checkGitHubServer returns an error if the runners in s belong to another GitHub
 // server than the configured one. The new server would not know them, so arvm
-// would delete them during their jobs. Otherwise it saves the configured server.
+// would delete them during their jobs. It does not change the stored server, since
+// the start can still fail, and the old address must work then.
 func checkGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 	server, err := cfg.Server()
 	if err != nil {
@@ -194,11 +195,7 @@ func checkGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 	if err != nil {
 		return fmt.Errorf("failed to read the GitHub server from the database: %w", err)
 	}
-	if found && stored == server {
-		return nil
-	}
-
-	if found {
+	if found && stored != server {
 		count, err := s.CountRunnersOf(config.ProviderGitHub)
 		if err != nil {
 			return fmt.Errorf("failed to count the runners of %s: %w", stored, err)
@@ -211,6 +208,23 @@ func checkGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 			return fmt.Errorf("github.api_url changed from %s to %s, but %s to %s. Start arvm with the old address and wait until %s, see %s",
 				stored, server, runners, stored, gone, changingServerDocs)
 		}
+	}
+	return nil
+}
+
+// saveGitHubServer saves the configured GitHub server, unless it is stored
+// already. This must happen before runners are created or checked.
+func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
+	server, err := cfg.Server()
+	if err != nil {
+		return err
+	}
+	stored, found, err := s.GetSetting(store.SettingGitHubServer)
+	if err != nil {
+		return fmt.Errorf("failed to read the GitHub server from the database: %w", err)
+	}
+	if found && stored == server {
+		return nil
 	}
 	if err := s.SetSetting(store.SettingGitHubServer, server); err != nil {
 		return fmt.Errorf("failed to save the GitHub server in the database: %w", err)
@@ -295,6 +309,11 @@ func (s *Server) start(ctx context.Context) error {
 	// Start pool manager
 	if err := s.poolMgr.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start pool manager: %w", err)
+	}
+
+	// The existing runners belong to this server from now on
+	if err := saveGitHubServer(s.cfg.GitHub, s.store); err != nil {
+		return err
 	}
 
 	// Start runner manager

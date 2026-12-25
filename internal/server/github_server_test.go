@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,6 +75,44 @@ func checkStoredServer(t *testing.T, s *store.Store, want string) {
 	}
 }
 
+// checkingRunners stands in for the runner manager, and checks what is stored when
+// it is started.
+type checkingRunners struct {
+	recordingRunners
+	check func()
+}
+
+func (r checkingRunners) Start(ctx context.Context) error {
+	r.check()
+	return r.recordingRunners.Start(ctx)
+}
+
+// startAll runs a server until all its parts are started, or until it fails because
+// of the port or the backends. The server must be saved before the runner manager
+// starts.
+func startAll(t *testing.T, srv *Server, fails, want string) {
+	t.Helper()
+	failure := errors.New("failure")
+	rec := &recorder{listenerErr: failure} // The last part to start, so that Run ends
+	if fails == "backends" {
+		rec.initializeErr = failure
+	}
+	rec.use(srv)
+	srv.runnerMgr = checkingRunners{recordingRunners{rec}, func() { checkStoredServer(t, srv.store, want) }}
+
+	err := run(t, srv)
+	if fails == "port" {
+		if err == nil || !strings.Contains(err.Error(), "address already in use") {
+			t.Errorf("Expected an error about the port, got %v", err)
+		}
+	} else if !errors.Is(err, failure) {
+		t.Errorf("Expected %v, got %v", failure, err)
+	}
+	if started := rec.runnersStarted.Load() == 1; started != (fails == "") {
+		t.Errorf("Expected the runner manager to be started: %v, got %v", fails == "", started)
+	}
+}
+
 func TestNew_GitHubServerChange(t *testing.T) {
 	valid, other := newTestServer(t, "127.0.0.1:0"), newTestServer(t, "127.0.0.1:0")
 	valid.shutdown()
@@ -92,6 +132,7 @@ func TestNew_GitHubServerChange(t *testing.T) {
 	// start is a start with an address. The runners are added after it.
 	type start struct {
 		api      string
+		fails    string // Why the start fails after the check, if it does
 		otherKey bool
 		wantErr  string
 		stored   string
@@ -102,6 +143,12 @@ func TestNew_GitHubServerChange(t *testing.T) {
 	}
 	refused := func(wantErr string) start { return start{api: serverB, wantErr: wantErr, stored: "github.com"} }
 	allowed := start{api: serverB, stored: "github.example.com"}
+
+	inUse, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inUse.Close() })
 
 	for _, tt := range []struct {
 		name    string
@@ -119,6 +166,11 @@ func TestNew_GitHubServerChange(t *testing.T) {
 		{name: "other spelling", starts: []start{add(aRunner("r1", "busy")), {api: "https://api.github.com/", stored: "github.com"}}},
 		{name: "after an upgrade", upgrade: []store.Runner{aRunner("r1", "busy")},
 			starts: []start{allowed, {api: serverA, wantErr: back, stored: "github.example.com"}}},
+		{name: "after an upgrade that fails", upgrade: []store.Runner{aRunner("r1", "busy")},
+			starts: []start{{api: serverB, fails: "key"}, {api: serverB, fails: "port"}, {api: serverB, fails: "backends"}, add(), refused(one)}},
+		{name: "no runners and a start that fails", starts: []start{add(),
+			{api: serverB, fails: "key", stored: "github.com"}, {api: serverB, fails: "port", stored: "github.com"},
+			{api: serverB, fails: "backends", stored: "github.com", add: []store.Runner{aRunner("r1", "busy")}}, refused(one), add()}},
 		{name: "failed without an instance", starts: []start{add(failedWithoutInstance), allowed}},
 		{name: "failed with an instance", starts: []start{add(aRunner("r1", "failed")), refused(one)}},
 		{name: "a runner of Gitea", starts: []start{add(giteaRunner), allowed}},
@@ -135,7 +187,7 @@ func TestNew_GitHubServerChange(t *testing.T) {
 				defer func() { _ = s.Close() }()
 				f(s)
 			}
-			runners := tt.upgrade
+			runners, stored := tt.upgrade, ""
 			withStore(func(s *store.Store) { addRunners(t, s, tt.upgrade) })
 
 			for i, st := range tt.starts {
@@ -144,16 +196,32 @@ func TestNew_GitHubServerChange(t *testing.T) {
 				if st.otherKey {
 					cfg.GitHub.PrivateKey = other.cfg.GitHub.PrivateKey
 				}
+				switch st.fails {
+				case "key":
+					cfg.GitHub.PrivateKey = "invalid"
+				case "port":
+					cfg.API.Listen = inUse.Addr().String()
+				}
 				srv, err := New(&cfg, valid.log)
-				got := ""
-				if err != nil {
-					got = err.Error()
-				} else if err := srv.store.Close(); err != nil {
-					t.Fatal(err)
+				if st.fails == "key" {
+					if err == nil || !strings.Contains(err.Error(), "private key") {
+						t.Fatalf("Start %d: expected an error about the key, got %v", i+1, err)
+					}
+				} else {
+					got := ""
+					if err != nil {
+						got = err.Error()
+					}
+					if got != st.wantErr {
+						t.Fatalf("Start %d: expected the error %q, got %q", i+1, st.wantErr, got)
+					}
 				}
-				if got != st.wantErr {
-					t.Fatalf("Start %d: expected the error %q, got %q", i+1, st.wantErr, got)
+				if err == nil {
+					// New must not save it, since the start can still fail
+					checkStoredServer(t, srv.store, stored)
+					startAll(t, srv, st.fails, st.stored)
 				}
+				stored = st.stored
 
 				withStore(func(s *store.Store) {
 					checkRunners(t, s, runners)
@@ -171,9 +239,15 @@ func TestNew_GitHubServerChange(t *testing.T) {
 func TestNew_GitHubServerChangeOrder(t *testing.T) {
 	first := newTestServer(t, "127.0.0.1:0")
 	addRunners(t, first.store, []store.Runner{aRunner("r1", "busy")})
+	if err := saveGitHubServer(first.cfg.GitHub, first.store); err != nil {
+		t.Fatal(err)
+	}
 	changed := *first.cfg
 	changed.GitHub.APIURL = serverB
 	changed.GitHub.PrivateKey = "invalid"
+	changed.Backends = []config.BackendConfig{{Name: "d1", Type: "unknown"}}
+	changed.Pools = append([]config.PoolConfig(nil), changed.Pools...)
+	changed.Pools[0].Instance.UserData = filepath.Join(t.TempDir(), "missing.yaml")
 
 	if _, err := New(&changed, first.log); !errors.Is(err, store.ErrLocked) {
 		t.Errorf("Expected %v, got %v", store.ErrLocked, err)
@@ -198,7 +272,7 @@ func TestNew_InvalidAPIURL(t *testing.T) {
 	}
 }
 
-func TestCheckGitHubServer_StoreFails(t *testing.T) {
+func TestGitHubServer_StoreFails(t *testing.T) {
 	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -207,20 +281,24 @@ func TestCheckGitHubServer_StoreFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := checkGitHubServer(config.GitHubConfig{}, s); err == nil {
-		t.Error("Expected an error")
+		t.Error("Expected an error from the check")
+	}
+	if err := saveGitHubServer(config.GitHubConfig{}, s); err == nil {
+		t.Error("Expected an error from saving")
 	}
 }
 
-func TestCheckGitHubServer_CannotSave(t *testing.T) {
-	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
+func TestRun_CannotSaveGitHubServer(t *testing.T) {
+	srv, rec := newTestServer(t, freePort(t)), &recorder{}
+	rec.use(srv)
+	if _, err := srv.store.DB().Exec(`CREATE TRIGGER refuse BEFORE INSERT ON settings BEGIN SELECT RAISE(FAIL, 'refused'); END`); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Close() })
-	if _, err := s.DB().Exec(`CREATE TRIGGER refuse BEFORE INSERT ON settings BEGIN SELECT RAISE(FAIL, 'refused'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkGitHubServer(config.GitHubConfig{}, s); err == nil || !strings.Contains(err.Error(), "refused") {
+	if err := run(t, srv); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Errorf("Expected the error of the database, got %v", err)
 	}
+	if rec.runnersStarted.Load()+rec.listenerStarted.Load() != 0 {
+		t.Error("Expected neither the runner manager nor the listener to be started")
+	}
+	checkReleased(t, srv)
 }

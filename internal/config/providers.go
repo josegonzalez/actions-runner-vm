@@ -53,12 +53,14 @@ func (c GiteaConfig) Configured() bool {
 }
 
 // ParseAPIURL parses api_url, which must be set. The host of the result is in
-// lowercase. The error does not contain the URL, since it could have credentials.
+// lowercase. Neither the result nor the error has credentials from the URL, since
+// arvm does not use them and errors of failed requests contain the address.
 func (c GitHubConfig) ParseAPIURL() (*url.URL, error) {
 	u, err := url.Parse(c.APIURL)
 	if err != nil || u.Scheme == "" || u.Hostname() == "" {
 		return nil, errors.New("github.api_url must be a full URL, such as https://github.example.com/api/v3")
 	}
+	u.User = nil
 	u.Host = strings.ToLower(u.Host)
 	return u, nil
 }

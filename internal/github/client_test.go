@@ -255,6 +255,7 @@ func TestNewClient_RESTAddress(t *testing.T) {
 		"https://API.github.com:443/":       "https://api.github.com:443/",
 		"https://GitHub.example.com/api/v3": "https://github.example.com/api/v3/",
 		"https://API.tenant.ghe.com":        "https://api.tenant.ghe.com/",
+		"https://user:s3cret@example.com":   "https://example.com/api/v3/",
 	} {
 		c, err := NewClient(config.GitHubConfig{
 			AppID: 1, InstallationID: 2, PrivateKey: key, APIURL: api,
