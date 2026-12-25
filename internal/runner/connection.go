@@ -15,6 +15,13 @@ import (
 // takes a request, and providers limit those for each hour.
 const connectionsPerRound = 20
 
+// A new runner that is not connected after connectSoon is asked about less often,
+// since it probably never will be.
+const (
+	connectSoon         = 30 * time.Second
+	connectLateInterval = 15 * time.Second
+)
+
 // askConnection asks whether a runner is connected.
 func (m *Manager) askConnection(ctx context.Context, p connectionProvider, r *store.Runner) (types.Connection, error) {
 	return bounded(ctx, m.requestTimeout, func(ctx context.Context) (types.Connection, error) {
@@ -31,15 +38,12 @@ func (m *Manager) askConnection(ctx context.Context, p connectionProvider, r *st
 // It returns false if someone deleted the runner, or if arvm stops. The next start
 // handles the runner then.
 func (m *Manager) waitUntilConnected(ctx context.Context, id string) bool {
-	limited, cancel := context.WithTimeout(ctx, m.limits.connect)
-	defer cancel()
-	ticker := time.NewTicker(m.connectInterval)
-	defer ticker.Stop()
-
+	start := time.Now()
 	var answer types.Connection
 	var err error
-	// Asking right away would be too early for any runner
-	for asks := 0; ; asks++ {
+	// Asking right away would be too early for any runner. The last question is at
+	// the limit, so that no runner is removed because of an older answer.
+	for waited := time.Duration(-1); ; {
 		r, loadErr := m.store.GetRunner(id)
 		if loadErr != nil {
 			return m.setupFailed(ctx, id, fmt.Errorf("failed to load runner %s: %w", id, loadErr))
@@ -51,25 +55,32 @@ func (m *Manager) waitUntilConnected(ctx context.Context, id string) bool {
 		if !ok {
 			return m.markReady(ctx, id)
 		}
-		if asks > 0 {
+		if waited >= 0 {
 			// The time limit does not apply to a request, so that it has an answer
 			if answer, err = m.askConnection(ctx, p, r); answer == types.ConnectionOnline {
 				return m.markReady(ctx, id)
 			}
 		}
 
-		select {
-		case <-ticker.C:
-		case <-limited.Done():
-		case <-m.stopCh:
-			return false
-		}
 		if ctx.Err() != nil {
 			return false
 		}
-		if limited.Err() != nil {
+		if waited >= m.limits.connect {
 			break
 		}
+
+		interval := m.connectInterval
+		if time.Since(start) >= connectSoon {
+			interval = connectLateInterval
+		}
+		select {
+		case <-time.After(min(interval, m.limits.connect-time.Since(start))):
+		case <-ctx.Done():
+			return false
+		case <-m.stopCh:
+			return false
+		}
+		waited = time.Since(start)
 	}
 
 	if err == nil && answer == types.ConnectionOffline {

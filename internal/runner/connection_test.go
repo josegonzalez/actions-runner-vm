@@ -28,6 +28,9 @@ func testConnection(t *testing.T, f func(t *testing.T, ct *connectionTest)) {
 	synctest.Test(t, func(t *testing.T) {
 		tt := newTracked(t)
 		tt.m.connectInterval = 5 * time.Second
+		// With several connections, SQLite waits for a busy database in fake time. If
+		// that is while the mutex is held, others wait for the mutex, and time stops.
+		tt.s.DB().SetMaxOpenConns(1)
 		f(t, &connectionTest{tt})
 	})
 }
@@ -104,6 +107,89 @@ func TestConnection_OneRequest(t *testing.T) {
 		ct.m.wg.Wait()
 		ct.want(id, StateIdle, true)
 		ct.wantAsked(1)
+	})
+}
+
+// A runner that does not connect is asked about less often, and once at the limit.
+func TestConnection_RequestTimes(t *testing.T) {
+	for took, want := range map[time.Duration][]int{
+		0:           {5, 10, 15, 20, 25, 30, 45, 60, 75, 90, 105, 120},
+		time.Second: {5, 11, 17, 23, 29, 45, 61, 77, 93, 109, 120},
+	} {
+		t.Run(took.String(), func(t *testing.T) {
+			testConnection(t, func(t *testing.T, ct *connectionTest) {
+				start := time.Now()
+				asked := make(chan int, 100)
+				ct.gh.onConnection = func(context.Context, string) (types.Connection, error) {
+					at := time.Since(start)
+					asked <- int(at.Seconds())
+					time.Sleep(took)
+					if at < 2*time.Minute {
+						return types.ConnectionOffline, nil
+					}
+					return types.ConnectionOnline, nil
+				}
+				id := ct.start()
+				ct.m.wg.Wait()
+				ct.want(id, StateIdle, true)
+				ct.wantCalls("remove", 0)
+				close(asked)
+				var times []int
+				for at := range asked {
+					times = append(times, at)
+				}
+				if !slices.Equal(times, want) {
+					t.Errorf("Expected requests after %v seconds, got %v", want, times)
+				}
+			})
+		})
+	}
+}
+
+// arvm stops during the last question, which then has no answer.
+func TestConnection_ContextEndsAtLimit(t *testing.T) {
+	testConnection(t, func(t *testing.T, ct *connectionTest) {
+		ct.gh.onConnection = func(ctx context.Context, _ string) (types.Connection, error) {
+			if ct.asked() < 12 {
+				return types.ConnectionOffline, nil
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		id, err := ct.m.CreateRunner(ctx, "test-pool", fakeJIT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pass(121 * time.Second)
+		ct.wantAsked(12)
+		cancel()
+		ct.m.wg.Wait()
+		ct.want(id, StateRegistering, true)
+	})
+}
+
+// The job starts after GitHub answered, but before the runner is marked as idle.
+func TestConnection_JobStartsDuringRequest(t *testing.T) {
+	testConnection(t, func(t *testing.T, ct *connectionTest) {
+		ct.gh.onConnection = func(_ context.Context, name string) (types.Connection, error) {
+			r, err := ct.s.GetRunnerByName(name)
+			if err != nil || r == nil {
+				t.Errorf("Expected a runner, got %v", err)
+				return "", err
+			}
+			ct.jobStarted(r.ID)
+			return types.ConnectionOnline, nil
+		}
+		id := ct.start()
+		ct.m.wg.Wait()
+		ct.want(id, StateBusy, true)
+		ct.wantAsked(1)
+		ct.wantFailures(0)
+		if ct.provisioned() != 1 {
+			t.Error("Expected the runner to count as set up")
+		}
 	})
 }
 
@@ -257,7 +343,7 @@ func TestConnection_NoAnswer(t *testing.T) {
 		"never answers": func(ctx context.Context, _ int) (types.Connection, error) { <-ctx.Done(); return "", ctx.Err() },
 		"unknown":       func(context.Context, int) (types.Connection, error) { return types.ConnectionUnknown, nil },
 		"last answer is an error": func(_ context.Context, n int) (types.Connection, error) {
-			if n < 23 {
+			if n < 12 {
 				return types.ConnectionOffline, nil
 			}
 			return "", errGitHub
@@ -277,7 +363,7 @@ func TestConnection_NoAnswer(t *testing.T) {
 					t.Error("Expected the runner to count as set up")
 				}
 				// Each request has 10 seconds
-				if want := map[bool]int{true: 12, false: 23}[name == "never answers"]; ct.asked() < want {
+				if want := map[bool]int{true: 6, false: 12}[name == "never answers"]; ct.asked() < want {
 					t.Errorf("Expected at least %d requests, got %d", want, ct.asked())
 				}
 			})
@@ -322,7 +408,10 @@ func TestConnection_WaitEndsWithoutResult(t *testing.T) {
 				}
 				pass(time.Minute)
 				tc.end(ct, id, cancel)
-				pass(5 * time.Second)
+				if tc.gone {
+					time.Sleep(15 * time.Second) // Until the next question
+				}
+				synctest.Wait()
 				if len(ct.m.settingUp) > 0 {
 					t.Error("Expected the wait to end")
 				}

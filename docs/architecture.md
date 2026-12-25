@@ -129,12 +129,12 @@ Another GitHub server does not know the existing runners. arvm would take them f
 
 A runner whose process does not run would otherwise count as one that takes the next job, and the job would wait for it. arvm therefore asks GitHub whether its runners are connected:
 
-- After it has started a runner, arvm asks every 5 seconds for up to 2 minutes. Most runners are connected at the first question. If GitHub still says that the runner is offline, its setup has failed with `the runner did not connect to GitHub within 2m0s`. During the wait, the runner no longer counts towards [`dispatch_concurrency`](configuration.md#global).
+- After it has started a runner, arvm asks every 5 seconds, after 30 seconds every 15 seconds, and for the last time after 2 minutes. Most runners are connected at the first question. If GitHub still says that the runner is offline, its setup has failed with `the runner did not connect to GitHub within 2m0s`. During the wait, the runner no longer counts towards [`dispatch_concurrency`](configuration.md#global).
 - Every minute, arvm asks about runners that have been idle for more than 2 minutes, at most 20 of them in turn. One that is offline in two checks in a row is replaced, and arvm logs a warning with its pool.
 
 In both cases, arvm asks GitHub to remove the runner first, and keeps it if it [has a job](#runners-that-may-have-a-job). It also keeps a runner if GitHub does not answer, or does not clearly say that the runner is offline. Busy runners are not checked, since GitHub itself ends the job of a runner that is gone.
 
-These questions count towards the hourly limit that GitHub has for the requests of an app. A new runner usually takes one, and the checks take at most 1200 an hour.
+These questions count towards the hourly limit that GitHub has for the requests of an app. A new runner usually takes one, and one that does not connect takes 12. The checks take at most 1200 an hour.
 
 ### Runners that may have a job
 

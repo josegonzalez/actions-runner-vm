@@ -32,6 +32,8 @@ func TestRunnerConnection(t *testing.T) {
 		{name: "offline without busy", answer: ok(`{"id":42,"name":"r1","status":"offline"}`), want: types.ConnectionUnknown},
 		{name: "other status", answer: ok(`{"id":42,"name":"r1","status":"starting","busy":false}`), want: types.ConnectionUnknown},
 		{name: "another runner", answer: ok(`{"id":42,"name":"r2","status":"offline","busy":false}`), want: types.ConnectionUnknown},
+		{name: "another ID", answer: ok(`{"id":43,"name":"r1","status":"offline","busy":false}`), want: types.ConnectionUnknown},
+		{name: "another ID online", answer: ok(`{"id":43,"name":"r1","status":"online","busy":false}`), want: types.ConnectionUnknown},
 		{name: "null", answer: ok(`null`), want: types.ConnectionUnknown},
 		{name: "not found", answer: answer{status: 404, body: `{"message":"Not Found"}`}, want: types.ConnectionUnknown},
 		{name: "invalid", answer: ok(`<html>`)},

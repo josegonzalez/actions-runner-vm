@@ -22,8 +22,8 @@ func (c *Client) RunnerConnection(ctx context.Context, name string, id int64) (t
 		return types.ConnectionUnknown, nil
 	case err != nil:
 		return "", fmt.Errorf("failed to look up the connection of runner %s: %w", name, markRESTUnavailable(err))
-	case runner.GetName() != name:
-		return types.ConnectionUnknown, nil // The ID can belong to another runner
+	case runner.GetName() != name, runner.GetID() != id:
+		return types.ConnectionUnknown, nil // It is about another runner
 	case runner.GetStatus() == "online":
 		return types.ConnectionOnline, nil
 	case runner.GetStatus() == "offline" && runner.Busy != nil && !*runner.Busy:
