@@ -15,6 +15,9 @@ import (
 // provider that it is registered with is not in the configuration.
 var errNoProvider = errors.New("the runner's provider is not in the configuration")
 
+// errHasJob means that an instance is kept because its runner has a job.
+var errHasJob = errors.New("the runner has a job")
+
 // warnInterval is how often arvm warns about a runner that it keeps because it
 // cannot find out whether the runner has a job.
 const warnInterval = 24 * time.Hour
@@ -159,5 +162,5 @@ func (m *Manager) warnKept(r *store.Runner, err error) {
 	}
 	m.warned[r.ID] = m.now()
 	m.log.Warn().Err(err).Str("runner", r.ID).Str("command", "arvmctl runner delete "+r.ID).
-		Msg("Keeping the instance of this runner, since it may have a job. The command deletes it anyway")
+		Msg("Keeping the instance of this runner, since it has or may have a job. The command deletes it anyway")
 }

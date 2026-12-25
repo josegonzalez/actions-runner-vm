@@ -97,7 +97,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 - The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
 - If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart.
 
-Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others.
+Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. An instance that is still being created is deleted once that has ended.
 
 ### Runners that may have a job
 
@@ -109,9 +109,9 @@ Setting up a runner can fail after it was started, for example if the connection
 | The runner has a job, or is unknown because its job is over | The runner is kept as if its setup had worked, and deleted after its job. |
 | An error | The runner becomes `failed`, but its instance is kept until GitHub answers. |
 
-The same question comes before each further attempt to delete an instance.
+The same question comes before each further attempt to delete an instance, also if you deleted the runner yourself. If the first attempt failed and the runner has a job, arvm only tries again after that job, so repeat the deletion if it cannot wait.
 
-While GitHub cannot be asked, arvm logs a warning for each kept runner once a day, with the command that deletes it anyway:
+arvm logs a warning for each runner that it keeps because it has a job or GitHub cannot be asked, once a day, with the command that deletes it anyway:
 
 ```bash
 arvmctl runner delete <runner-id>

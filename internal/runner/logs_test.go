@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -261,6 +262,8 @@ func TestJITConfigIsNeverStoredOrReturned(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, exit code %d", name, exitCode), func(t *testing.T) {
 				m, s, b, gh := setupLifecycle(t)
 				gh.onRemove = func(context.Context, string) (types.Removal, error) { return types.RemovalDone, nil }
+				log := &syncBuffer{}
+				m.log = logging.NewWithOutput("debug", log)
 				b.results = map[string]*types.ExecResult{startScript: {Stderr: "bad config " + secret + "\n", ExitCode: exitCode}}
 				b.instance.SetConsole("console " + secret + "\n")
 				b.instance.Append("config: " + secret + "\nnext line\ncut " + secret[:len(secret)-5])
@@ -285,6 +288,7 @@ func TestJITConfigIsNeverStoredOrReturned(t *testing.T) {
 				}
 				check("the error message", r.ErrorMessage)
 				check("live logs", getLogs(t, m, id))
+				check("arvm's log", log.String())
 				if err := m.Delete(context.Background(), id); err != nil {
 					t.Fatal(err)
 				}
@@ -308,6 +312,44 @@ func TestJITConfigIsNeverStoredOrReturned(t *testing.T) {
 						t.Fatal(err)
 					}
 					check(filepath.Base(file), string(data))
+				}
+			})
+		}
+	}
+}
+
+// The start script can fail although its runner is not marked as failed.
+func TestJITConfigIsNeverLogged(t *testing.T) {
+	for config, secret := range map[string]string{"real": fakeEncodedJITConfig(), "other format": "some-other-format-of-the-config"} {
+		for name, setup := range map[string]func(tt *tracked, cancel func()){
+			"has a job": func(tt *tracked, _ func()) { tt.answer(types.RemovalHasJob, nil) },
+			"unknown":   func(tt *tracked, _ func()) { tt.answer(types.RemovalUnknown, nil) },
+			"stopping":  func(tt *tracked, cancel func()) { tt.b.onStart = cancel },
+			"deleted": func(tt *tracked, _ func()) {
+				tt.b.onStart = func() {
+					runners, _ := tt.s.ListRunners("", "")
+					event := types.JobEvent{RequestID: 5, RunnerName: runners[0].Name}
+					if err := tt.m.JobCompleted(context.Background(), event); err != nil {
+						tt.Error(err)
+					}
+					waitFor(tt.T, func() bool { return tt.m.Get(runners[0].ID) == nil })
+				}
+			},
+		} {
+			t.Run(config+", "+name, func(t *testing.T) {
+				tt := newTracked(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				setup(tt, cancel)
+				tt.b.results = map[string]*types.ExecResult{startScript: {Stderr: "bad config " + secret + "\n", ExitCode: 1}}
+				if _, err := tt.m.CreateRunner(ctx, "test-pool", func(context.Context, string) (*types.JITConfig, error) {
+					return &types.JITConfig{RunnerID: 42, Encoded: secret}, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				tt.m.wg.Wait()
+				if log := tt.log.String(); !strings.Contains(log, "bad config ***") || strings.Contains(log, secret[:24]) {
+					t.Errorf("Expected the log to have the error without the JIT config, got %s", log)
 				}
 			})
 		}

@@ -32,6 +32,7 @@ type fakeBackend struct {
 	createErr error
 	getErr    error // Answers Get. Without it, the instance exists until it is deleted
 	onStart   func()
+	onConsole func()
 	onDelete  func(ctx context.Context, id string) error
 	calls     *callLog
 	// results has the answers of setup commands, by script
@@ -123,6 +124,9 @@ func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io
 
 func (v backendView) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
 	v.f.calls.add("console")
+	if v.f.onConsole != nil {
+		v.f.onConsole()
+	}
 	return v.f.instance.GetLogs(ctx, id, since)
 }
 

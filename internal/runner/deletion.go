@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -15,6 +14,9 @@ import (
 const (
 	// deletionsPerBackend is how many instances of a backend are deleted at once.
 	deletionsPerBackend = 5
+	// readsPerBackend is how many deletions of a backend read the output of their
+	// instance at once. A job can make that take as long as it is allowed to.
+	readsPerBackend = 10
 	// retryDelay is how long arvm waits before it tries a deletion again, and how
 	// long it keeps the record of a failed runner.
 	retryDelay = 5 * time.Minute
@@ -25,9 +27,23 @@ var (
 	ErrDeleting = errors.New("the runner is still being deleted")
 
 	errStopped = errors.New("arvm is stopping")
-	// errInstanceLeft means that a deleted runner may still have an instance.
-	errInstanceLeft = errors.New("failed to delete its instance")
 )
+
+// deleteSlots limits the deletions of a backend.
+type deleteSlots struct {
+	reads, deletions chan struct{}
+}
+
+// withSlot runs f once there is room in slots, unless ctx ends before that.
+func withSlot(ctx context.Context, slots chan struct{}, f func() error) error {
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+		return f()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // deletion is an attempt to delete a runner's instance, and its record unless
 // the runner failed. There is at most one for each runner.
@@ -67,6 +83,7 @@ func (m *Manager) startDelete(id string) (*deletion, error) {
 	if r == nil {
 		return nil, fmt.Errorf("runner not found: %s", id)
 	}
+	delete(m.warned, id) // Someone wants it gone, so say again if that does not work
 	return m.terminate(r, false)
 }
 
@@ -95,21 +112,34 @@ func (m *Manager) startDeletion(r *store.Runner, gone bool) *deletion {
 	m.deletions[r.ID] = d
 	slots := m.deleteSlots[r.BackendType]
 	if slots == nil {
-		slots = make(chan struct{}, deletionsPerBackend)
+		slots = &deleteSlots{reads: make(chan struct{}, readsPerBackend), deletions: make(chan struct{}, deletionsPerBackend)}
 		m.deleteSlots[r.BackendType] = slots
 	}
 
-	ctx, runner := m.ctx, *r
+	ctx, runner, creating := m.ctx, *r, m.creating[r.ID]
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		m.runDeletion(ctx, &runner, d, slots)
+		m.runDeletion(ctx, &runner, d, slots, creating)
 	}()
 	return d
 }
 
-func (m *Manager) runDeletion(ctx context.Context, r *store.Runner, d *deletion, slots chan struct{}) {
-	err := m.deleteInstance(ctx, r, slots)
+// runDeletion makes an attempt to delete a runner. creating is nil unless the
+// runner's instance is still being created. Backends do not know the instance
+// before that ends, so deleting it earlier would seem to work.
+func (m *Manager) runDeletion(ctx context.Context, r *store.Runner, d *deletion, slots *deleteSlots, creating chan struct{}) {
+	var err error
+	if creating != nil {
+		select {
+		case <-creating:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if err == nil {
+		err = m.deleteInstance(ctx, r, slots)
+	}
 	current, gone := m.instanceDeleted(ctx, r.ID, d, err)
 	if current == nil {
 		return
@@ -193,10 +223,9 @@ func (m *Manager) save(r *store.Runner) {
 	}
 }
 
-// deleteInstance deletes a runner's instance after saving its output, once the
-// backend has a free slot. It succeeds if the instance does not exist, or if the
+// deleteInstance deletes a runner's instance after saving its output. It succeeds if the instance does not exist, or if the
 // backend is not in the configuration, so that nothing could delete it.
-func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots chan struct{}) error {
+func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *deleteSlots) error {
 	name := r.InstanceID.String
 	if name == "" {
 		return nil
@@ -210,17 +239,18 @@ func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots cha
 		return err
 	}
 
-	select {
-	case slots <- struct{}{}:
-		defer func() { <-slots }()
-	case <-ctx.Done():
-		return ctx.Err()
+	if failed := r.State == string(StateFailed); failed || hasOutput(r) {
+		if err := withSlot(ctx, slots.reads, func() error {
+			if failed {
+				m.saveConsole(ctx, r)
+			}
+			m.saveOutput(ctx, r)
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
-	if r.State == string(StateFailed) {
-		m.saveConsole(ctx, r)
-	}
-	m.saveOutput(ctx, r)
-	return deleteExisting(ctx, b, name)
+	return withSlot(ctx, slots.deletions, func() error { return deleteExisting(ctx, b, name) })
 }
 
 // deleteExisting deletes an instance. It succeeds if the backend says that the
@@ -242,34 +272,4 @@ func (m *Manager) deleteMachine(ctx context.Context, b types.Backend, name strin
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.deleteTimeout)
 	defer cancel()
 	return deleteExisting(ctx, b, name)
-}
-
-// trackLeftover stores the instance of a runner that was deleted while its
-// instance was created, so that arvm tries again to delete it.
-func (m *Manager) trackLeftover(id, name string, p config.PoolConfig) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	// A deletion under way would delete the record
-	for m.deletions[id] != nil {
-		done := m.deletions[id].done
-		m.mu.Unlock()
-		<-done
-		m.mu.Lock()
-	}
-
-	r, err := m.store.GetRunner(id)
-	if err == nil && r == nil {
-		now := time.Now()
-		r = &store.Runner{
-			ID: id, Name: name, PoolID: p.Name, BackendType: p.Backend, Provider: p.Provider,
-			State: string(StateTerminating), CreatedAt: now, UpdatedAt: now,
-		}
-		err = m.store.CreateRunner(r)
-	}
-	if err != nil {
-		m.log.Error().Err(err).Str("runner", id).Str("instance", name).Msg("Failed to store an instance that could not be deleted")
-		return
-	}
-	r.InstanceID = sql.NullString{String: name, Valid: true}
-	m.save(r)
 }

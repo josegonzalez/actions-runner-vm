@@ -593,6 +593,25 @@ func TestDeletePartlyRemoved(t *testing.T) {
 	}
 }
 
+func TestDeleteChecksName(t *testing.T) {
+	b := newTestBackend(t)
+	kept := filepath.Join(b.instanceDir("other"), "meta.json")
+	if err := os.MkdirAll(filepath.Dir(kept), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", ".", "..", "../instances", "a/../other"} {
+		if err := b.Delete(context.Background(), name, true); err == nil || errors.Is(err, types.ErrInstanceNotFound) {
+			t.Errorf("Expected an error for %q, got %v", name, err)
+		}
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("Expected other instances to be kept for %q, got %v", name, err)
+		}
+	}
+}
+
 func TestAlive(t *testing.T) {
 	if alive(0, "/any/vm.json") {
 		t.Error("Expected pid 0 not to be alive")

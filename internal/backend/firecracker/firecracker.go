@@ -880,6 +880,10 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Firecracker VM")
 
+	// The name becomes a path whose files are removed
+	if !validName(id) {
+		return fmt.Errorf("invalid instance name: %q", id)
+	}
 	m, err := readMeta(b.instanceDir(id))
 	if os.IsNotExist(err) {
 		// An interrupted removal can leave the other files behind

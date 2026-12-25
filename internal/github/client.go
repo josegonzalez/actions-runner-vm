@@ -206,9 +206,24 @@ func (c *Client) GetRunner(ctx context.Context, runnerID int64) (*github.Runner,
 	return runner, err
 }
 
+// findRunner returns the runner with a name, or nil if there is none. The scale
+// set client panics if an answer has fewer runners than it says.
+func (c *Client) findRunner(ctx context.Context, name string) (runner *scaleset.RunnerReference, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			runner, err = nil, fmt.Errorf("unexpected answer from GitHub: %v", p)
+		}
+	}()
+	runner, err = c.scaleSets.GetRunnerByName(ctx, name)
+	if err == nil && runner != nil && runner.ID <= 0 {
+		return nil, errors.New("unexpected answer from GitHub: a runner without an ID")
+	}
+	return runner, err
+}
+
 // RunnerExists reports whether GitHub has a runner with this name.
 func (c *Client) RunnerExists(ctx context.Context, name string) (bool, error) {
-	runner, err := c.scaleSets.GetRunnerByName(ctx, name)
+	runner, err := c.findRunner(ctx, name)
 	if err != nil {
 		return false, markUnavailable(err)
 	}
@@ -241,7 +256,7 @@ func (c *Client) RemoveUnlessBusy(ctx context.Context, name string, id int64) (t
 }
 
 func (c *Client) removeUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error) {
-	runner, err := c.scaleSets.GetRunnerByName(ctx, name)
+	runner, err := c.findRunner(ctx, name)
 	if err != nil {
 		return "", fmt.Errorf("failed to look up runner %s: %w", name, markUnavailable(err))
 	}

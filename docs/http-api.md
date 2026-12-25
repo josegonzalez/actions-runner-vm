@@ -137,6 +137,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 
 - Deleting a runner, changing a pool and revoking a token return `204 No Content`.
 - If deleting a runner takes longer than 20 seconds, the answer is `202 Accepted`. The deletion goes on, also if the client disconnects before that, and the runner is `terminating` until it is done.
+- If deleting a runner fails, repeat the request. arvm also tries again by itself, but [not while the runner has a job](architecture.md#runners-that-may-have-a-job).
 - Errors are JSON, such as `{"error":"Runner not found"}`. Unknown paths, unsupported methods and errors while collecting metrics return plain text.
 - `401 Unauthorized` means that the token is missing, unknown, revoked or expired. `403 Forbidden` means that it is valid, but does not have the [scope](#scopes) that the request needs, or that a [request without a token](#requests-without-a-token) is not allowed. The error says which.
 - Enabling or disabling a pool that does not exist also returns `204`.

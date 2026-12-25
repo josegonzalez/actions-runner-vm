@@ -347,8 +347,9 @@ func TestStart_GitHubDoesNotAnswer(t *testing.T) {
 	tt.wantGone("r1")
 	tt.wantGone("r2")
 	tt.want("new", StateRegistering, true)
-	if !slices.Equal(asked, []string{"r1", "r2"}) {
-		t.Errorf("Expected requests for r1 and r2, got %v", asked)
+	// It starts after the one that failed
+	if !slices.Equal(asked, []string{"r2", "r1"}) {
+		t.Errorf("Expected requests for r2 and r1, got %v", asked)
 	}
 }
 
@@ -924,38 +925,231 @@ func TestDeleteAfterStop(t *testing.T) {
 	tt.want("r1", StateTerminating, true)
 }
 
-// An instance that is created while its runner is deleted is tracked too.
+// An instance that is created while its runner is deleted by hand is tracked too.
 func TestInstanceOfDeletedRunnerIsTracked(t *testing.T) {
-	for removal, remove := range removals {
-		t.Run(removal, func(t *testing.T) {
-			bt := newBaseTest(t, baseOptions{maxAges: map[string]time.Duration{}})
-			fails := true
-			var name string
-			bt.b.onCreate = func(_ context.Context, n string) error {
-				name = n
-				return remove(bt.s, n)
-			}
-			bt.b.onDelete = func(context.Context, string) error {
-				if fails {
-					return errTest
-				}
-				return nil
-			}
-			id := bt.start(context.Background(), "p1")
-			bt.m.wg.Wait()
-			if r := bt.m.Get(id); r == nil || r.State != StateTerminating || r.InstanceID != name || r.PoolID != "p1" || r.BackendType != "b1" {
-				t.Errorf("Expected the instance to be tracked, got %+v", r)
-			}
-			if active, err := bt.m.poolMgr.ActiveRunners("p1"); err != nil || active != 1 {
-				t.Errorf("Expected the instance to count, got %d, %v", active, err)
-			}
+	bt := newBaseTest(t, baseOptions{maxAges: map[string]time.Duration{}})
+	fails := true
+	var name string
+	bt.b.onCreate = func(_ context.Context, n string) error {
+		name = n
+		r, err := bt.s.GetRunnerByName(n)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if err := bt.m.Delete(ctx, r.ID); !errors.Is(err, ErrDeleting) {
+			t.Errorf("Expected ErrDeleting, got %v", err)
+		}
+		return nil
+	}
+	bt.b.onDelete = func(context.Context, string) error {
+		if fails {
+			return errTest
+		}
+		return nil
+	}
+	id := bt.start(context.Background(), "p1")
+	bt.m.wg.Wait()
+	if r := bt.m.Get(id); r == nil || r.State != StateTerminating || r.InstanceID != name {
+		t.Errorf("Expected the instance to be tracked, got %+v", r)
+	}
 
-			fails = false
-			later(bt.m, 6*time.Minute)
-			bt.m.check(context.Background())
-			bt.m.wg.Wait()
-			if bt.b.has(name) || bt.m.Get(id) != nil {
-				t.Error("Expected the instance and the record to be deleted")
+	fails = false
+	later(bt.m, 6*time.Minute)
+	bt.m.check(context.Background())
+	bt.m.wg.Wait()
+	if bt.b.has(name) || bt.m.Get(id) != nil {
+		t.Error("Expected the instance and the record to be deleted")
+	}
+}
+
+// Stopping ends the creation. The next start deletes what it left.
+func TestStopWhileDeletionWaitsForCreation(t *testing.T) {
+	bt := newBaseTest(t, baseOptions{maxAges: map[string]time.Duration{}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bt.m.ctx = ctx
+	bt.b.onCreate = func(ctx context.Context, n string) error {
+		r, err := bt.s.GetRunnerByName(n)
+		if err != nil {
+			return err
+		}
+		if _, err := bt.m.startDelete(r.ID); err != nil {
+			return err
+		}
+		cancel()
+		waitFor(t, func() bool {
+			bt.m.mu.Lock()
+			defer bt.m.mu.Unlock()
+			return len(bt.m.deletions) == 0
+		})
+		return ctx.Err()
+	}
+	id := bt.start(ctx, "p1")
+	bt.m.wg.Wait()
+	if r := bt.m.Get(id); r == nil || r.State != StateTerminating || r.InstanceID == "" {
+		t.Errorf("Expected the instance to be tracked, got %+v", r)
+	}
+	bt.wantCount("delete", 0)
+}
+
+// A long outage must not hide which runners are kept.
+func TestOutageWarnsAboutSkippedRunners(t *testing.T) {
+	tt := newTracked(t)
+	ids := []string{"f1", "f2", "i1", "i2", "t1"}
+	for _, id := range ids {
+		state := map[byte]State{'f': StateFailed, 'i': StateRegistering, 't': StateTerminating}[id[0]]
+		tt.add(id, state, true, 6*time.Minute)
+	}
+	tt.answer("", errUnreachable)
+	tt.startOnce()
+	tt.check()
+	for _, id := range ids {
+		tt.wantWarnings(id, 1)
+	}
+	later(tt.m, 25*time.Hour)
+	tt.check()
+	for _, id := range ids {
+		tt.wantWarnings(id, 2)
+	}
+	tt.wantCalls("remove", 3)
+}
+
+// A request that always fails must not keep the other runners from being checked.
+func TestChecksStartAfterFailedRunner(t *testing.T) {
+	tt := newTracked(t)
+	tt.add("a", StateRegistering, true, time.Hour)
+	tt.add("b", StateFailed, true, time.Hour)
+	tt.add("c", StateIdle, true, time.Hour)
+	fails := "a"
+	tt.gh.onRemove = func(_ context.Context, name string) (types.Removal, error) {
+		if name == fails {
+			return "", errUnreachable
+		}
+		return types.RemovalDone, nil
+	}
+	tt.startOnce()
+	tt.want("b", StateFailed, true)
+	tt.wantCalls("exists c", 0)
+	tt.check()
+	tt.want("a", StateRegistering, true)
+	tt.want("b", StateFailed, false)
+	tt.wantGone("c")
+	fails = ""
+	tt.check()
+	tt.wantGone("a")
+}
+
+// Errors have output of the instance, which can contain escape sequences.
+func TestSetupErrorIsCleaned(t *testing.T) {
+	tt := newTracked(t)
+	tt.b.results = map[string]*types.ExecResult{installScript: {ExitCode: 1, Stderr: "\x1b[2Jno space left"}}
+	id := tt.start()
+	tt.m.wg.Wait()
+	if got := tt.m.Get(id).ErrorMessage; !strings.HasSuffix(got, ": ?[2Jno space left") {
+		t.Errorf("Expected a message without escape sequences, got %q", got)
+	}
+}
+
+// The pool is delayed before the console log is read, which can take long.
+func TestBackoffStartsWithFailure(t *testing.T) {
+	tt := newTracked(t)
+	tt.failStart()
+	tt.answer("", errGitHub)
+	delayed := false
+	tt.b.onConsole = func() { delayed = tt.m.poolMgr.BackingOff("test-pool") }
+	tt.start()
+	tt.m.wg.Wait()
+	if !delayed {
+		t.Error("Expected the pool to be delayed")
+	}
+}
+
+// Reading the output of an instance that hangs must not take the places of
+// deletions.
+func TestReadsDoNotDelayDeletions(t *testing.T) {
+	tt := newTracked(t)
+	hang := make(chan struct{})
+	tt.b.instance.OnRead(func(context.Context) (*types.ExecResult, error) {
+		<-hang
+		return nil, errTest
+	})
+	for i := range readsPerBackend + 2 {
+		id := fmt.Sprintf("r%02d", i)
+		tt.add(id, StateIdle, true, 0)
+		if _, err := tt.m.startDelete(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool { return tt.b.calls.count("output") == readsPerBackend })
+	time.Sleep(20 * time.Millisecond)
+	tt.wantCalls("output", readsPerBackend)
+	tt.wantCalls("delete", 0)
+
+	tt.add("other", StateIdle, false, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := tt.m.Delete(ctx, "other"); err != nil {
+		t.Error(err)
+	}
+	close(hang)
+	tt.m.wg.Wait()
+	tt.wantCalls("delete", readsPerBackend+3)
+}
+
+// A deletion by hand whose first attempt fails is only repeated without a job, so
+// the log says how to insist.
+func TestDeletionByHandOfRunnerWithJob(t *testing.T) {
+	tt := newTracked(t)
+	tt.add("r1", StateBusy, true, 0)
+	tt.answer(types.RemovalHasJob, nil)
+	tt.b.onDelete = func(context.Context, string) error { return errTest }
+	if err := tt.m.Delete(context.Background(), "r1"); err == nil {
+		t.Error("Expected an error")
+	}
+	later(tt.m, 6*time.Minute)
+	tt.check()
+	tt.want("r1", StateTerminating, true)
+	tt.wantCalls("delete", 1)
+	tt.wantWarnings("r1", 1)
+
+	// The next deletion by hand warns again
+	if err := tt.m.Delete(context.Background(), "r1"); err == nil {
+		t.Error("Expected an error")
+	}
+	tt.check()
+	tt.wantCalls("delete", 2)
+	tt.wantWarnings("r1", 2)
+}
+
+// The runner can be gone before the command that starts it returns.
+func TestJobEndsBeforeStartReturns(t *testing.T) {
+	for name, exitCode := range map[string]int{"works": 0, "fails": 1} {
+		t.Run(name, func(t *testing.T) {
+			tt := newTracked(t)
+			tt.m.poolMgr.ProvisionFailed("test-pool")
+			tt.b.results = map[string]*types.ExecResult{startScript: {ExitCode: exitCode}}
+			tt.b.onStart = func() {
+				runners, _ := tt.s.ListRunners("", "")
+				event := types.JobEvent{RequestID: 5, RunnerName: runners[0].Name, Result: "succeeded"}
+				if err := errors.Join(tt.m.JobStarted(event), tt.m.JobCompleted(context.Background(), event)); err != nil {
+					t.Error(err)
+				}
+				waitFor(t, func() bool { return tt.m.Get(runners[0].ID) == nil })
+			}
+			tt.start()
+			tt.m.wg.Wait()
+			tt.wantFailures(0)
+			const provisioned = `arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="test-pool"}`
+			if got := metricstest.Gather(t, tt.m.metrics)[provisioned]; got != 1 {
+				t.Errorf("Expected the runner to be counted, got %v", got)
+			}
+			if failed := strings.Contains(tt.log.String(), "Setting up a runner failed"); failed != (exitCode != 0) {
+				t.Errorf("Expected a warning only if the command fails, got %s", tt.log.String())
+			}
+			if len(tt.m.settingUp) > 0 {
+				t.Errorf("Expected nothing to be left in memory, got %v", tt.m.settingUp)
 			}
 		})
 	}
@@ -963,9 +1157,9 @@ func TestInstanceOfDeletedRunnerIsTracked(t *testing.T) {
 
 func TestFailedRunnerCountsUntilItsInstanceIsGone(t *testing.T) {
 	tt := newTracked(t)
-	tt.m.poolMgr = pool.NewManager([]config.PoolConfig{{
-		Name: "test-pool", Backend: "test-backend", Labels: []string{"linux"}, MaxRunners: 1, Enabled: true,
-	}}, tt.s, tt.m.log)
+	limited := tt.m.poolMgr.Snapshot()[0].Config
+	limited.MaxRunners = 1
+	tt.m.poolMgr = pool.NewManager([]config.PoolConfig{limited}, tt.s, tt.m.log)
 	disp := dispatcher.New(10, tt.m, tt.m.poolMgr, tt.m.log)
 	converge := func(want int) {
 		t.Helper()

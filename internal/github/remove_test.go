@@ -85,6 +85,9 @@ func TestRemoveUnlessBusy(t *testing.T) {
 		{name: "no such name", lookup: answer{status: 200, body: `{"count":0,"value":[]}`}, want: types.RemovalUnknown},
 		{name: "another ID", lookup: answer{status: 200, body: `{"count":1,"value":[{"id":43,"name":"r1"}]}`}, want: types.RemovalUnknown},
 		{name: "lookup fails", lookup: answer{status: 501, body: `{}`}},
+		{name: "empty list", lookup: answer{status: 200, body: `{"count":1,"value":[]}`}},
+		{name: "null", lookup: answer{status: 200, body: `null`}},
+		{name: "no ID", lookup: answer{status: 200, body: `{"count":1,"value":[{}]}`}},
 		{name: "unauthorized", lookup: answer{status: 401, body: `{}`}, unavailable: true},
 		{name: "forbidden", lookup: answer{status: 403, body: `{}`}, unavailable: true},
 		{name: "rate limit", lookup: found, removal: answer{status: 403, body: `{}`, header: map[string]string{"X-RateLimit-Remaining": "0"}}, unavailable: true, deletes: 1},
@@ -151,5 +154,14 @@ func TestRunnerExists_Unavailable(t *testing.T) {
 	c := newScaleSetClient(t, func(w http.ResponseWriter, r *http.Request) { answer{status: 401, body: `{}`}.write(w) })
 	if _, err := c.RunnerExists(context.Background(), "r1"); !errors.Is(err, types.ErrProviderUnavailable) {
 		t.Errorf("Expected ErrProviderUnavailable, got %v", err)
+	}
+}
+
+func TestRunnerExists_MalformedAnswer(t *testing.T) {
+	for _, body := range []string{`{"count":1,"value":[]}`, `null`, `{"count":1,"value":[{}]}`} {
+		c := newScaleSetClient(t, func(w http.ResponseWriter, r *http.Request) { answer{status: 200, body: body}.write(w) })
+		if exists, err := c.RunnerExists(context.Background(), "r1"); err == nil {
+			t.Errorf("Expected an error for %s, got %v", body, exists)
+		}
 	}
 }
