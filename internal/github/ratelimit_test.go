@@ -389,3 +389,48 @@ func TestRetryConfig(t *testing.T) {
 		}
 	}
 }
+
+// Requests that were sent before a wait started can still get an answer.
+func TestRateLimit_Do(t *testing.T) {
+	limited := func(wait time.Duration) error {
+		return fmt.Errorf("failed: %w", &scaleset.RateLimitError{RetryAfter: wait})
+	}
+	for _, tt := range []struct {
+		name          string
+		first, second error // Of two requests at the same time
+		want          time.Duration
+	}{
+		{"no error", nil, nil, 0},
+		{"another error", errors.New("failed"), nil, 0},
+		{"short", limited(maxClientWait), nil, 0},
+		{"long", limited(10 * time.Minute), nil, 10 * time.Minute},
+		{"too long", limited(3 * time.Hour), nil, maxRateLimitWait},
+		{"shorter one later", limited(30 * time.Minute), limited(2 * time.Minute), 30 * time.Minute},
+		{"longer one later", limited(2 * time.Minute), limited(30 * time.Minute), 30 * time.Minute},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newRateLimit("test", logging.New("error"))
+			now := time.Now()
+			l.now = func() time.Time { return now }
+
+			if err := l.do(func() error {
+				if err := l.do(func() error { return tt.first }); !errors.Is(err, tt.first) {
+					t.Errorf("Expected %v, got %v", tt.first, err)
+				}
+				return tt.second
+			}); !errors.Is(err, tt.second) {
+				t.Errorf("Expected %v, got %v", tt.second, err)
+			}
+
+			var got time.Duration
+			sent := false
+			var limit *scaleset.RateLimitError
+			if err := l.do(func() error { sent = true; return nil }); errors.As(err, &limit) {
+				got = limit.RetryAfter
+			}
+			if got != tt.want || sent != (tt.want == 0) {
+				t.Errorf("Expected a wait of %s, got %s and sent=%v", tt.want, got, sent)
+			}
+		})
+	}
+}
