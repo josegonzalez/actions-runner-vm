@@ -110,14 +110,15 @@ func (c *Coordinator) Maintain(ctx context.Context) {
 	wg.Wait()
 }
 
-// Get returns a backend by name.
+// Get returns a backend by name. The error wraps types.ErrBackendNotFound if it
+// is not in the configuration.
 func (c *Coordinator) Get(name string) (types.Backend, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	backend, ok := c.backends[name]
 	if !ok {
-		return nil, fmt.Errorf("backend not found: %s", name)
+		return nil, fmt.Errorf("%w: %s", types.ErrBackendNotFound, name)
 	}
 	return backend, nil
 }

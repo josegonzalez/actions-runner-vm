@@ -49,10 +49,19 @@ func TestDeletionSavesOutputOnce(t *testing.T) {
 			return errors.Join(m.JobCompleted(ctx, event), m.JobCompleted(ctx, event))
 		}},
 		{"API", StateIdle, func(m *Manager) error { return m.Delete(ctx, "r1") }},
-		{"reconcile", StateIdle, func(m *Manager) error { m.reconcile(ctx); return nil }},
-		{"stale", StateTerminating, func(m *Manager) error { m.cleanupStaleRunners(ctx); return nil }},
-		{"failed", StateFailed, func(m *Manager) error { m.cleanupStaleRunners(ctx); return nil }},
-		{"interrupted", StateRegistering, func(m *Manager) error { return m.Start(ctx) }},
+		{"reconcile", StateIdle, func(m *Manager) error { m.check(ctx); return nil }},
+		{"stale", StateTerminating, func(m *Manager) error { m.check(ctx); return nil }},
+		{"failed", StateFailed, func(m *Manager) error {
+			m.check(ctx)
+			m.wg.Wait()
+			later(m, 6*time.Minute)
+			m.check(ctx)
+			return nil
+		}},
+		{"interrupted", StateRegistering, func(m *Manager) error {
+			m.ghClient.(*fakeGitHub).known["r1"] = true
+			return m.Start(ctx)
+		}},
 		{"retry", StateIdle, func(m *Manager) error {
 			// The output is saved, but the instance cannot be deleted
 			r, err := m.store.GetRunner("r1")
@@ -65,10 +74,10 @@ func TestDeletionSavesOutputOnce(t *testing.T) {
 		{"canceled", StateIdle, func(m *Manager) error {
 			canceled, cancel := context.WithCancel(ctx)
 			cancel()
-			if err := m.Delete(canceled, "r1"); err == nil {
-				return errors.New("expected an error")
+			if err := m.Delete(canceled, "r1"); err != nil && !errors.Is(err, ErrDeleting) {
+				return err
 			}
-			return m.Delete(ctx, "r1")
+			return nil
 		}},
 		{"concurrent", StateIdle, func(m *Manager) error {
 			var wg sync.WaitGroup
@@ -232,7 +241,9 @@ func TestProvisioningFailureLogs(t *testing.T) {
 		last = i
 	}
 
-	m.forceCleanup(context.Background(), r.ID)
+	if err := m.Delete(context.Background(), r.ID); err != nil {
+		t.Fatal(err)
+	}
 	if got := getLogs(t, m, r.ID); got != logs {
 		t.Errorf("Expected the logs to stay, got %q", got)
 	}
@@ -248,7 +259,8 @@ func TestJITConfigIsNeverStoredOrReturned(t *testing.T) {
 	for name, secret := range map[string]string{"real": real, "other format": "some-other-format-of-the-config"} {
 		for _, exitCode := range []int{0, 1} {
 			t.Run(fmt.Sprintf("%s, exit code %d", name, exitCode), func(t *testing.T) {
-				m, s, b, _ := setupLifecycle(t)
+				m, s, b, gh := setupLifecycle(t)
+				gh.onRemove = func(context.Context, string) (types.Removal, error) { return types.RemovalDone, nil }
 				b.results = map[string]*types.ExecResult{startScript: {Stderr: "bad config " + secret + "\n", ExitCode: exitCode}}
 				b.instance.SetConsole("console " + secret + "\n")
 				b.instance.Append("config: " + secret + "\nnext line\ncut " + secret[:len(secret)-5])

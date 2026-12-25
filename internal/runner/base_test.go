@@ -139,6 +139,13 @@ func (v fakeClonerView) GetLogs(ctx context.Context, id string, since time.Time)
 	return io.NopCloser(strings.NewReader("")), nil
 }
 
+func (v fakeClonerView) Get(ctx context.Context, id string) (*types.Instance, error) {
+	if !v.f.has(id) {
+		return nil, types.ErrInstanceNotFound
+	}
+	return &types.Instance{ID: id}, nil
+}
+
 func (v fakeClonerView) Delete(ctx context.Context, id string, force bool) error {
 	v.f.record("delete %s", id)
 	if v.f.onDelete != nil {
@@ -968,7 +975,7 @@ func TestBase_CloneTimeLimit(t *testing.T) {
 	}
 
 	bt.wantState(bt.run("p1").ID, StateFailed, "context deadline exceeded")
-	bt.want([]string{"cloned", "delete"}, "cloned "+old, "delete "+old)
+	bt.want([]string{"cloned", "delete arvm.base."}, "cloned "+old, "delete "+old)
 	bt.m.bases.limits.clone = time.Minute
 	bt.wantState(bt.run("p1").ID, StateIdle, "")
 }

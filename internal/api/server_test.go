@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -478,4 +479,79 @@ func TestShutdown(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
+}
+
+// blockDeletion makes deleting instances wait until the returned function is
+// called.
+func blockDeletion(srv *Server, b *backendtest.Fake, wait time.Duration) (release func()) {
+	released := make(chan struct{})
+	b.OnDelete(func(ctx context.Context) error {
+		select {
+		case <-released:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	srv.deleteWait = wait
+	return func() { close(released) }
+}
+
+// waitDeleted waits until r1 has no record any more.
+func waitDeleted(t *testing.T, s *store.Store, b *backendtest.Fake) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		r, err := s.GetRunner("r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("Expected the runner to be deleted, got %+v", r)
+		}
+	}
+	if b.Deletes() != 1 {
+		t.Errorf("Expected the instance to be deleted once, got %d", b.Deletes())
+	}
+}
+
+func TestDeleteRunner_TakesLong(t *testing.T) {
+	srv, s, b := setupLogs(t)
+	if srv.deleteWait != 20*time.Second {
+		t.Errorf("Expected to wait for 20 seconds, got %s", srv.deleteWait)
+	}
+	release := blockDeletion(srv, b, 20*time.Millisecond)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, newRequest(http.MethodDelete, "/api/v1/runners/r1", nil))
+	if w.Code != http.StatusAccepted || w.Body.Len() != 0 {
+		t.Errorf("Expected 202 without a body, got %d, %q", w.Code, w.Body)
+	}
+	if r, err := s.GetRunner("r1"); err != nil || r == nil || r.State != "terminating" {
+		t.Errorf("Expected a terminating runner, got %+v, %v", r, err)
+	}
+	release()
+	waitDeleted(t, s, b)
+}
+
+func TestDeleteRunner_ClientDisconnects(t *testing.T) {
+	srv, s, b := setupLogs(t)
+	release := blockDeletion(srv, b, time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		srv.Handler().ServeHTTP(httptest.NewRecorder(), newRequest(http.MethodDelete, "/api/v1/runners/r1", nil).WithContext(ctx))
+	}()
+	for {
+		if r, err := s.GetRunner("r1"); err != nil || r == nil || r.State == "terminating" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-served
+	release()
+	waitDeleted(t, s, b)
 }

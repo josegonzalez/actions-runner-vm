@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -120,9 +121,14 @@ func (m *Manager) saveOutput(ctx context.Context, r *store.Runner) {
 	}
 }
 
-// saveConsole stores the console log of an instance, if its backend has one.
+// saveConsole stores the console log of an instance, if its backend has one and
+// it was not stored before.
 func (m *Manager) saveConsole(ctx context.Context, r *store.Runner) {
 	if r.InstanceID.String == "" {
+		return
+	}
+	logs, err := m.store.ListRunnerLogs(r.ID, 0)
+	if err != nil || slices.ContainsFunc(logs, func(l store.RunnerLog) bool { return l.Level == logLevelConsole }) {
 		return
 	}
 	b, err := m.backends.Get(r.BackendType)

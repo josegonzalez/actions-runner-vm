@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -40,6 +41,9 @@ type Server struct {
 	dashboard *dashboard.Dashboard
 	// closing ends when the server shuts down
 	closing context.Context
+	// deleteWait is how long a request waits until a runner is deleted. It must
+	// be shorter than the server's write timeout and the timeout of clients.
+	deleteWait time.Duration
 }
 
 // NewServer creates a new API server. It serves m and adds the state of runners,
@@ -62,6 +66,7 @@ func NewServer(
 		metrics:    m,
 		log:        log,
 		scopes:     make(map[*mux.Route]string),
+		deleteWait: 20 * time.Second,
 
 		dashboardRoutes: make(map[*mux.Route]bool),
 	}
@@ -133,6 +138,7 @@ func (s *Server) setupDashboard() {
 		Dispatcher: s.dispatcher,
 		Closing:    s.closing,
 		RunnerMgr:  func() *runner.Manager { return s.runnerMgr },
+		DeleteWait: func() time.Duration { return s.deleteWait },
 		Mode:       func() string { return s.cfg.Auth.Mode },
 		TLS:        func() bool { return s.cfg.TLS.Enabled },
 		CheckHost:  s.checkHost,
@@ -213,7 +219,15 @@ func (s *Server) handleDeleteRunner(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
 
-	if err := s.runnerMgr.Delete(r.Context(), id); err != nil {
+	// The deletion goes on after the wait, or if the client disconnects
+	ctx, cancel := context.WithTimeout(r.Context(), s.deleteWait)
+	defer cancel()
+	err := s.runnerMgr.Delete(ctx, id)
+	if errors.Is(err, runner.ErrDeleting) {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

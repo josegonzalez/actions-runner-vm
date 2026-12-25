@@ -3,12 +3,14 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/bradleyfalzon/ghinstallation/v2"
@@ -16,6 +18,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 )
 
@@ -26,6 +29,7 @@ type Client struct {
 	cfg            config.GitHubConfig
 	log            *logging.Logger
 	installationID int64
+	removeTimeout  time.Duration // Limits RemoveUnlessBusy, including retries
 }
 
 // NewClient creates a new GitHub client. Its requests are counted in m.
@@ -92,6 +96,7 @@ func NewClient(cfg config.GitHubConfig, m *metrics.Metrics, log *logging.Logger)
 		cfg:            cfg,
 		log:            log,
 		installationID: cfg.InstallationID,
+		removeTimeout:  10 * time.Second,
 	}, nil
 }
 
@@ -138,7 +143,9 @@ func (c *Client) CreateRunnerRegistrationToken(ctx context.Context) (string, err
 	return "", fmt.Errorf("invalid scope configuration")
 }
 
-// RemoveRunner removes a runner by ID.
+// RemoveRunner removes a runner by ID with the REST API, which does not document
+// how it answers for a runner that has a job. Use RemoveUnlessBusy for runners
+// that may have one.
 func (c *Client) RemoveRunner(ctx context.Context, runnerID int64) error {
 	if org := c.GetOrg(); org != "" {
 		_, err := c.client.Actions.RemoveOrganizationRunner(ctx, org, runnerID)
@@ -203,9 +210,70 @@ func (c *Client) GetRunner(ctx context.Context, runnerID int64) (*github.Runner,
 func (c *Client) RunnerExists(ctx context.Context, name string) (bool, error) {
 	runner, err := c.scaleSets.GetRunnerByName(ctx, name)
 	if err != nil {
-		return false, err
+		return false, markUnavailable(err)
 	}
 	return runner != nil, nil
+}
+
+// RemoveUnlessBusy removes a runner, which GitHub refuses while the runner has a
+// job. It looks up the name first, since after a change of scope the ID can
+// belong to another runner. With an error, the runner may have a job.
+func (c *Client) RemoveUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.removeTimeout)
+	defer cancel()
+
+	type result struct {
+		answer types.Removal
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		answer, err := c.removeUnlessBusy(ctx, name, id)
+		done <- result{answer, err}
+	}()
+	select {
+	case r := <-done:
+		return r.answer, r.err
+	case <-ctx.Done():
+		// The client does not watch ctx while another request renews its token
+		return "", fmt.Errorf("failed to remove runner %s: %w", name, markUnavailable(ctx.Err()))
+	}
+}
+
+func (c *Client) removeUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error) {
+	runner, err := c.scaleSets.GetRunnerByName(ctx, name)
+	if err != nil {
+		return "", fmt.Errorf("failed to look up runner %s: %w", name, markUnavailable(err))
+	}
+	if runner == nil || int64(runner.ID) != id {
+		return types.RemovalUnknown, nil
+	}
+
+	err = c.scaleSets.RemoveRunner(ctx, id)
+	switch {
+	case err == nil:
+		return types.RemovalDone, nil
+	case errors.Is(err, scaleset.JobStillRunningError):
+		return types.RemovalHasJob, nil
+	case errors.Is(err, scaleset.RunnerNotFoundError):
+		return types.RemovalUnknown, nil
+	}
+	return "", fmt.Errorf("failed to remove runner %s: %w", name, markUnavailable(err))
+}
+
+// markUnavailable adds types.ErrProviderUnavailable to errors that requests for
+// other runners would get too: timeouts, connection and authentication errors,
+// and rate limits.
+func markUnavailable(err error) error {
+	var connection *url.Error
+	var limit *scaleset.RateLimitError
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &connection) || errors.As(err, &limit) ||
+		errors.Is(err, scaleset.UnauthorizedError) ||
+		// The client has no error of its own for this status
+		strings.Contains(err.Error(), `status="403 `) {
+		return fmt.Errorf("%w: %w", types.ErrProviderUnavailable, err)
+	}
+	return err
 }
 
 // configURL returns the address of the organization or repository that runners

@@ -1,6 +1,7 @@
 package incus
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,5 +166,27 @@ esac
 	t.Setenv("FAKE_EXIT", "1")
 	if _, err := b.Create(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "status: error") {
 		t.Errorf("Expected cloud-init's error, got %v", err)
+	}
+}
+
+// TestGetMissing checks that only an answer of the host says that an instance
+// does not exist.
+func TestGetMissing(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	b, _ := NewVM(config.BackendConfig{Name: "test", Remote: "pi1"}, logging.New("error"))
+	for _, tt := range []struct {
+		name, script string
+		missing      bool
+	}{
+		{"missing", `echo '[{"name": "runner-2", "status": "Running"}]'`, true},
+		{"no answer", `echo "Error: Get \"https://pi1:8443\": dial tcp: i/o timeout" >&2; exit 1`, false},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "incus"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Get(t.Context(), "runner"); err == nil || errors.Is(err, types.ErrInstanceNotFound) != tt.missing {
+			t.Errorf("%s: unexpected error: %v", tt.name, err)
+		}
 	}
 }

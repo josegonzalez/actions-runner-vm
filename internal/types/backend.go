@@ -94,7 +94,8 @@ type Backend interface {
 	// Create creates a new instance.
 	Create(ctx context.Context, spec InstanceSpec) (*Instance, error)
 
-	// Get retrieves instance information.
+	// Get retrieves instance information. The error wraps ErrInstanceNotFound
+	// only if the backend answered that the instance does not exist.
 	Get(ctx context.Context, id string) (*Instance, error)
 
 	// Delete removes an instance.

@@ -2,6 +2,7 @@ package arvmctl
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/signal"
 	"syscall"
@@ -89,7 +90,12 @@ func runRunnerLogs(cmd *cobra.Command, args []string) error {
 
 func runRunnerDelete(cmd *cobra.Command, args []string) error {
 	c := client.New(serverURL, apiToken)
-	if err := c.DeleteRunner(cmd.Context(), args[0]); err != nil {
+	err := c.DeleteRunner(cmd.Context(), args[0])
+	if errors.Is(err, client.ErrDeleting) {
+		fmt.Printf("Runner %s is being deleted\n", args[0])
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("failed to delete runner: %w", err)
 	}
 	fmt.Printf("Runner %s deleted\n", args[0])

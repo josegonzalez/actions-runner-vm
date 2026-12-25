@@ -5,6 +5,7 @@ package backendtest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -365,8 +366,8 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 			t.Fatalf("Delete: %v", err)
 		}
 		deleted = true
-		if _, err := b.Get(ctx, name); err == nil {
-			t.Error("Expected Get to fail after Delete")
+		if _, err := b.Get(ctx, name); !errors.Is(err, types.ErrInstanceNotFound) {
+			t.Errorf("Expected ErrInstanceNotFound from Get after Delete, got %v", err)
 		}
 		if opts.AfterDelete != nil {
 			opts.AfterDelete(t)

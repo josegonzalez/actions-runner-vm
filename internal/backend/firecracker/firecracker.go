@@ -852,7 +852,11 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	m, err := readMeta(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("instance not found: %s", id)
+			// Without its meta.json, an instance is only partly removed
+			if _, statErr := os.Lstat(dir); !os.IsNotExist(statErr) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %s", types.ErrInstanceNotFound, id)
 		}
 		return nil, err
 	}
@@ -877,10 +881,14 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Firecracker VM")
 
 	m, err := readMeta(b.instanceDir(id))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("instance not found: %s", id)
+	if os.IsNotExist(err) {
+		// An interrupted removal can leave the other files behind
+		if _, statErr := os.Lstat(b.instanceDir(id)); statErr == nil && force {
+			return b.remove(ctx, id)
 		}
+		return fmt.Errorf("%w: %s", types.ErrInstanceNotFound, id)
+	}
+	if err != nil {
 		return err
 	}
 	if !force && alive(m.PID, filepath.Join(b.instanceDir(id), "vm.json")) {

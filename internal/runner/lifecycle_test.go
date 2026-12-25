@@ -30,7 +30,10 @@ type fakeBackend struct {
 	execs     []execCall
 	deleted   []string
 	createErr error
+	getErr    error // Answers Get. Without it, the instance exists until it is deleted
 	onStart   func()
+	onDelete  func(ctx context.Context, id string) error
+	calls     *callLog
 	// results has the answers of setup commands, by script
 	results map[string]*types.ExecResult
 	// instance answers reads of logs and deletions
@@ -47,6 +50,44 @@ type backendView struct {
 
 func (b *fakeBackend) asBackend() types.Backend { return backendView{f: b} }
 
+// callLog records calls in the order in which they start. It may be nil.
+type callLog struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (l *callLog) add(call string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, call)
+}
+
+func (l *callLog) get() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.calls)
+}
+
+func (l *callLog) count(call string) int {
+	n := 0
+	for _, c := range l.get() {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
+func (v backendView) Get(ctx context.Context, id string) (*types.Instance, error) {
+	if v.f.getErr != nil {
+		return nil, v.f.getErr
+	}
+	return v.f.instance.Get(ctx, id)
+}
+
 func (v backendView) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	if v.f.createErr != nil {
 		return nil, v.f.createErr
@@ -60,6 +101,7 @@ func (v backendView) WaitForReady(ctx context.Context, id string, timeout time.D
 
 func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
 	if cmd[2] == readLogScript {
+		v.f.calls.add("output")
 		return v.f.instance.Exec(ctx, id, cmd, stdin)
 	}
 	call := execCall{cmd: cmd}
@@ -80,10 +122,17 @@ func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io
 }
 
 func (v backendView) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
+	v.f.calls.add("console")
 	return v.f.instance.GetLogs(ctx, id, since)
 }
 
 func (v backendView) Delete(ctx context.Context, id string, force bool) error {
+	v.f.calls.add("delete")
+	if v.f.onDelete != nil {
+		if err := v.f.onDelete(ctx, id); err != nil {
+			return err
+		}
+	}
 	if err := v.f.instance.Delete(ctx, id, force); err != nil {
 		return err
 	}
@@ -93,26 +142,46 @@ func (v backendView) Delete(ctx context.Context, id string, force bool) error {
 	return nil
 }
 
+// fakeGitHub knows the runners in known, and none of them has a job.
 type fakeGitHub struct {
-	known   map[string]bool
+	known    map[string]bool
+	err      error
+	onExists func(ctx context.Context, name string) (bool, error)
+	onRemove func(ctx context.Context, name string) (types.Removal, error)
+	calls    *callLog
+
+	mu      sync.Mutex
 	removed []int64
-	err     error
 }
 
 func (g *fakeGitHub) RunnerExists(ctx context.Context, name string) (bool, error) {
+	g.calls.add("exists " + name)
+	if g.onExists != nil {
+		return g.onExists(ctx, name)
+	}
 	return g.known[name], g.err
 }
 
-func (g *fakeGitHub) RemoveRunner(ctx context.Context, id int64) error {
+func (g *fakeGitHub) RemoveUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error) {
+	g.calls.add("remove")
+	if g.onRemove != nil {
+		return g.onRemove(ctx, name)
+	}
+	if !g.known[name] {
+		return types.RemovalUnknown, nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	g.removed = append(g.removed, id)
-	return nil
+	return types.RemovalDone, nil
 }
 
 func setupLifecycle(t *testing.T) (*Manager, *store.Store, *fakeBackend, *fakeGitHub) {
 	t.Helper()
 	m, s := setupManagerTest(t)
 	t.Cleanup(func() { s.Close() })
-	b, gh := &fakeBackend{}, &fakeGitHub{known: map[string]bool{}}
+	calls := &callLog{}
+	b, gh := &fakeBackend{calls: calls}, &fakeGitHub{known: map[string]bool{}, calls: calls}
 	m.backends, m.ghClient, m.runnerVersion = b, gh, "9.9.9"
 	return m, s, b, gh
 }
@@ -353,13 +422,15 @@ func TestReconcile(t *testing.T) {
 	gh.known["known"] = true
 
 	gh.err = errors.New("unavailable")
-	m.reconcile(context.Background())
+	m.check(context.Background())
+	m.wg.Wait()
 	if m.Get("gone") == nil {
 		t.Error("Expected runners to be kept when GitHub is unavailable")
 	}
 
 	gh.err = nil
-	m.reconcile(context.Background())
+	m.check(context.Background())
+	m.wg.Wait()
 	if m.Get("gone") != nil {
 		t.Error("Expected the unknown runner to be deleted")
 	}

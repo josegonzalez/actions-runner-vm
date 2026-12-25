@@ -461,21 +461,27 @@ func (s *Store) GetPoolState(name string) (*PoolState, error) {
 	return p, err
 }
 
+// StateCount counts the runners of a pool that have the same state.
+type StateCount struct {
+	Total         int
+	WithInstances int // Those that arvm has created an instance for, or started to
+}
+
 // CountRunnersByState counts runners by state for a pool.
-func (s *Store) CountRunnersByState(poolID string) (map[string]int, error) {
+func (s *Store) CountRunnersByState(poolID string) (map[string]StateCount, error) {
 	rows, err := s.db.Query(`
-		SELECT state, COUNT(*) FROM runners WHERE pool_id = ? GROUP BY state
+		SELECT state, COUNT(*), COUNT(NULLIF(instance_id, '')) FROM runners WHERE pool_id = ? GROUP BY state
 	`, poolID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	counts := make(map[string]int)
+	counts := make(map[string]StateCount)
 	for rows.Next() {
 		var state string
-		var count int
-		if err := rows.Scan(&state, &count); err != nil {
+		var count StateCount
+		if err := rows.Scan(&state, &count.Total, &count.WithInstances); err != nil {
 			return nil, err
 		}
 		counts[state] = count
@@ -510,10 +516,11 @@ func (s *Store) CountRunners() (map[RunnerGroup]int, error) {
 	return counts, rows.Err()
 }
 
-// CountActiveRunners counts runners that are not completed or failed.
-// An empty poolID counts runners across all pools.
+// CountActiveRunners counts runners that are not completed or failed, and failed
+// ones that still have an instance. An empty poolID counts runners across all pools.
 func (s *Store) CountActiveRunners(poolID string) (int, error) {
-	query := `SELECT COUNT(*) FROM runners WHERE state NOT IN ('completed', 'failed')`
+	query := `SELECT COUNT(*) FROM runners WHERE state != 'completed'
+		AND (state != 'failed' OR COALESCE(instance_id, '') != '')`
 	args := []interface{}{}
 	if poolID != "" {
 		query += ` AND pool_id = ?`
@@ -635,8 +642,8 @@ func (s *Store) CleanupOldData(ctx context.Context, runnerLogDays, jobHistoryDay
 	}
 
 	// A job never completes here if its completion message was missed. It is
-	// over once its runner is gone. The minimum age covers runners that were
-	// removed although their instance could not be deleted.
+	// over once its runner is gone. The minimum age covers runners whose backend
+	// was removed from the configuration, so that their instance is left.
 	if err := s.deleteInBatches(ctx, "jobs", `completed_at IS NULL
 		AND julianday(started_at) < julianday(?)
 		AND NOT EXISTS (SELECT 1 FROM runners WHERE runners.id = jobs.runner_id)`,

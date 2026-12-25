@@ -24,17 +24,34 @@
     area.appendChild(div);
   }
 
-  // The tables refresh every 5 seconds. Nothing needs to be loaded while
-  // nobody can see the page.
+  // Shows the message of an answer. htmx also fires an event for it, but on the
+  // element that sent the request. If the refresh of a table replaced that
+  // meanwhile, the event does not reach the page.
+  function flashAnswer(xhr) {
+    var header = xhr.getResponseHeader("HX-Trigger");
+    var message = header ? JSON.parse(header)["arvm-flash"] : undefined;
+    if (message === undefined) {
+      return;
+    }
+    // A plain message is an error. Others have their kind, as in cookies.
+    if (message.m !== undefined) {
+      flash(message.m, message.k);
+    } else {
+      flash(message, "error");
+    }
+  }
+
   document.addEventListener("htmx:beforeRequest", function (evt) {
+    // The tables refresh every 5 seconds. Nothing needs to be loaded while
+    // nobody can see the page.
     if (document.hidden) {
       evt.preventDefault();
+      return;
     }
-  });
-
-  document.addEventListener("arvm-flash", function (evt) {
-    var detail = evt.detail || {};
-    flash(String(detail.value !== undefined ? detail.value : ""), "error");
+    var xhr = evt.detail.xhr;
+    xhr.addEventListener("load", function () {
+      flashAnswer(xhr);
+    });
   });
 
   function follow(link) {

@@ -35,7 +35,8 @@ type instance struct {
 
 // ParseList returns the named instance from the output of `list --format json`.
 // The CLIs treat the name as a filter that also matches longer names, so the
-// output can contain other instances.
+// output can contain other instances. The error wraps types.ErrInstanceNotFound
+// if the instance is not in the list.
 func ParseList(output []byte, name string) (*types.Instance, error) {
 	var instances []instance
 	if err := json.Unmarshal(output, &instances); err != nil {
@@ -53,7 +54,7 @@ func ParseList(output []byte, name string) (*types.Instance, error) {
 			}, nil
 		}
 	}
-	return nil, fmt.Errorf("instance not found: %s", name)
+	return nil, fmt.Errorf("%w: %s", types.ErrInstanceNotFound, name)
 }
 
 func (i instance) status() types.InstanceStatus {
