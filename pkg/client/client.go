@@ -6,11 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // Client is the arvm API client.
@@ -156,7 +157,7 @@ func (c *Client) ListRunners(ctx context.Context, pool, state string) ([]Runner,
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+		return nil, statusError(resp)
 	}
 
 	var runners []Runner
@@ -175,7 +176,7 @@ func (c *Client) GetRunner(ctx context.Context, id string) (*Runner, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+		return nil, statusError(resp)
 	}
 
 	var runner Runner
@@ -212,12 +213,12 @@ func (c *Client) FollowRunnerLogs(ctx context.Context, id string, w io.Writer) e
 	defer cancel(nil)
 
 	// The client's timeout includes reading the body, which has no end here.
-	// Only apply it until the server answers.
+	// Only apply it until the server answers, and to errors, which do have one.
 	httpClient := *c.httpClient
 	httpClient.Timeout = 0
 	timer := time.AfterFunc(c.httpClient.Timeout, func() { cancel(errors.New("timeout waiting for the server")) })
 	resp, err := c.doRequestWith(ctx, &httpClient, http.MethodGet, "/api/v1/runners/"+url.PathEscape(id)+"/logs", url.Values{"follow": {"true"}}, nil)
-	timer.Stop()
+	defer timer.Stop()
 	if err != nil {
 		return err
 	}
@@ -226,6 +227,7 @@ func (c *Client) FollowRunnerLogs(ctx context.Context, id string, w io.Writer) e
 	if resp.StatusCode != http.StatusOK {
 		return statusError(resp)
 	}
+	timer.Stop()
 
 	_, err = io.Copy(w, resp.Body)
 	return err
@@ -262,7 +264,7 @@ func (c *Client) ListPools(ctx context.Context) ([]Pool, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+		return nil, statusError(resp)
 	}
 
 	var pools []Pool
@@ -281,7 +283,7 @@ func (c *Client) GetPoolStatus(ctx context.Context, name string) (*PoolStatus, e
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+		return nil, statusError(resp)
 	}
 
 	var status PoolStatus
@@ -300,7 +302,7 @@ func (c *Client) EnablePool(ctx context.Context, name string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("unexpected status: %s", resp.Status)
+		return statusError(resp)
 	}
 	return nil
 }
@@ -314,7 +316,7 @@ func (c *Client) DisablePool(ctx context.Context, name string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("unexpected status: %s", resp.Status)
+		return statusError(resp)
 	}
 	return nil
 }
@@ -335,7 +337,7 @@ func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status: %s", resp.Status)
+		return nil, statusError(resp)
 	}
 
 	var jobs []Job
@@ -389,16 +391,39 @@ func (c *Client) ListTokens(ctx context.Context) ([]TokenInfo, error) {
 	return tokens, nil
 }
 
+// maxErrorBytes limits how much of the answer to a failed request is read.
+const maxErrorBytes = 16 << 10
+
 // statusError describes a failed request with the reason that the server gave,
 // if there is one.
 func statusError(resp *http.Response) error {
 	var body struct {
 		Error string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Error == "" {
-		return fmt.Errorf("unexpected status: %s", resp.Status)
+	status := "unexpected status: " + printable(resp.Status)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorBytes)).Decode(&body); err != nil {
+		return errors.New(status)
 	}
-	return fmt.Errorf("unexpected status: %s: %s", resp.Status, body.Error)
+	if reason := printable(body.Error); reason != "" {
+		return errors.New(status + ": " + reason)
+	}
+	return errors.New(status)
+}
+
+// printable returns text of the server on one line, without the characters that
+// control a terminal or change how other text is shown.
+func printable(text string) string {
+	text = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsPrint(r):
+			return r
+		default:
+			return unicode.ReplacementChar
+		}
+	}, text)
+	return strings.Join(strings.Fields(text), " ")
 }
 
 // RevokeToken revokes an API token. It needs a token with the admin scope.

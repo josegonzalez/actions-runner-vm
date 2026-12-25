@@ -45,7 +45,7 @@ export ARVM_TOKEN=arvm_<64 hexadecimal digits>
 arvmctl pool list
 ```
 
-Commands that read data print JSON.
+Commands that read data print JSON. If the server refuses a request, the error has the status and the server's reason, such as `unexpected status: 404 Not Found: Runner not found`.
 
 ### Runners
 
