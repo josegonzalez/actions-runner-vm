@@ -215,10 +215,8 @@ func TestNewClientEnterprise(t *testing.T) {
 // TestNewClientGitHubCom checks that without github.api_url both the token and
 // the API calls go to api.github.com.
 func TestNewClientGitHubCom(t *testing.T) {
-	original := http.DefaultTransport
-	defer func() { http.DefaultTransport = original }()
 	var urls []string
-	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	rest := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		urls = append(urls, r.Method+" "+r.URL.String())
 		status, body := http.StatusNoContent, ""
 		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
@@ -227,12 +225,12 @@ func TestNewClientGitHubCom(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
 	})
 
-	c, err := NewClient(config.GitHubConfig{
+	c, err := newClient(config.GitHubConfig{
 		AppID:          1,
 		InstallationID: 2,
 		PrivateKey:     testPrivateKey(t),
 		Scope:          config.ScopeConfig{Type: "organization", Name: "o"},
-	}, metrics.New(), logging.New("error"))
+	}, &http.Client{Transport: rest}, &http.Client{}, metrics.New(), logging.New("error"))
 	if err != nil {
 		t.Fatal(err)
 	}

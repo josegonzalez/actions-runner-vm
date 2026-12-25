@@ -90,9 +90,7 @@ func TestClientCountsRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := http.DefaultTransport
-	defer func() { http.DefaultTransport = original }()
-	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	rest := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		status, body := http.StatusNoContent, ""
 		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
 			status, body = http.StatusCreated, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`
@@ -101,12 +99,12 @@ func TestClientCountsRequests(t *testing.T) {
 	})
 
 	m := metrics.New()
-	c, err := NewClient(config.GitHubConfig{
+	c, err := newClient(config.GitHubConfig{
 		AppID:          1,
 		InstallationID: 2,
 		PrivateKey:     string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
 		Scope:          config.ScopeConfig{Type: "organization", Name: "o"},
-	}, m, logging.New("error"))
+	}, &http.Client{Transport: rest}, &http.Client{}, m, logging.New("error"))
 	if err != nil {
 		t.Fatal(err)
 	}

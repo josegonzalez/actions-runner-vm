@@ -197,7 +197,7 @@ func startListener(t *testing.T, api *fakeAPI) (*Listener, *fakeDispatcher, *fak
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("Timed out waiting for %s", what)

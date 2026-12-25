@@ -22,6 +22,9 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 )
 
+// restTimeout limits each request to the REST API, including a new token for it.
+const restTimeout = time.Minute
+
 // Client wraps the GitHub API client.
 type Client struct {
 	client         *github.Client
@@ -32,8 +35,31 @@ type Client struct {
 	removeTimeout  time.Duration // Limits RemoveUnlessBusy, including retries
 }
 
+// httpClients returns the HTTP clients for the REST API and for scale sets.
+func httpClients() (rest, scaleSets *http.Client) {
+	restTransport := scaleset.DefaultTransport()
+	rest = &http.Client{Transport: restTransport, Timeout: restTimeout}
+	scaleSets = scaleset.NewHTTPClient(scaleset.HTTPClientConfig{})
+
+	// Requests share an HTTP/2 connection, and one that reaches its time limit
+	// does not close it. Without pings, retries would use a dead connection again.
+	// A release of the scale set client with this change makes it unnecessary here:
+	// https://github.com/actions/scaleset/pull/142
+	for _, t := range []*http.Transport{restTransport, scaleSets.Transport.(*http.Transport)} {
+		t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 10 * time.Second}
+	}
+	return rest, scaleSets
+}
+
 // NewClient creates a new GitHub client. Its requests are counted in m.
 func NewClient(cfg config.GitHubConfig, m *metrics.Metrics, log *logging.Logger) (*Client, error) {
+	rest, scaleSets := httpClients()
+	return newClient(cfg, rest, scaleSets, m, log)
+}
+
+// newClient creates a GitHub client that sends its requests with the transports
+// and time limits of rest and scaleSetHTTP.
+func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metrics.Metrics, log *logging.Logger) (*Client, error) {
 	var privateKey []byte
 	var err error
 
@@ -48,12 +74,12 @@ func NewClient(cfg config.GitHubConfig, m *metrics.Metrics, log *logging.Logger)
 		return nil, fmt.Errorf("private key is required")
 	}
 
-	transport, err := ghinstallation.New(&instrumentedTransport{next: http.DefaultTransport, metrics: m}, cfg.AppID, cfg.InstallationID, privateKey)
+	transport, err := ghinstallation.New(&instrumentedTransport{next: rest.Transport, metrics: m}, cfg.AppID, cfg.InstallationID, privateKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitHub transport: %w", err)
 	}
 
-	httpClient := &http.Client{Transport: transport}
+	httpClient := &http.Client{Transport: transport, Timeout: rest.Timeout}
 
 	var ghClient *github.Client
 	if cfg.APIURL != "" {
@@ -71,8 +97,6 @@ func NewClient(cfg config.GitHubConfig, m *metrics.Metrics, log *logging.Logger)
 	if err != nil {
 		return nil, err
 	}
-	scaleSetHTTP := scaleset.NewHTTPClient(scaleset.HTTPClientConfig{})
-	scaleSetHTTP.Transport = &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m}
 	scaleSets, err := scaleset.NewClientWithGitHubApp(scaleset.ClientWithGitHubAppConfig{
 		GitHubConfigURL: scopeURL,
 		GitHubAppAuth: scaleset.GitHubAppAuth{
@@ -85,7 +109,10 @@ func NewClient(cfg config.GitHubConfig, m *metrics.Metrics, log *logging.Logger)
 			Version:   version.Version,
 			CommitSHA: version.Commit,
 		},
-	}, scaleset.WithHTTPClient(scaleSetHTTP))
+	}, scaleset.WithHTTPClient(&http.Client{
+		Transport: &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m},
+		Timeout:   scaleSetHTTP.Timeout,
+	}))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create scale set client: %w", err)
 	}
