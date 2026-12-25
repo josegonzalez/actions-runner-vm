@@ -20,13 +20,32 @@ Whoever can use the API can delete runners and stop pools. `api.auth.mode` decid
 
 | Mode | Requests without a token | Requests with a token |
 |------|--------------------------|-----------------------|
-| `none` | Can do everything except manage tokens. | Work the same, since the token is ignored. |
-| `optional` | Can do everything except manage tokens. This is the default. | Are limited to the token's scopes, and rejected if it is not valid. |
+| `none` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. | Work the same, since the token is ignored. |
+| `optional` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. This is the default. | Are limited to the token's scopes, and rejected if it is not valid. |
 | `required` | Are rejected. | Are limited to the token's scopes, and rejected if it is not valid. |
 
 **`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners and stop pools. Set the mode to `required` if other users or machines can reach the API.
 
 Managing tokens needs a token with the `admin` scope in every mode, including `none`. `/health` and `/api/v1/health` never need a token.
+
+### Requests without a token
+
+A browser on a machine that can reach arvm can also send it requests for a website. Browsers never add a token on their own, so arvm checks the requests that it accepts without one, and answers `403 Forbidden` if a check fails:
+
+- **Host name:** over plain HTTP, the address of the server must be an IP address, `localhost`, a name that ends in `.localhost`, or a name in [`api.allowed_hosts`](configuration.md#api). The port does not matter.
+- **Other websites:** requests that a browser sends from another website can only read, with `GET`, `HEAD` or `OPTIONS`.
+
+`arvmctl` and `curl` work without a token when they use `localhost` or an IP address. For a name such as `http://runner-host:8443`, add `runner-host` to `api.allowed_hosts`, or send a token in `optional` mode:
+
+```yaml
+api:
+  allowed_hosts: [runner-host]
+```
+
+- In `none` mode, requests with a token are checked too, since it is ignored.
+- Requests to `/health` and `/api/v1/health` and those that manage tokens are not checked.
+- With [TLS](configuration.md#api), the host name is not checked, since browsers refuse a certificate for another name. Behind a proxy that handles HTTPS, arvm sees plain HTTP, so add the name that the proxy passes on, or send a token.
+- The checks do not protect the API from other users and programs that can reach it. Only `required` does.
 
 ### Scopes
 
@@ -117,7 +136,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 
 - Deleting a runner, changing a pool and revoking a token return `204 No Content`.
 - Errors are JSON, such as `{"error":"Runner not found"}`. Unknown paths, unsupported methods and errors while collecting metrics return plain text.
-- `401 Unauthorized` means that the token is missing, unknown, revoked or expired. `403 Forbidden` means that it is valid, but does not have the [scope](#scopes) that the request needs.
+- `401 Unauthorized` means that the token is missing, unknown, revoked or expired. `403 Forbidden` means that it is valid, but does not have the [scope](#scopes) that the request needs, or that a [request without a token](#requests-without-a-token) is not allowed. The error says which.
 - Enabling or disabling a pool that does not exist also returns `204`.
 - An invalid or negative `since` is ignored, and the default is used.
 
@@ -299,7 +318,7 @@ arvm_runners{pool="linux-runners",state="failed"} 0
 
 ### Scrape with Prometheus
 
-Create a token with only the `read` scope, as in [Use a token](#use-a-token), and save it in a file that Prometheus can read. In `none` and `optional` mode, you can leave out `authorization`.
+Create a token with only the `read` scope, as in [Use a token](#use-a-token), and save it in a file that Prometheus can read. In `none` and `optional` mode, you can leave out `authorization` if the target is `localhost`, an IP address or a name in [`api.allowed_hosts`](configuration.md#api).
 
 ```yaml
 scrape_configs:

@@ -180,6 +180,9 @@ type InstanceConfig struct {
 type APIConfig struct {
 	// Address and port
 	Listen string `yaml:"listen" toml:"listen" json:"listen" jsonschema:"default=127.0.0.1:8443"`
+	// Names that requests without a token can use to reach the API over HTTP,
+	// besides IP addresses and localhost
+	AllowedHosts []string `yaml:"allowed_hosts" toml:"allowed_hosts" json:"allowed_hosts" jsonschema:"pattern=^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$,example=runner-host"`
 	// Authentication of API requests
 	Auth AuthConfig `yaml:"auth" toml:"auth" json:"auth"`
 	// HTTPS
@@ -341,6 +344,9 @@ func (c *Config) setDefaults() {
 // runnerVersionPattern keeps the version safe to use in the install script.
 var runnerVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
+// hostNamePattern matches a host name without a scheme, port or path.
+var hostNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
+
 // Validate checks the configuration for errors.
 func (c *Config) Validate() error {
 	if err := c.validateProviders(); err != nil {
@@ -421,6 +427,11 @@ func (c *Config) Validate() error {
 
 	if c.API.Auth.Mode != "none" && c.API.Auth.Mode != "optional" && c.API.Auth.Mode != "required" {
 		return fmt.Errorf("api.auth.mode must be 'none', 'optional', or 'required'")
+	}
+	for _, name := range c.API.AllowedHosts {
+		if !hostNamePattern.MatchString(name) {
+			return fmt.Errorf("api.allowed_hosts must have host names without a scheme, port, path or *, got %q", name)
+		}
 	}
 
 	if c.Logging.RunnerLogs.RetentionDays < 0 {

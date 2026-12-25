@@ -86,7 +86,7 @@ func TestGetRunnerLogs(t *testing.T) {
 				continue
 			}
 			w := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/runners/r1/logs"+query, nil))
+			srv.Handler().ServeHTTP(w, newRequest(http.MethodGet, "/api/v1/runners/r1/logs"+query, nil))
 			if want := "[runner] <script>hello</script>?[31m\n"; w.Code != http.StatusOK || w.Body.String() != want {
 				t.Errorf("%s%s: expected %q, got %d, %q", when, query, want, w.Code, w.Body)
 			}
@@ -104,7 +104,7 @@ func TestGetRunnerLogs_NotFound(t *testing.T) {
 	srv, _, _ := setupLogs(t)
 	for _, query := range []string{"", "?follow=true"} {
 		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/runners/unknown/logs"+query, nil))
+		srv.Handler().ServeHTTP(w, newRequest(http.MethodGet, "/api/v1/runners/unknown/logs"+query, nil))
 		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Runner not found") {
 			t.Errorf("%q: expected 404, got %d, %s", query, w.Code, w.Body)
 		}

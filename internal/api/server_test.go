@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -70,6 +71,13 @@ func setupTestServerWith(t *testing.T, change func(*config.APIConfig)) (*Server,
 	return srv, s
 }
 
+// newRequest is httptest.NewRequest with a host that needs no token.
+func newRequest(method, path string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, path, body)
+	r.Host = "localhost"
+	return r
+}
+
 func TestHealthEndpoint(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
@@ -83,7 +91,7 @@ func TestHealthEndpoint(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			req := newRequest(http.MethodGet, tt.path, nil)
 			w := httptest.NewRecorder()
 
 			srv.Handler().ServeHTTP(w, req)
@@ -108,7 +116,7 @@ func TestListRunners(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/runners", nil)
+	req := newRequest(http.MethodGet, "/api/v1/runners", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -122,7 +130,7 @@ func TestListRunners_WithFilters(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/runners?pool=test-pool&state=idle", nil)
+	req := newRequest(http.MethodGet, "/api/v1/runners?pool=test-pool&state=idle", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -136,7 +144,7 @@ func TestGetRunner_NotFound(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/runners/nonexistent", nil)
+	req := newRequest(http.MethodGet, "/api/v1/runners/nonexistent", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -150,7 +158,7 @@ func TestListPools(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/pools", nil)
+	req := newRequest(http.MethodGet, "/api/v1/pools", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -173,7 +181,7 @@ func TestGetPoolStatus(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/pools/test-pool/status", nil)
+	req := newRequest(http.MethodGet, "/api/v1/pools/test-pool/status", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -187,7 +195,7 @@ func TestGetPoolStatus_NotFound(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/pools/nonexistent/status", nil)
+	req := newRequest(http.MethodGet, "/api/v1/pools/nonexistent/status", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -201,7 +209,7 @@ func TestEnablePool(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/pools/test-pool/enable", nil)
+	req := newRequest(http.MethodPost, "/api/v1/pools/test-pool/enable", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -215,7 +223,7 @@ func TestDisablePool(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/pools/test-pool/disable", nil)
+	req := newRequest(http.MethodPost, "/api/v1/pools/test-pool/disable", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -264,7 +272,7 @@ func TestListJobs(t *testing.T) {
 		QueuedAt:    time.Now(),
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/jobs?since=1h", nil)
+	req := newRequest(http.MethodGet, "/api/v1/jobs?since=1h", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -278,7 +286,7 @@ func TestListJobs_WithPoolFilter(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/jobs?since=24h&pool=test-pool", nil)
+	req := newRequest(http.MethodGet, "/api/v1/jobs?since=24h&pool=test-pool", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)
@@ -317,7 +325,7 @@ func TestListJobs_Since(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.since, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/jobs?since="+tt.since, nil))
+			srv.Handler().ServeHTTP(w, newRequest(http.MethodGet, "/api/v1/jobs?since="+tt.since, nil))
 			if w.Code != http.StatusOK {
 				t.Fatalf("Expected 200, got %d", w.Code)
 			}
@@ -336,7 +344,7 @@ func TestListJobs_Since(t *testing.T) {
 func getKeys(t *testing.T, srv *Server, path string) [][]string {
 	t.Helper()
 	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+	srv.Handler().ServeHTTP(w, newRequest(http.MethodGet, path, nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("Expected 200, got %d", w.Code)
 	}
@@ -434,7 +442,7 @@ func TestEmptyLists(t *testing.T) {
 
 	for _, path := range []string{"/api/v1/runners", "/api/v1/jobs"} {
 		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		srv.Handler().ServeHTTP(w, newRequest(http.MethodGet, path, nil))
 		if got := strings.TrimSpace(w.Body.String()); got != "[]" {
 			t.Errorf("Expected [] from %s, got %s", path, got)
 		}
@@ -446,7 +454,7 @@ func TestAuthMiddleware_NoAuth(t *testing.T) {
 	defer s.Close()
 
 	// Health should work without auth
-	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req := newRequest(http.MethodGet, "/health", nil)
 	w := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(w, req)

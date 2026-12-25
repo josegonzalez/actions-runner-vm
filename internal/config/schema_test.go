@@ -138,7 +138,7 @@ func TestExampleConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	uncommented := commented.ReplaceAllString(string(data), "$1$2")
-	for _, text := range []string{"base_max_age", "kernel", "runtime", "private_key"} {
+	for _, text := range []string{"base_max_age", "allowed_hosts", "kernel", "runtime", "private_key"} {
 		if !regexp.MustCompile(`(?m)^ *` + text + `:`).MatchString(uncommented) {
 			t.Errorf("Expected %s to be uncommented", text)
 		}
@@ -568,6 +568,10 @@ func TestSchema_Enums(t *testing.T) {
 		if got, want := schema["pattern"], "^$|"+runnerVersionPattern.String(); got != want {
 			t.Errorf("Expected the pattern %q of Validate, got %q", want, got)
 		}
+	}
+	hosts := schemaAt("#/properties/api/properties/allowed_hosts/items").(map[string]any)
+	if got, want := hosts["pattern"], hostNamePattern.String(); got != want {
+		t.Errorf("Expected the pattern %q of Validate, got %q", want, got)
 	}
 }
 

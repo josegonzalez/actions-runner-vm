@@ -150,11 +150,25 @@ type errorPage struct {
 	Status  int
 	Title   string
 	Message string
+	// SignIn links to the sign-in page instead of the overview
+	SignIn bool
 }
 
 // renderError writes an error page.
 func (d *Dashboard) renderError(w http.ResponseWriter, r *http.Request, status int, title, message string) {
 	d.render(w, r, status, "error", title, "", errorPage{Status: status, Title: title, Message: message})
+}
+
+// hostError answers 403 to a request that has to sign in or use another name
+// for the server: a page, or for htmx a flash message.
+func (d *Dashboard) hostError(w http.ResponseWriter, r *http.Request, message string) {
+	if isHTMX(r) {
+		setFlashTrigger(w, message)
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	const title = "Not allowed"
+	d.render(w, r, http.StatusForbidden, "error", title, "", errorPage{Status: http.StatusForbidden, Title: title, Message: message, SignIn: true})
 }
 
 // serverError answers 500: a page, or for htmx a flash message.

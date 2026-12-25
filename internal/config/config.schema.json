@@ -853,6 +853,20 @@
             "null"
           ]
         },
+        "allowed_hosts": {
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
+            "examples": [
+              "runner-host"
+            ]
+          },
+          "description": "Names that requests without a token can use to reach the API over HTTP, besides IP addresses and localhost.",
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "auth": {
           "properties": {
             "mode": {

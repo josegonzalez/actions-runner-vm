@@ -95,7 +95,7 @@ func createToken(t *testing.T, s *store.Store, scopes ...string) (*store.Token, 
 
 // send makes a request. An empty token sends no Authorization header.
 func send(srv *Server, method, path, token, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req := newRequest(method, path, strings.NewReader(body))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -262,7 +262,7 @@ func TestExtractToken(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req := newRequest(http.MethodGet, "/", nil)
 		if tt.header != "" {
 			req.Header.Set("Authorization", tt.header)
 		}

@@ -51,7 +51,7 @@ func withHeader(name, value string) option {
 // visit makes a dashboard request with the session cookie secret, unless it is
 // empty. POSTs are forms from the same origin.
 func visit(srv *Server, method, path, secret, body string, options ...option) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req := newRequest(method, path, strings.NewReader(body))
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -528,7 +528,7 @@ func TestDashboard_CrossSite(t *testing.T) {
 	rejected := map[string][]option{
 		"cross-site":   {withHeader("Sec-Fetch-Site", "cross-site")},
 		"other origin": {crossSite, withHeader("Origin", "http://evil.example")},
-		"https origin": {crossSite, withHeader("Origin", "https://example.com")},
+		"https origin": {crossSite, withHeader("Origin", "https://localhost")},
 		"no headers":   {crossSite},
 	}
 	for name, options := range rejected {
@@ -544,7 +544,7 @@ func TestDashboard_CrossSite(t *testing.T) {
 	}
 
 	checkStatus(t, visit(srv, http.MethodPost, path, "", ""), http.StatusSeeOther, "/pools")
-	checkStatus(t, visit(srv, http.MethodPost, path, "", "", crossSite, withHeader("Origin", "http://example.com")), http.StatusSeeOther, "/pools")
+	checkStatus(t, visit(srv, http.MethodPost, path, "", "", crossSite, withHeader("Origin", "http://localhost")), http.StatusSeeOther, "/pools")
 }
 
 // validConfig passes Validate.

@@ -135,6 +135,7 @@ func (s *Server) setupDashboard() {
 		RunnerMgr:  func() *runner.Manager { return s.runnerMgr },
 		Mode:       func() string { return s.cfg.Auth.Mode },
 		TLS:        func() bool { return s.cfg.TLS.Enabled },
+		CheckHost:  s.checkHost,
 		Log:        s.log,
 	})
 	if err != nil {

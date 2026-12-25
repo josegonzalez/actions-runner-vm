@@ -43,7 +43,10 @@ type Deps struct {
 	Mode func() string
 	// TLS reports whether the server serves HTTPS
 	TLS func() bool
-	Log *logging.Logger
+	// CheckHost returns why a request without a session is rejected because of
+	// the name in its Host header, or "" if it is not
+	CheckHost func(*http.Request) string
+	Log       *logging.Logger
 }
 
 // Dashboard serves the dashboard's pages and assets.
