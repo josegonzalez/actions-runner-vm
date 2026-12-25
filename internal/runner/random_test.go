@@ -262,6 +262,23 @@ func (w *world) RunnerExists(_ context.Context, name string) (bool, error) {
 	return ok, nil
 }
 
+func (w *world) RunnerConnection(_ context.Context, name string, _ int64) (types.Connection, error) {
+	if w.chance(8) {
+		return "", errGitHub
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, busy := w.jobs[name]
+	_, ok := w.registered[name]
+	switch {
+	case !ok || busy && !w.online[name]:
+		return types.ConnectionUnknown, nil
+	case w.online[name]:
+		return types.ConnectionOnline, nil
+	}
+	return types.ConnectionOffline, nil
+}
+
 func (w *world) RemoveUnlessBusy(_ context.Context, name string, _ int64) (types.Removal, error) {
 	w.pause()
 	if w.chance(5) {
@@ -404,8 +421,9 @@ func TestRandomEvents(t *testing.T) {
 			m.provisionSem = make(chan struct{}, 8)
 			m.logTimeout = 20 * time.Millisecond
 			m.earlyDeleteInterval = 3 * time.Millisecond
+			m.connectInterval = 5 * time.Millisecond
 			const limit = 40 * time.Millisecond
-			m.limits = limits{create: limit, ready: limit / 2, install: limit, remove: limit / 2, late: time.Hour}
+			m.limits = limits{create: limit, ready: limit / 2, install: limit, connect: limit, remove: limit / 2, late: time.Hour}
 			// Everything that failed is due at once
 			var ahead atomic.Int64
 			ahead.Store(int64(6 * time.Minute))
@@ -474,7 +492,7 @@ func TestRandomEvents(t *testing.T) {
 			if left, err := m.List("", ""); err != nil || len(left) > 0 || len(w.machines) > 0 {
 				t.Errorf("Expected nothing to be left, got %+v, %v, %v", left, w.machines, err)
 			}
-			if n := len(m.creating) + len(m.mayAppear) + len(m.deletions) + len(m.removals) + len(m.settingUp); n > 0 {
+			if n := len(m.creating) + len(m.mayAppear) + len(m.deletions) + len(m.removals) + len(m.settingUp) + len(m.notConnected); n > 0 {
 				t.Errorf("Expected nothing to be left in memory, got %d entries", n)
 			}
 			t.Logf("%d calls hung, %d instances appeared late, %d jobs started on runners that were not idle, %d runners deleted by hand",

@@ -45,7 +45,7 @@ func (tt *tracked) wantMessage(id, want string) {
 }
 
 func TestDefaultLimits(t *testing.T) {
-	want := limits{create: 30 * time.Minute, ready: 5 * time.Minute, install: 30 * time.Minute, remove: 5 * time.Minute, late: 30 * time.Minute}
+	want := limits{create: 30 * time.Minute, ready: 5 * time.Minute, install: 30 * time.Minute, connect: 2 * time.Minute, remove: 5 * time.Minute, late: 30 * time.Minute}
 	if got := newTracked(t).m.limits; got != want {
 		t.Errorf("Expected %+v, got %+v", want, got)
 	}
@@ -53,7 +53,7 @@ func TestDefaultLimits(t *testing.T) {
 
 func TestSetupLimits(t *testing.T) {
 	const limit = 50 * time.Millisecond
-	short := limits{create: long, ready: long, install: long, remove: long, late: long}
+	short := limits{create: long, ready: long, install: long, connect: long, remove: long, late: long}
 	for _, tc := range []struct {
 		name  string
 		setup func(tt *tracked)

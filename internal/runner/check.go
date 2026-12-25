@@ -49,6 +49,7 @@ func (m *Manager) check(ctx context.Context) {
 			m.checkRunning(ctx, r, down)
 		}
 	}
+	m.checkConnections(ctx, down)
 }
 
 // ask asks a provider about a runner like removeUnlessBusy, unless something else

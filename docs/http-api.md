@@ -289,7 +289,7 @@ Each line starts with where it comes from:
 | Source | Content |
 |--------|---------|
 | `setup` | Output of the scripts that install the Actions runner and, with `nested`, Docker. |
-| `error` | Why the runner could not be provisioned, or why its output could not be read. |
+| `error` | Why the runner could not be provisioned or did not connect, or why its output could not be read. |
 | `console` | Console log of the instance. Only stored when provisioning fails, and empty on Orbstack. |
 | `runner` | Output of the Actions runner. It has its own times. |
 
@@ -314,6 +314,8 @@ curl "http://localhost:8443/api/v1/runners?state=failed"
 ```
 
 The reason is in each runner's `error_message`. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone.
+
+The error `the runner did not connect to GitHub within 2m0s` means that the runner was started, but that GitHub [says it is offline](architecture.md#runners-that-do-not-connect). The lines that start with `[runner]` in its logs usually have the reason, such as a missing library or a network that does not reach GitHub.
 
 ## Metrics
 
@@ -458,8 +460,8 @@ Counters and histograms start at 0 when arvm starts:
 |--------|------|--------|-------------|
 | `arvm_jobs_completed_total` | Counter | `pool`, `result` | Jobs that completed on a runner. |
 | `arvm_job_duration_seconds` | Histogram | `pool` | Time from when a runner got a job until the job completed. |
-| `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Includes waiting for a [base](backends.md#cloning-runners-from-a-base) to be built. Only includes runners that started. |
-| `arvm_runner_provisioning_failures_total` | Counter | `pool`, `backend` | Runners that could not be provisioned. |
+| `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Includes waiting for a [base](backends.md#cloning-runners-from-a-base) to be built. Only includes runners that connected to GitHub or got a job, but not the time until then. Runners that are kept without a clear answer from GitHub are included too. |
+| `arvm_runner_provisioning_failures_total` | Counter | `pool`, `backend` | Runners that could not be provisioned, or that did not connect to GitHub. |
 | `arvm_base_builds_total` | Counter | `backend`, `result` | Builds of [bases](backends.md#cloning-runners-from-a-base) that runners are cloned from, including those in the background. `backend` is that of the runner that started the build. Only exists for backends with cloning. |
 | `arvm_api_requests_total` | Counter | `method`, `path`, `code` | Requests to this API and the [dashboard](dashboard.md) that ended. |
 | `arvm_api_request_duration_seconds` | Histogram | `method`, `path` | Time to answer requests to this API and the dashboard. Requests that follow logs are left out, since they take as long as the client wants. |

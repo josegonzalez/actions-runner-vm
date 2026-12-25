@@ -13,6 +13,8 @@ type GitHubClient interface {
 	RemoveUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error)
 	// RunnerExists reports whether GitHub still has a runner with this name.
 	RunnerExists(ctx context.Context, name string) (bool, error)
+	// RunnerConnection is as in connectionProvider.
+	RunnerConnection(ctx context.Context, name string, id int64) (types.Connection, error)
 }
 
 // Providers has the clients of the providers that are configured. The others are
@@ -40,6 +42,15 @@ type provider interface {
 	// disables reports whether RemoveUnlessBusy first disables the runner, which
 	// stays so after an error. It can take minutes then.
 	disables() bool
+}
+
+// connectionProvider is a provider that arvm can ask whether a runner is connected,
+// which costs a request of its own. Its runners only count as set up once they are.
+// Those of other providers do when their start script has ended.
+type connectionProvider interface {
+	// RunnerConnection only says that a runner is offline if the provider says that
+	// clearly, and that the runner has no job.
+	RunnerConnection(ctx context.Context, name string, id int64) (types.Connection, error)
 }
 
 type gitHubProvider struct{ GitHubClient }

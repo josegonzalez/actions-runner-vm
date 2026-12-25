@@ -531,6 +531,10 @@ func TestDatabaseRestore_Link(t *testing.T) {
 // goneRunners is a provider that knows no runners.
 type goneRunners struct{}
 
+func (goneRunners) RunnerConnection(context.Context, string, int64) (types.Connection, error) {
+	return types.ConnectionUnknown, nil
+}
+
 func (goneRunners) RemoveUnlessBusy(context.Context, string, int64) (types.Removal, error) {
 	return types.RemovalUnknown, nil
 }

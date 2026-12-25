@@ -303,6 +303,7 @@ func newBaseTest(t *testing.T, opts baseOptions) *baseTest {
 		ProvisionConcurrency: opts.concurrency,
 		BaseMaxAges:          opts.maxAges,
 	}, log)
+	bt.m.connectInterval = time.Millisecond
 	bt.m.bases.now = bt.now
 	bt.m.bases.limits.poll = time.Millisecond
 	return bt
