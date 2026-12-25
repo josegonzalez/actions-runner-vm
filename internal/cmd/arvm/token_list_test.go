@@ -20,15 +20,11 @@ import (
 // credentials, and returns its output.
 func listTokens(t *testing.T, dbPath string) (string, error) {
 	t.Helper()
-	cfgFile = filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(cfgFile, []byte("database:\n  path: "+dbPath+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	setConfigFlag(t, writeFile(t, databaseConfig(dbPath), t.TempDir(), "config.yaml"))
 
 	var out bytes.Buffer
 	tokenListCmd.SetOut(&out)
 	t.Cleanup(func() {
-		cfgFile = ""
 		tokenListCmd.SetOut(nil)
 	})
 	err := tokenListCmd.RunE(tokenListCmd, nil)
@@ -95,6 +91,7 @@ func TestTokenList_WhileServerRuns(t *testing.T) {
 }
 
 func TestTokenList_Errors(t *testing.T) {
+	isolate(t)
 	dbPath := filepath.Join(t.TempDir(), "state.db")
 	if _, err := listTokens(t, dbPath); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Expected an error without a database, got %v", err)
@@ -103,7 +100,7 @@ func TestTokenList_Errors(t *testing.T) {
 		t.Errorf("Expected no database to be created, got %v", err)
 	}
 
-	cfgFile = ""
+	resetConfigFlag()
 	if err := tokenListCmd.RunE(tokenListCmd, nil); err == nil {
 		t.Error("Expected an error without a config file")
 	}

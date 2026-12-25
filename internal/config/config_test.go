@@ -734,8 +734,24 @@ pools:
 	}
 }
 
+// TestMain keeps the tests away from the configuration of the developer.
 func TestMain(m *testing.M) {
-	os.Exit(m.Run())
+	os.Exit(runIsolated(m))
+}
+
+func runIsolated(m *testing.M) int {
+	home, err := os.MkdirTemp("", "arvm-home")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(home) }()
+	// An empty variable counts as unset.
+	for name, value := range map[string]string{"HOME": home, "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""} {
+		if err := os.Setenv(name, value); err != nil {
+			panic(err)
+		}
+	}
+	return m.Run()
 }
 
 func TestValidateRunnerOptions(t *testing.T) {

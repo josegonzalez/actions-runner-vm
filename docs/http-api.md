@@ -41,7 +41,7 @@ Managing tokens needs a token with the `admin` scope in every mode, including `n
 The API cannot create the first token, because that needs an admin token. Create it on the host of the server instead, as the user that runs arvm. For the [systemd service](systemd.md):
 
 ```bash
-sudo -u arvm /usr/local/bin/arvm token create --config /etc/arvm/config.yaml --name admin --scope admin
+sudo -H -u arvm /usr/local/bin/arvm token create --config /etc/arvm/config.yaml --name admin --scope admin
 ```
 
 Example output:
@@ -55,8 +55,10 @@ Save this token - it will not be shown again.
 - The server can be running or stopped, and does not need a restart.
 - Prefer running it as the server's user. If you run it as root and the directory that holds the database belongs to another user, the database files it creates are given to that user and the directory's group, so the server can still write to them. Files that already existed keep their owner. That directory must already exist, since arvm cannot tell who should own it otherwise: create it with the right owner, or run the command as the server's user. `arvm token list` does the same for the files it creates.
 - A relative `data_dir` or `database.path` is relative to the current directory, so run the command from the directory where you start the server.
+- Without `--config`, the command must run with the same `HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` as the server, since they decide which [configuration and database](configuration.md#data-directory) it uses. Otherwise, pass `--config` and set an absolute `data_dir`.
+- A configuration that root uses should set an absolute `data_dir`, and you should use `sudo -H` when you type the command yourself. Sudoers rules should pass `--config` and set `always_set_home`, and must not keep `XDG_CONFIG_HOME` or `XDG_DATA_HOME` or allow `SETENV`. Otherwise the user who calls `sudo` can [choose the configuration or database](configuration.md#data-directory).
 
-arvm only stores a hash of each token, so a lost token cannot be shown again. Create a new one and revoke the old one by its ID. To find the ID, list the tokens on the host with `arvm token list`, which takes the same `--config` and also works while the server runs, or with an admin token through [`arvmctl token list`](command-reference.md#tokens) or `GET /api/v1/tokens`. Neither shows the tokens themselves. See [Token fields](#token-fields).
+arvm only stores a hash of each token, so a lost token cannot be shown again. Create a new one and revoke the old one by its ID. To find the ID, list the tokens on the host with `arvm token list`, which finds its configuration in the same way and also works while the server runs, or with an admin token through [`arvmctl token list`](command-reference.md#tokens) or `GET /api/v1/tokens`. Neither shows the tokens themselves. See [Token fields](#token-fields).
 
 ### Use a token
 

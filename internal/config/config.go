@@ -26,6 +26,10 @@ type Config struct {
 	API      APIConfig       `yaml:"api" toml:"api" json:"api"`
 	Database DatabaseConfig  `yaml:"database" toml:"database" json:"database"`
 	Logging  LoggingConfig   `yaml:"logging" toml:"logging" json:"logging"`
+
+	// createDataDir is set if data_dir defaults to the user's data directory
+	// and something is kept in it
+	createDataDir bool
 }
 
 // GlobalConfig contains global settings.
@@ -136,6 +140,8 @@ type RetentionConfig struct {
 var ErrUnsupportedFormat = errors.New("unsupported config format")
 
 // Load reads and parses a configuration file. Its extension gives the format.
+// If the file is in the user's config directory, data_dir defaults to the
+// user's data directory.
 func Load(path string) (*Config, error) {
 	if path == "" {
 		return nil, fmt.Errorf("config path is required")
@@ -158,12 +164,32 @@ func Load(path string) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, ext)
 	}
-	return Parse(data, format)
+
+	cfg, err := decode(data, format)
+	if err != nil {
+		return nil, err
+	}
+	if inUserConfigDir(path) {
+		if err := cfg.setUserDataDir(); err != nil {
+			return nil, err
+		}
+	}
+	cfg.setDefaults()
+	return cfg, nil
 }
 
 // Parse parses a configuration in the format yaml, toml or json, and sets the
 // defaults. It reads no files.
 func Parse(data []byte, format string) (*Config, error) {
+	cfg, err := decode(data, format)
+	if err != nil {
+		return nil, err
+	}
+	cfg.setDefaults()
+	return cfg, nil
+}
+
+func decode(data []byte, format string) (*Config, error) {
 	cfg := &Config{}
 	switch format {
 	case "yaml":
@@ -181,8 +207,6 @@ func Parse(data []byte, format string) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, format)
 	}
-
-	cfg.setDefaults()
 	return cfg, nil
 }
 
@@ -191,7 +215,7 @@ func (c *Config) setDefaults() {
 		c.Global.LogLevel = "info"
 	}
 	if c.Global.DataDir == "" {
-		c.Global.DataDir = "/var/lib/arvm"
+		c.Global.DataDir = defaultDataDir
 	}
 	if c.Global.MaxConcurrentRunners == 0 {
 		c.Global.MaxConcurrentRunners = 50
@@ -225,7 +249,7 @@ func (c *Config) setDefaults() {
 	}
 	for i := range c.Backends {
 		b := &c.Backends[i]
-		if b.Type != "firecracker" || b.Settings["data_dir"] != "" {
+		if !b.usesDataDir() {
 			continue
 		}
 		if b.Settings == nil {

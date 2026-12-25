@@ -3,7 +3,6 @@ package arvm
 import (
 	"bytes"
 	"errors"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,16 +15,13 @@ import (
 // credentials, and returns its output.
 func createToken(t *testing.T, dbPath, name string, scopes []string) (string, error) {
 	t.Helper()
-	cfgFile = filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(cfgFile, []byte("database:\n  path: "+dbPath+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	setConfigFlag(t, writeFile(t, databaseConfig(dbPath), t.TempDir(), "config.yaml"))
 	tokenName, tokenScopes = name, scopes
 
 	var out bytes.Buffer
 	tokenCreateCmd.SetOut(&out)
 	t.Cleanup(func() {
-		cfgFile, tokenName, tokenScopes = "", "", []string{store.ScopeRead}
+		tokenName, tokenScopes = "", []string{store.ScopeRead}
 		tokenCreateCmd.SetOut(nil)
 	})
 	err := tokenCreateCmd.RunE(tokenCreateCmd, nil)
@@ -78,6 +74,7 @@ func TestTokenCreate_WhileServerRuns(t *testing.T) {
 }
 
 func TestTokenCreate_Errors(t *testing.T) {
+	isolate(t)
 	out, err := createToken(t, filepath.Join(t.TempDir(), "state.db"), "ci", []string{"root"})
 	if !errors.Is(err, store.ErrInvalidScopes) {
 		t.Errorf("Expected ErrInvalidScopes, got %v", err)
@@ -90,7 +87,7 @@ func TestTokenCreate_Errors(t *testing.T) {
 		t.Error("Expected an error if the data directory does not exist")
 	}
 
-	cfgFile = ""
+	resetConfigFlag()
 	if err := tokenCreateCmd.RunE(tokenCreateCmd, nil); err == nil {
 		t.Error("Expected an error without a config file")
 	}

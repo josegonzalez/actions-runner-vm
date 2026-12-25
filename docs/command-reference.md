@@ -16,7 +16,7 @@ Run `arvm` on the machine that has access to your backends.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config`, `-c` | None | Path to the configuration file. `serve`, `token create` and `token list` fail without it, because no location is searched by default. |
+| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `token create` and `token list`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
 | `--name`, `-n` | None | Name of the token, for `token create`. |
 | `--scope` | `read` | What the token [allows](http-api.md#scopes), for `token create`: `read`, `write` or `admin`. |
 | `--version`, `-v` | | Same as `arvm version`. |
