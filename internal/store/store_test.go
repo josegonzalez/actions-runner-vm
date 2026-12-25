@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 )
 
 func TestNew(t *testing.T) {
@@ -535,6 +537,112 @@ func TestCleanupOldData_IncompleteJobs(t *testing.T) {
 	want := []string{"runner present", "may still run", "start unknown"}
 	if got := queryStrings(t, s, "SELECT job_name FROM jobs ORDER BY id"); !reflect.DeepEqual(got, want) {
 		t.Errorf("Expected %v, got %v", want, got)
+	}
+}
+
+func TestCleanupOldData_UnknownJobs(t *testing.T) {
+	s := newTestStore(t)
+	for name, days := range map[string]int{"recent": 4, "old": 31} {
+		mustExec(t, s, `INSERT INTO jobs (github_job_id, pool_id, job_name, runner_id, status, started_at) VALUES (1, 'p', ?, 'gone', 'unknown', ?)`,
+			name, time.Now().AddDate(0, 0, -days))
+	}
+	if err := s.CleanupOldData(context.Background(), 7, 30); err != nil {
+		t.Fatal(err)
+	}
+	if got := queryStrings(t, s, "SELECT job_name FROM jobs"); !reflect.DeepEqual(got, []string{"recent"}) {
+		t.Errorf("Expected only the recent job to be kept, got %v", got)
+	}
+}
+
+// Older versions deleted runners without changing their jobs.
+func TestNewLocked_JobsWithoutRunner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := s.CreateRunner(&Runner{ID: "present", Name: "present", State: "busy", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []struct {
+		runner, status string
+		completedAt    any
+	}{{"gone", "in_progress", nil}, {"present", "in_progress", nil}, {"gone", "completed", now}, {"gone", "queued", nil}} {
+		mustExec(t, s, `INSERT INTO jobs (github_job_id, pool_id, runner_id, status, completed_at) VALUES (1, 'p', ?, ?, ?)`, j.runner, j.status, j.completedAt)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(open func() (*Store, error), want ...string) {
+		t.Helper()
+		s, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if got := queryStrings(t, s, "SELECT status FROM jobs ORDER BY id"); !reflect.DeepEqual(got, want) {
+			t.Errorf("Expected %v, got %v", want, got)
+		}
+	}
+	// Commands that run next to the server change nothing
+	check(func() (*Store, error) { return New(path) }, "in_progress", "in_progress", "completed", "queued")
+	check(func() (*Store, error) { return NewLocked(path, logging.New("fatal")) }, "unknown", "in_progress", "completed", "queued")
+}
+
+// A command such as arvm token opens the database while something else writes to it.
+func TestNew_DoesNotWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES ('a', 'b', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	other, err := New(path)
+	if err != nil {
+		t.Fatalf("Expected no wait for the write lock, got %v", err)
+	}
+	other.Close()
+}
+
+// Both change together, or neither does.
+func TestDeleteRunner_Jobs(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now()
+	for _, id := range []string{"r1", "r2"} {
+		if err := s.CreateRunner(&Runner{ID: id, Name: id, State: "busy", CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `INSERT INTO jobs (github_job_id, pool_id, runner_id, status) VALUES (1, 'p', ?, 'in_progress')`, id)
+	}
+	mustExec(t, s, `CREATE TRIGGER refuse BEFORE DELETE ON runners BEGIN SELECT RAISE(FAIL, 'refused'); END`)
+	if err := s.DeleteRunner("r1"); err == nil {
+		t.Error("Expected an error")
+	}
+	statuses := func(want ...string) {
+		t.Helper()
+		if got := queryStrings(t, s, "SELECT status FROM jobs ORDER BY id"); !reflect.DeepEqual(got, want) {
+			t.Errorf("Expected %v, got %v", want, got)
+		}
+	}
+	statuses("in_progress", "in_progress")
+	mustExec(t, s, `DROP TRIGGER refuse`)
+	if err := s.DeleteRunner("r1"); err != nil {
+		t.Fatal(err)
+	}
+	statuses("unknown", "in_progress")
+	// Others still look for the end of the job
+	if jobs, err := s.ListUnfinishedJobs(""); err != nil || len(jobs) != 2 {
+		t.Errorf("Expected both jobs to be unfinished, got %v, %v", jobs, err)
 	}
 }
 

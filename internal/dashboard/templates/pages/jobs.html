@@ -32,7 +32,7 @@
 <td>{{template "job" .}}</td>
 <td>{{.PoolID}}</td>
 <td>{{if .RunnerID.String}}<a id="job-{{.ID}}-runner" class="font-monospace small" href="/runners/{{.RunnerID.String}}">{{.RunnerID.String}}</a>{{end}}</td>
-<td>{{if eq .Status "completed"}}<span class="badge tint-neutral">completed</span>{{else}}<span class="badge text-bg-primary">{{.Status}}</span>{{end}}</td>
+<td>{{if eq .Status "completed"}}<span class="badge tint-neutral">completed</span>{{else if eq .Status "unknown"}}<span class="badge tint-warn">unknown</span>{{else}}<span class="badge text-bg-primary">{{.Status}}</span>{{end}}</td>
 <td>{{with .Result.String}}<span class="badge {{if eq . "succeeded"}}tint-ok{{else if eq . "failed"}}tint-danger{{else}}tint-warn{{end}}">{{.}}</span>{{end}}</td>
 <td class="text-nowrap">{{time .QueuedAt}}</td>
 <td class="text-nowrap">{{time .CompletedAt.Time}}</td>

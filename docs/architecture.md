@@ -121,6 +121,12 @@ Instances are deleted in the background, at most five at a time for each backend
 
 If creating an instance is stopped at its time limit, the backend may still go on with it, for example with the download of an image. If the instance does not exist by then, arvm keeps looking for it for 30 minutes, or until arvm is restarted. Until then, its runner stays listed and counts towards the limits. This does not apply to Firecracker, which creates its VMs without a server.
 
+### Jobs without an end
+
+GitHub tells arvm in a message that a job is over. If arvm misses it, for example since it was stopped, the runner of the job is deleted once GitHub no longer knows it. The job then gets the status `unknown`, without a result or an end, since arvm does not guess them. Look at the run on GitHub for the result. If the message still arrives later, the job becomes `completed` as usual. If the job starts again on another runner, it becomes `in_progress` again. For Gitea, whose job IDs can repeat, that is listed as another job.
+
+At startup, jobs that are `in_progress` but have no runner anymore also become `unknown`. The [retention](configuration.md#storage) applies to them as to other jobs, but counts from when the job started, and is at least 5 days.
+
 ### After a change of the GitHub server
 
 Another GitHub server does not know the existing runners. arvm would take them for done, and delete them during their jobs. It therefore remembers the server that its runners belong to. If `github.api_url` names another one, arvm exits at startup, before it changes anything, until the runners are gone. `failed` runners whose instance is deleted do not count. See [Changing the server](configuration.md#changing-the-server) for the steps.

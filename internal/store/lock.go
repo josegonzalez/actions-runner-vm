@@ -107,6 +107,10 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 		return nil, errors.Join(err, lock.Release())
 	}
 	s.lock = lock
+	// Only the server does this. Commands also open its database while it runs
+	if err := s.markJobsWithoutRunner(); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
 	return s, nil
 }
 
