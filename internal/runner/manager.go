@@ -73,6 +73,8 @@ type Options struct {
 	RunnerVersion string
 	// GiteaRunnerVersion is the gitea-runner version to install.
 	GiteaRunnerVersion string
+	// JobLogDetails shows a runner's pool and image in the log of its job on GitHub.
+	JobLogDetails bool
 	// ProvisionConcurrency limits how many runners are provisioned at once.
 	ProvisionConcurrency int
 	// LogTimeout limits how long reading logs from an instance may take.
@@ -112,6 +114,7 @@ type Manager struct {
 	log                *logging.Logger
 	runnerVersion      string
 	giteaRunnerVersion string
+	jobLogDetails      bool
 	provisionSem       chan struct{}
 	logTimeout         time.Duration
 	followEvery        time.Duration
@@ -186,6 +189,7 @@ func NewManager(
 		log:                log,
 		runnerVersion:      opts.RunnerVersion,
 		giteaRunnerVersion: opts.GiteaRunnerVersion,
+		jobLogDetails:      opts.JobLogDetails,
 		provisionSem:       make(chan struct{}, max(1, opts.ProvisionConcurrency)),
 		logTimeout:         opts.LogTimeout,
 		followEvery:        opts.FollowInterval,
@@ -625,6 +629,12 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return fmt.Errorf("failed to install runner: %w", limit(err))
 	}
 
+	// Only GitHub's runner reads the file
+	var startArgs []string
+	if m.jobLogDetails && p.Provider != config.ProviderGitea {
+		startArgs = []string{setupInfo(p.Name, b.Type(), p.Instance.Image)}
+	}
+
 	// Register last, since GitHub expects the runner to connect soon after
 	register := func(ctx context.Context) (*types.JITConfig, error) { return jit(ctx, name) }
 	var jitConfig *types.JITConfig
@@ -654,7 +664,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return err
 	}
 
-	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded); err != nil {
+	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded, startArgs...); err != nil {
 		// Its output can contain the JIT config, which is forgotten if the runner
 		// has been deleted since
 		err = m.limitError(ctx, limited, m.limits.install, id, err, secrets...)
@@ -816,7 +826,9 @@ const runnerLogPath = "/var/log/arvm-runner.log"
 // startScript starts the runner in the background. It reads the JIT config from
 // stdin to keep it out of process arguments. The runner's output goes to a file
 // so that exec transports such as SSH return instead of waiting on the runner.
-// The runner also starts if that file cannot be written.
+// The runner also starts if that file cannot be written. If the script has an
+// argument, it is written to .setup_info, which the runner prints in the log of its
+// job. The runner starts without that too.
 const startScript = `#!/bin/bash
 set -e
 read -r ACTIONS_RUNNER_INPUT_JITCONFIG
@@ -825,11 +837,19 @@ export RUNNER_ALLOW_RUNASROOT=1
 RUNNER_LOG=` + runnerLogPath + `
 { : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
 cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
+if [ -n "$1" ]; then
+  { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
+fi
 nohup ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
-func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig string) error {
-	result, err := b.Exec(ctx, instanceID, []string{"bash", "-c", sw.start}, strings.NewReader(strings.TrimSuffix(jitConfig, "\n")+"\n"))
+// startRunner runs a start script. args are its arguments.
+func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig string, args ...string) error {
+	cmd := []string{"bash", "-c", sw.start}
+	if len(args) > 0 {
+		cmd = append(append(cmd, "start"), args...)
+	}
+	result, err := b.Exec(ctx, instanceID, cmd, strings.NewReader(strings.TrimSuffix(jitConfig, "\n")+"\n"))
 	if err != nil {
 		return fmt.Errorf("start script failed: %w", err)
 	}

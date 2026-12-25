@@ -7,6 +7,9 @@ global:
   max_concurrent_runners: 50  # maximum active runners across all pools
   dispatch_concurrency: 50    # runners provisioned concurrently
   # runner_version: 2.339.1   # overrides the Actions runner version arvm ships with
+  # Shows a runner's pool and image in the log of its job on GitHub. Everyone can
+  # read the logs of a public repository
+  # job_log_details: false
 
 github:
   app_id: 123456

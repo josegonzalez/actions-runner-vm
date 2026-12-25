@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
-const linkToRun42 = `<a href="https://github.com/me/app/actions/runs/42" rel="noreferrer">build</a>`
+const linkToRun42 = `<a id="job-1" href="https://github.com/me/app/actions/runs/42" rel="noreferrer">build</a>`
 
 // setupLinks returns a server that links to github.com.
 func setupLinks(t *testing.T) (*Server, *store.Store) {
@@ -51,11 +52,11 @@ func TestDashboard_JobLinks(t *testing.T) {
 		{"no owner and repository", "", 42, "/", "build", "build"},
 		{"no owner", "", 42, "/app", "build", "build"},
 		{"another provider", "gitea", 42, "me/app", "build", "build"},
-		{"no name", "", 42, "me/app", "", `<a href="https://github.com/me/app/actions/runs/42" rel="noreferrer">7</a>`},
+		{"no name", "", 42, "me/app", "", `<a id="job-1" href="https://github.com/me/app/actions/runs/42" rel="noreferrer">7</a>`},
 		{"HTML in the repository", "", 42, `me/app"><script>`, "build",
-			`<a href="https://github.com/me/app%22%3E%3Cscript%3E/actions/runs/42" rel="noreferrer">build</a>`},
+			`<a id="job-1" href="https://github.com/me/app%22%3E%3Cscript%3E/actions/runs/42" rel="noreferrer">build</a>`},
 		{"HTML in the name", "", 42, "me/app", "</a><script>",
-			`<a href="https://github.com/me/app/actions/runs/42" rel="noreferrer">&lt;/a&gt;&lt;script&gt;</a>`},
+			`<a id="job-1" href="https://github.com/me/app/actions/runs/42" rel="noreferrer">&lt;/a&gt;&lt;script&gt;</a>`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, s := setupLinks(t)
@@ -70,6 +71,12 @@ func TestDashboard_JobLinks(t *testing.T) {
 
 func TestDashboard_RunnerJob(t *testing.T) {
 	srv, s := setupLinks(t)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := s.DB().Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const label = `<dt class="col-sm-3">Current job</dt><dd class="col-sm-9">`
 	createRunner(t, s, "r1", "test-pool", "idle")
 	check := func(want string) {
@@ -79,39 +86,83 @@ func TestDashboard_RunnerJob(t *testing.T) {
 		checkBody(t, w, label+want+"</dd>")
 	}
 
-	// Another job without an ID must not count as the job of an idle runner
+	// A job without an ID must not count as the job of an idle runner
 	addJob(t, s, "", 0, 41, "me/app", "other")
+	exec("UPDATE jobs SET runner_id = 'r1'")
 	check("")
 
-	if _, err := s.DB().Exec("UPDATE runners SET state = 'busy', current_job_id = 7 WHERE id = 'r1'"); err != nil {
-		t.Fatal(err)
-	}
+	exec("UPDATE runners SET state = 'busy', current_job_id = 7 WHERE id = 'r1'")
 	check("7")
 	addJob(t, s, "gitea", 7, 43, "me/other", "other")
+	exec("UPDATE jobs SET runner_id = 'r1'")
 	check("7")
 	addJob(t, s, "", 7, 42, "me/app", "build")
-	addJob(t, s, "gitea", 7, 43, "me/other", "other")
-	check(linkToRun42)
+	check("7")
+	exec("UPDATE jobs SET runner_id = 'r2' WHERE job_name = 'build'")
+	check("7")
+	exec("UPDATE jobs SET runner_id = 'r1' WHERE job_name = 'build'")
+	check(strings.Replace(linkToRun42, "job-1", "job-3", 1))
 
 	// The runner of another provider has the job of that one
-	if _, err := s.DB().Exec("UPDATE runners SET provider = 'gitea'"); err != nil {
-		t.Fatal(err)
-	}
+	exec("UPDATE runners SET provider = 'gitea'")
 	check("other")
-	if _, err := s.DB().Exec("UPDATE runners SET provider = 'github'"); err != nil {
-		t.Fatal(err)
-	}
+	exec("UPDATE runners SET provider = 'github'")
 
 	// Without a run ID, the name has no link
-	if _, err := s.DB().Exec("UPDATE jobs SET github_run_id = NULL"); err != nil {
-		t.Fatal(err)
-	}
+	exec("UPDATE jobs SET github_run_id = NULL")
 	check("build")
 
-	if _, err := s.DB().Exec("DROP TABLE jobs"); err != nil {
+	exec("DROP TABLE jobs")
+	check("7")
+}
+
+// htmx only puts the focus back on an element with an id after it has reloaded a
+// table.
+func TestDashboard_TableIDs(t *testing.T) {
+	srv, s := setupLinks(t)
+	for i := range int64(3) {
+		addJob(t, s, "", 7+i, 42, "me/app", "build")
+	}
+	if _, err := s.DB().Exec("UPDATE jobs SET runner_id = 'r1'"); err != nil {
 		t.Fatal(err)
 	}
-	check("7")
+	createRunner(t, s, "r1", "test-pool", "busy")
+	createRunner(t, s, "r2", "old-pool", "idle")
+
+	control := regexp.MustCompile(`<(?:a|button) [^>]*>`)
+	withID := regexp.MustCompile(` id="([^"]+)"`)
+	for _, tt := range []struct {
+		path     string
+		disabled bool
+		want     int
+	}{
+		{"/jobs", false, 6},
+		{"/runners", false, 6},
+		{"/pools", false, 2},
+		{"/pools", true, 2},
+		{"/", false, 2},
+	} {
+		if tt.disabled {
+			if err := srv.poolMgr.Disable("test-pool"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		body := visit(srv, http.MethodGet, tt.path, "", "").Body.String()
+		_, table, _ := strings.Cut(body, "<tbody>")
+		table, _, _ = strings.Cut(table, "</tbody>")
+		controls := control.FindAllString(table, -1)
+		if len(controls) != tt.want {
+			t.Errorf("%s: expected %d links and buttons, got %q", tt.path, tt.want, controls)
+		}
+		for _, c := range controls {
+			id := withID.FindStringSubmatch(c)
+			if id == nil {
+				t.Errorf("%s: expected an id in %s", tt.path, c)
+			} else if n := strings.Count(body, id[0]); n != 1 {
+				t.Errorf("%s: expected the id %s once, got %d", tt.path, id[1], n)
+			}
+		}
+	}
 }
 
 func TestListJobs_RunURL(t *testing.T) {

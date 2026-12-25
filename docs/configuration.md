@@ -99,6 +99,32 @@ global:
 | `max_concurrent_runners` | `50` | Maximum runners across all pools. Jobs above the limit wait on GitHub. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
 | `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. |
+| `job_log_details` | `false` | Show the pool and the image of a runner in the [log of its job](#details-in-the-log-of-a-job) on GitHub. |
+
+### Details in the log of a job
+
+The log of a job on GitHub shows only the name of its runner. With `job_log_details: true`, the step "Set up job" also has a group `arvm` with the runner's pool and image:
+
+```
+arvm
+  Pool: linux-runners
+  Image: images:ubuntu/22.04
+```
+
+**Everyone can read the logs of a public repository.** arvm therefore leaves out what could name a host:
+
+| Backend | Configured image | Shown |
+|---------|------------------|-------|
+| All | A path that starts with `/`, `.` or `~`, or a name that ends in `.ext4` | No image |
+| `docker`, `firecracker` | `registry.example.com:5000/team/image:1` | `team/image:1`, without the registry |
+| `incus-vm`, `incus-container`, `lxd` | `pi1:base` | `base`, without the remote. `images`, `ubuntu`, `ubuntu-daily`, `ubuntu-minimal` and `ubuntu-minimal-daily` are public and stay. |
+| `orbstack` | `ubuntu:24.04` | `ubuntu:24.04` |
+
+arvm also shows no image if another registry can follow the first one, as in `proxy.example.com/registry.example.com/image`, if it is longer than 255 characters, or if it has other characters than letters, digits and `._-/:+`, except for a digest such as `@sha256:...`.
+
+The names of pools and the rest of an image's name are shown as they are, so check them before you turn this on. The runner's name has the pool's name in it in any case, but shortened if it is long.
+
+arvm writes the details to the file `.setup_info` in the runner's directory, and replaces one that the image already has. If that fails, the runner starts without them. Runners for Gitea do not show details.
 
 ### Old runner versions
 
@@ -170,7 +196,7 @@ github.api_url changed from github.com to github.example.com, but 2 runners stil
 
 Nothing is deleted then, and arvm starts again with the old address. Only the host and the port count, so another spelling of the same address is no change. A server with a new host name is another one for arvm, even if it knows the runners.
 
-**After an upgrade** from a version of arvm without this check, start arvm once with the old address before you change it. The first start stores the address that it finds, so arvm cannot notice a change that comes with the upgrade, and deletes runners that have a job.
+**After an upgrade** from a version of arvm without this check, start arvm once with the old address before you change it. The first start stores the address that it finds, so arvm cannot notice a change that comes with the upgrade. It then deletes runners that have a job, and jobs from before the change link to the new server, where the run is missing or another one.
 
 To change the server without losing jobs:
 
@@ -179,7 +205,7 @@ To change the server without losing jobs:
 3. Check in GitHub's list of runners that the idle ones have no job, and delete each with `arvmctl runner delete <runner-id>`. Deleting a runner stops its job.
 4. When `arvmctl runner list` shows no runners, stop arvm. Change `api_url`, the credentials and the scope, and start it again. That also enables the pools, except those with `enabled: false`.
 
-Jobs from before the change stay in the job list, but no longer link to their run.
+Jobs from before the change stay in the job list, but no longer link to their run. That stays so if you change the address back.
 
 If arvm restarts before the last step, the pools are enabled again. Set `enabled: false` for them to prevent that, and remove it in the last step.
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -136,6 +137,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	// Initialize runner manager
 	runnerMgr := runner.NewManager(s, coord, runner.Providers{GitHub: ghClient}, poolMgr, runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
+		JobLogDetails:        cfg.Global.JobLogDetails,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
 		BaseMaxAges:          baseMaxAges,
 		Metrics:              m,
@@ -255,12 +257,15 @@ func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 	if found && stored == server {
 		return nil
 	}
+	settings := map[string]string{store.SettingGitHubServer: server}
 	if found {
-		if err := saveLastOldJob(cfg, s); err != nil {
+		last, err := lastOldJob(cfg, s)
+		if err != nil {
 			return err
 		}
+		settings[settingLastOldJob] = strconv.FormatInt(last, 10)
 	}
-	if err := s.SetSetting(store.SettingGitHubServer, server); err != nil {
+	if err := s.SetSettings(settings); err != nil {
 		return fmt.Errorf("failed to save the GitHub server in the database: %w", err)
 	}
 	return nil

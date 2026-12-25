@@ -18,7 +18,7 @@
 
 {{define "pool-row" -}}
 <tr data-pool="{{.Config.Config.Name}}">
-<td><a href="/runners?pool={{.Config.Config.Name}}">{{.Config.Config.Name}}</a></td>
+<td><a id="pool-runners-{{.Config.Config.Name}}" href="/runners?pool={{.Config.Config.Name}}">{{.Config.Config.Name}}</a></td>
 <td>{{.Config.Config.Backend}}</td>
 <td class="font-monospace small">{{join .Config.Config.Labels ", "}}</td>
 <td>{{if .Config.Enabled}}<span class="badge tint-ok">enabled</span>{{else}}<span class="badge tint-warn">disabled</span>{{end}}</td>
@@ -27,9 +27,9 @@
 <td class="text-end text-nowrap">
 {{- if .CanWrite}}
 {{- if .Config.Enabled}}
-<form method="post" action="/pools/{{.Config.Config.Name}}/disable" hx-post="/pools/{{.Config.Config.Name}}/disable" hx-target="closest tr" hx-select="unset" hx-swap="outerHTML" class="m-0"><button type="submit" class="btn btn-sm btn-secondary" data-action="disable">Disable</button></form>
+<form method="post" action="/pools/{{.Config.Config.Name}}/disable" hx-post="/pools/{{.Config.Config.Name}}/disable" hx-target="closest tr" hx-select="unset" hx-swap="outerHTML" class="m-0"><button id="pool-change-{{.Config.Config.Name}}" type="submit" class="btn btn-sm btn-secondary" data-action="disable">Disable</button></form>
 {{- else}}
-<form method="post" action="/pools/{{.Config.Config.Name}}/enable" hx-post="/pools/{{.Config.Config.Name}}/enable" hx-target="closest tr" hx-select="unset" hx-swap="outerHTML" class="m-0"><button type="submit" class="btn btn-sm btn-secondary" data-action="enable">Enable</button></form>
+<form method="post" action="/pools/{{.Config.Config.Name}}/enable" hx-post="/pools/{{.Config.Config.Name}}/enable" hx-target="closest tr" hx-select="unset" hx-swap="outerHTML" class="m-0"><button id="pool-change-{{.Config.Config.Name}}" type="submit" class="btn btn-sm btn-secondary" data-action="enable">Enable</button></form>
 {{- end}}
 {{- end}}
 </td>

@@ -175,7 +175,7 @@ func (d *Dashboard) handleRunner(w http.ResponseWriter, r *http.Request) {
 	}
 	page := runnerPage{Runner: rn}
 	if rn.CurrentJobID != 0 {
-		job, err := d.deps.Store.GetJobByProviderID(rn.Provider, rn.CurrentJobID)
+		job, err := d.deps.Store.GetJobOfRunner(rn.Provider, rn.CurrentJobID, rn.ID)
 		if err != nil {
 			// The page still shows the job's number
 			d.deps.Log.Error().Err(err).Str("runner", rn.ID).Int64("job_id", rn.CurrentJobID).Msg("Failed to load the job of a runner")

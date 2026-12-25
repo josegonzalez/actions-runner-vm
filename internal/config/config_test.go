@@ -490,6 +490,9 @@ func TestSetDefaults(t *testing.T) {
 	if cfg.Global.DispatchConcurrency != 50 {
 		t.Errorf("Expected default dispatch_concurrency=50, got %d", cfg.Global.DispatchConcurrency)
 	}
+	if cfg.Global.JobLogDetails {
+		t.Error("Expected job_log_details to be off by default")
+	}
 	if cfg.API.Listen != "127.0.0.1:8443" {
 		t.Errorf("Expected default listen=127.0.0.1:8443, got %s", cfg.API.Listen)
 	}

@@ -56,6 +56,9 @@ type GlobalConfig struct {
 	// The Actions runner version to install, such as 2.339.1. Defaults to the
 	// version that this release of arvm ships with
 	RunnerVersion string `yaml:"runner_version" toml:"runner_version" json:"runner_version" jsonschema:"pattern=^\\d+\\.\\d+\\.\\d+$,example=2.339.1"`
+	// Show the pool and the image of a runner in the log of its job on GitHub.
+	// Everyone can read the logs of a public repository
+	JobLogDetails bool `yaml:"job_log_details" toml:"job_log_details" json:"job_log_details" jsonschema:"default=false"`
 }
 
 // GitHubConfig contains GitHub App authentication settings.
