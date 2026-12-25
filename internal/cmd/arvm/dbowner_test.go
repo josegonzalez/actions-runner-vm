@@ -33,10 +33,6 @@ func fakeOwnership(t *testing.T, euid int, owners map[string][2]int, chownErr er
 			*calls = append(*calls, chownCall{path, uid, gid})
 			return chownErr
 		},
-		fchown: func(f *os.File, uid, gid int) error {
-			*calls = append(*calls, chownCall{f.Name(), uid, gid})
-			return chownErr
-		},
 	}
 	t.Cleanup(func() { databaseOwnership = saved })
 	return calls

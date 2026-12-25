@@ -19,14 +19,12 @@ type dbOwnership struct {
 	geteuid func() int
 	owner   func(path string, fi fs.FileInfo) (uid, gid int, ok bool)
 	lchown  func(path string, uid, gid int) error
-	fchown  func(f *os.File, uid, gid int) error
 }
 
 var databaseOwnership = dbOwnership{
 	geteuid: os.Geteuid,
 	owner:   fileOwner,
 	lchown:  os.Lchown,
-	fchown:  (*os.File).Chown,
 }
 
 func fileOwner(_ string, fi fs.FileInfo) (int, int, bool) {

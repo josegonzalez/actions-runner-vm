@@ -54,28 +54,93 @@ type Contents struct {
 	// there is none.
 	Newest time.Time
 
-	runnerIDs map[string]bool
+	runners map[string]*Runner // By ID
+	valid   map[string]bool    // IDs of the valid tokens
 }
 
 // DatabaseFile returns the file that SQLite opens for a database path, without
-// options and symbolic links.
-func DatabaseFile(path string) (string, error) {
-	file, err := databaseFile(path)
+// options and symbolic links. The file does not need to exist, but its directory
+// does. visit is as for ResolvePath.
+func DatabaseFile(path string, visit func(path string, info fs.FileInfo) error) (string, error) {
+	file, err := withoutOptions(path)
 	if err != nil {
 		return "", err
 	}
 	if file == "" {
 		return "", errors.New("the database is only in memory, so it has no file")
 	}
-	return filepath.Abs(file)
+	return ResolvePath(file, visit)
+}
+
+// ResolvePath returns a path without symbolic links. The last part does not need
+// to exist. If visit is set, it is called for every directory that the system
+// looks into to find the file, starting with /, and then for the file, if it
+// exists. That includes the directories that have a link. An error of visit ends
+// the search.
+func ResolvePath(path string, visit func(path string, info fs.FileInfo) error) (string, error) {
+	if !filepath.IsAbs(path) {
+		dir, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = dir + "/" + path
+	}
+	if visit == nil {
+		visit = func(string, fs.FileInfo) error { return nil }
+	}
+	current := "/"
+	info, err := os.Lstat(current)
+	if err != nil {
+		return "", err
+	}
+	if err := visit(current, info); err != nil {
+		return "", err
+	}
+	links := 0
+	for parts := strings.Split(path, "/"); len(parts) > 0; {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			current = filepath.Dir(current)
+			continue
+		}
+		next := filepath.Join(current, part)
+		info, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) && len(parts) == 0 {
+			return next, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			if links++; links > maxLinks {
+				return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.ELOOP}
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return "", err
+			}
+			if filepath.IsAbs(target) {
+				current = "/"
+			}
+			parts = append(strings.Split(target, "/"), parts...)
+			continue
+		}
+		if err := visit(next, info); err != nil {
+			return "", err
+		}
+		current = next
+	}
+	return current, nil
 }
 
 // Backup writes a copy of the database file at path to target, which must not
 // exist. A server can use the database meanwhile, and nothing in it changes.
-// After an error, there is no target. If staged is set, SQLite writes to the
-// system's temporary directory first. That is needed as root if another user can
-// change the directory of target, and could otherwise redirect what is written.
-func Backup(ctx context.Context, path, target string, staged bool) (contents *Contents, size int64, err error) {
+// After an error, there is no target.
+func Backup(ctx context.Context, path, target string) (contents *Contents, size int64, err error) {
 	path, target, err = absolute(path, target)
 	if err != nil {
 		return nil, 0, err
@@ -83,13 +148,20 @@ func Backup(ctx context.Context, path, target string, staged bool) (contents *Co
 	if belongsTo(target, path) {
 		return nil, 0, fmt.Errorf("%s is a name that arvm needs for the database, so choose another one", target)
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("%s is not a regular file", path)
+	}
 	c, err := openConn(ctx, path, "mode=ro&_busy_timeout=5000")
 	if err != nil {
 		return nil, 0, readError(path, err)
 	}
 	defer c.close()
 
-	size, err = c.copyTo(ctx, target, staged, nil, func(copied *conn) (err error) {
+	size, err = c.copyTo(ctx, target, func(copied *conn) (err error) {
 		if err := copied.requireTables(ctx); err != nil {
 			return fmt.Errorf("%s is not a database of arvm: %w", path, err)
 		}
@@ -109,9 +181,10 @@ func absolute(a, b string) (string, string, error) {
 }
 
 // belongsTo reports whether file has one of the names that SQLite and arvm use
-// next to the database at path.
+// next to the database at path. The case does not matter, since it does not for
+// some file systems.
 func belongsTo(file, path string) bool {
-	suffix, ok := strings.CutPrefix(filepath.Base(file), filepath.Base(path))
+	suffix, ok := strings.CutPrefix(strings.ToLower(filepath.Base(file)), strings.ToLower(filepath.Base(path)))
 	if !ok || suffix != ".lock" && !slices.Contains(FileSuffixes, suffix) {
 		return false
 	}
@@ -183,8 +256,8 @@ func (c *conn) version(ctx context.Context) (n int64, err error) {
 
 // copyTo writes a consistent copy of the database to target, which must not
 // exist, with mode 0600. The copy gets its name once it is complete and passed
-// SQLite's check and the given one. own can change the owner of the file.
-func (c *conn) copyTo(ctx context.Context, target string, staged bool, own func(*os.File) error, check func(*conn) error) (size int64, err error) {
+// SQLite's check and the given one.
+func (c *conn) copyTo(ctx context.Context, target string, check func(*conn) error) (size int64, err error) {
 	// Nobody else can use the name from here on. O_EXCL does not follow links
 	var reserved fs.FileInfo
 	var placeholder *os.File
@@ -220,37 +293,15 @@ func (c *conn) copyTo(ctx context.Context, target string, staged bool, own func(
 	}
 	defer func() { err = withCleanup(err, tmp.discard()) }()
 
-	file := tmp.Name()
-	if staged {
-		dir, err := os.MkdirTemp("", "arvm-backup-")
-		if err != nil {
-			return 0, err
-		}
-		defer os.RemoveAll(dir)
-		file = filepath.Join(dir, "copy")
-	}
 	err = do("copy", func() error {
-		_, err := c.ExecContext(ctx, "VACUUM INTO ?", file)
+		_, err := c.ExecContext(ctx, "VACUUM INTO ?", tmp.Name())
 		return err
 	})
 	if err != nil {
-		if staged {
-			err = fmt.Errorf("failed to write to %s, set TMPDIR to use another directory: %w", filepath.Dir(file), err)
-		}
 		return 0, err
 	}
-	if err := do("check copy", func() error { return checkCopy(ctx, file, check) }); err != nil {
+	if err := do("check copy", func() error { return checkCopy(ctx, tmp.Name(), check) }); err != nil {
 		return 0, err
-	}
-	if staged {
-		if err := do("copy staged", func() error { return tmp.fill(ctx, file) }); err != nil {
-			return 0, err
-		}
-	}
-	if own != nil {
-		if err := do("own copy", func() error { return own(tmp.File) }); err != nil {
-			return 0, err
-		}
 	}
 	if err := do("sync copy", tmp.Sync); err != nil {
 		return 0, err
@@ -331,13 +382,8 @@ func createTemp(path string) (*tempFile, error) {
 }
 
 // fill writes the contents of another file to the file.
-func (t *tempFile) fill(ctx context.Context, from string) error {
-	f, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = io.Copy(t, contextReader{ctx, f})
+func (t *tempFile) fill(ctx context.Context, from io.Reader) error {
+	_, err := io.Copy(t, contextReader{ctx, from})
 	return err
 }
 
@@ -357,13 +403,55 @@ func (t *tempFile) rename(target string) error {
 	return nil
 }
 
-// discard closes the file, and removes it unless it was renamed.
-func (t *tempFile) discard() error {
-	t.Close()
-	if t.renamed {
+// link gives the file its final name, which must not exist, and keeps the
+// temporary one until discard.
+func (t *tempFile) link(target string) error {
+	info, err := t.Stat()
+	if err != nil {
+		return err
+	}
+	if now, err := os.Lstat(t.Name()); err != nil || !os.SameFile(info, now) {
+		return fmt.Errorf("another program replaced %s", t.Name())
+	}
+	err = os.Link(t.Name(), target)
+	if noLinks(err) {
+		if err := missing(target); err != nil {
+			return err
+		}
+		return t.rename(target)
+	}
+	return err
+}
+
+// noLinks reports whether an error means that a file system has no hard links.
+func noLinks(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS)
+}
+
+// missing returns an error if there is a file.
+func missing(path string) error {
+	_, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return os.Remove(t.Name())
+	if err != nil {
+		return err
+	}
+	return &fs.PathError{Op: "create", Path: path, Err: fs.ErrExist}
+}
+
+// discard closes the file and removes its temporary name, with what SQLite leaves
+// next to it if the disk is full.
+func (t *tempFile) discard() error {
+	t.Close()
+	var err error
+	for _, suffix := range FileSuffixes {
+		if suffix != "" || !t.renamed {
+			err = withCleanup(err, os.Remove(t.Name()+suffix))
+		}
+	}
+	return err
 }
 
 // contextReader stops reading when its context ends.
@@ -409,28 +497,80 @@ func (c *conn) checkIntegrity(ctx context.Context) error {
 	return nil
 }
 
-// schema returns the columns of each table, view and trigger. Names are in lower
-// case, since SQLite ignores the case.
-func (c *conn) schema(ctx context.Context) (map[string][]string, error) {
-	rows, err := c.QueryContext(ctx, `
-		SELECT lower(m.name), lower(COALESCE(c.name, '')) FROM sqlite_master m
-		LEFT JOIN pragma_table_xinfo(m.name) c ON m.type != 'trigger'
-		WHERE m.type != 'index' AND lower(substr(m.name, 1, 7)) != 'sqlite_'
-	`)
+// table describes a table, or something else that has a name like one.
+type table struct {
+	real    bool     // Neither a view, a virtual table nor a trigger
+	columns []string // In lower case, since SQLite ignores the case
+	indexes map[string]index
+}
+
+type index struct {
+	definition string
+	constraint bool // Belongs to a primary key or UNIQUE, and was not created alone
+}
+
+// schema returns the tables, views and triggers by their name in lower case. It
+// runs nothing that a view or virtual table defines.
+func (c *conn) schema(ctx context.Context) (map[string]*table, error) {
+	schema := map[string]*table{}
+	err := c.each(ctx, `
+		SELECT lower(name), type = 'table' AND rootpage > 0 AND sql LIKE 'CREATE TABLE%' FROM sqlite_master
+		WHERE type != 'index' AND lower(substr(name, 1, 7)) != 'sqlite_'
+	`, nil, func(rows *sql.Rows) error {
+		var name string
+		t := &table{indexes: map[string]index{}}
+		err := rows.Scan(&name, &t.real)
+		schema[name] = t
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	schema := map[string][]string{}
-	for rows.Next() {
-		var name, column string
-		if err := rows.Scan(&name, &column); err != nil {
+	for name, t := range schema {
+		if !t.real {
+			continue
+		}
+		err := c.each(ctx, `SELECT lower(name) || iif(hidden, ' (generated)', '') FROM pragma_table_xinfo(?)`, []any{name}, func(rows *sql.Rows) error {
+			var column string
+			err := rows.Scan(&column)
+			t.columns = append(t.columns, column)
+			return err
+		})
+		if err != nil {
 			return nil, err
 		}
-		schema[name] = append(schema[name], column)
+		err = c.each(ctx, `
+			SELECT lower(l.name), l.origin != 'c', concat_ws(' ', l."unique", l.partial, (
+				SELECT group_concat(concat_ws(' ', lower(COALESCE(x.name, '(expression)')), x.desc, lower(x.coll)), ', ' ORDER BY x.seqno)
+				FROM pragma_index_xinfo(l.name) x WHERE x.key
+			)) FROM pragma_index_list(?) l
+		`, []any{name}, func(rows *sql.Rows) error {
+			var name string
+			var i index
+			err := rows.Scan(&name, &i.constraint, &i.definition)
+			t.indexes[name] = i
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
-	return schema, rows.Err()
+	return schema, nil
+}
+
+// each calls scan for each row of a query.
+func (c *conn) each(ctx context.Context, query string, args []any, scan func(rows *sql.Rows) error) error {
+	rows, err := c.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func (c *conn) requireTables(ctx context.Context) error {
@@ -438,16 +578,17 @@ func (c *conn) requireTables(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, table := range requiredTables {
-		if schema[table] == nil {
-			return fmt.Errorf("it has no table %q", table)
+	for _, name := range requiredTables {
+		if t := schema[name]; t == nil || !t.real {
+			return fmt.Errorf("it has no table %q", name)
 		}
 	}
 	return nil
 }
 
 // requireKnownSchema returns an error if the database has something that this
-// version of arvm does not know.
+// version of arvm does not know. Tables, columns and indexes of older versions can
+// be missing, since the next start adds them.
 func (c *conn) requireKnownSchema(ctx context.Context) error {
 	known, err := currentSchema(ctx)
 	if err != nil {
@@ -458,13 +599,28 @@ func (c *conn) requireKnownSchema(ctx context.Context) error {
 		return err
 	}
 	const newer = "it is from a newer version of arvm or another program, since this version does not know"
-	for table, columns := range schema {
-		if known[table] == nil {
-			return fmt.Errorf("%s its table %q", newer, table)
+	for name, t := range schema {
+		want := known[name]
+		if want == nil {
+			return fmt.Errorf("%s its table %q", newer, name)
 		}
-		for _, column := range columns {
-			if !slices.Contains(known[table], column) {
-				return fmt.Errorf("%s the column %q of its table %q", newer, column, table)
+		if !t.real {
+			return fmt.Errorf("it is from another program, since its %q is not a table", name)
+		}
+		for _, column := range t.columns {
+			if !slices.Contains(want.columns, column) {
+				return fmt.Errorf("%s the column %q of its table %q", newer, column, name)
+			}
+		}
+		for i, got := range t.indexes {
+			if got != want.indexes[i] {
+				return fmt.Errorf("%s the index %q of its table %q", newer, i, name)
+			}
+		}
+		for i, index := range want.indexes {
+			// The next start cannot add these
+			if _, found := t.indexes[i]; index.constraint && !found {
+				return fmt.Errorf("it is from another program, since its table %q has no index %q", name, i)
 			}
 		}
 	}
@@ -472,17 +628,13 @@ func (c *conn) requireKnownSchema(ctx context.Context) error {
 }
 
 // currentSchema returns the schema of a new database.
-func currentSchema(ctx context.Context) (map[string][]string, error) {
-	dir, err := os.MkdirTemp("", "arvm-schema-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	s, err := New(filepath.Join(dir, "state.db"))
+func currentSchema(ctx context.Context) (map[string]*table, error) {
+	s, err := New(":memory:")
 	if err != nil {
 		return nil, err
 	}
 	defer s.Close()
+	// Each connection has its own database in memory, and the pool only has one
 	c, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -521,41 +673,53 @@ func (c *conn) contents(ctx context.Context) (*Contents, error) {
 		return nil, err
 	}
 	contents.Runners = len(runners)
-	contents.runnerIDs = make(map[string]bool, len(runners))
+	contents.runners = make(map[string]*Runner, len(runners))
 	for _, r := range runners {
-		contents.runnerIDs[r.ID] = true
+		contents.runners[r.ID] = r
 	}
 
-	// The same rules as for requests
-	tokens, err := (&Store{db: c.db}).ListTokens()
-	if err != nil {
-		return nil, err
-	}
-	contents.Tokens = len(tokens)
-	for _, t := range tokens {
-		if !t.Revoked && !t.Expired() {
-			contents.ValidTokens++
-		}
-	}
-	return contents, nil
+	contents.valid, contents.Tokens, err = c.validTokens(ctx)
+	contents.ValidTokens = len(contents.valid)
+	return contents, err
 }
 
-// runners returns the ID, name, backend, instance and state of each runner, by
-// name.
-func (c *conn) runners(ctx context.Context) ([]*Runner, error) {
-	rows, err := c.QueryContext(ctx, `SELECT id, name, backend_type, instance_id, state FROM runners ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var runners []*Runner
-	for rows.Next() {
-		r := &Runner{}
-		if err := rows.Scan(&r.ID, &r.Name, &r.BackendType, &r.InstanceID, &r.State); err != nil {
-			return nil, err
+// validTokens returns the IDs of the tokens that are neither revoked nor expired,
+// and the number of all tokens.
+func (c *conn) validTokens(ctx context.Context) (valid map[string]bool, all int, err error) {
+	valid = map[string]bool{}
+	err = c.each(ctx, `SELECT id, revoked, expires_at FROM api_tokens`, nil, func(rows *sql.Rows) error {
+		var t Token
+		err := rows.Scan(&t.ID, &t.Revoked, &t.ExpiresAt)
+		all++
+		if !t.Revoked && !t.Expired() {
+			valid[t.ID] = true
 		}
+		return err
+	})
+	return valid, all, err
+}
+
+// revokedTokens returns the IDs of the tokens that were revoked.
+func (c *conn) revokedTokens(ctx context.Context) (ids []string, err error) {
+	err = c.each(ctx, `SELECT id FROM api_tokens WHERE revoked`, nil, func(rows *sql.Rows) error {
+		var id string
+		err := rows.Scan(&id)
+		ids = append(ids, id)
+		return err
+	})
+	return ids, err
+}
+
+// runners returns the ID, name, backend, instance, ID at the provider and state of
+// each runner, by name.
+func (c *conn) runners(ctx context.Context) (runners []*Runner, err error) {
+	err = c.each(ctx, `
+		SELECT id, name, backend_type, instance_id, github_runner_id, state FROM runners ORDER BY name
+	`, nil, func(rows *sql.Rows) error {
+		r := &Runner{}
+		err := rows.Scan(&r.ID, &r.Name, &r.BackendType, &r.InstanceID, &r.GitHubRunnerID, &r.State)
 		runners = append(runners, r)
-	}
-	return runners, rows.Err()
+		return err
+	})
+	return runners, err
 }

@@ -99,6 +99,9 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkInterruptedRestore(path); err != nil {
+		return nil, errors.Join(err, lock.Release())
+	}
 	s, err := New(path)
 	if err != nil {
 		return nil, errors.Join(err, lock.Release())
@@ -156,24 +159,9 @@ func regularFile(f *os.File) (*os.File, error) {
 // all paths to it lead to the same lock. The file does not need to exist. It
 // returns no file for a database in memory.
 func databaseFile(path string) (string, error) {
-	// The driver takes what follows a question mark as options
-	if i := strings.IndexByte(path, '?'); i > 0 {
-		path = path[:i]
-	}
-	if path == ":memory:" || path == "file::memory:" {
-		return "", nil
-	}
-	if strings.HasPrefix(path, "file:") {
-		u, err := url.Parse(path)
-		if err != nil {
-			return "", err
-		}
-		path = u.Path
-		if u.Opaque != "" {
-			if path, err = url.PathUnescape(u.Opaque); err != nil {
-				return "", err
-			}
-		}
+	path, err := withoutOptions(path)
+	if err != nil || path == "" {
+		return "", err
 	}
 
 	// Links in the directory lead to the same lock file anyway
@@ -194,4 +182,27 @@ func databaseFile(path string) (string, error) {
 		path = target
 	}
 	return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.ELOOP}
+}
+
+// withoutOptions returns the path of the file in a database path, which can be a
+// link. It is empty for a database in memory.
+func withoutOptions(path string) (string, error) {
+	// The driver takes what follows a question mark as options
+	if i := strings.IndexByte(path, '?'); i > 0 {
+		path = path[:i]
+	}
+	if path == ":memory:" || path == "file::memory:" {
+		return "", nil
+	}
+	if !strings.HasPrefix(path, "file:") {
+		return path, nil
+	}
+	u, err := url.Parse(path)
+	if err != nil {
+		return "", err
+	}
+	if u.Opaque != "" {
+		return url.PathUnescape(u.Opaque)
+	}
+	return u.Path, nil
 }

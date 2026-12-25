@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -115,7 +116,7 @@ func newRestoreTest(t *testing.T, c restoreCase) *restoreTest {
 	if testBackup == nil {
 		source := filepath.Join(t.TempDir(), "source.db")
 		newDatabase(t, source, "restored")
-		if _, _, err := Backup(t.Context(), source, rt.backup, false); err != nil {
+		if _, _, err := Backup(t.Context(), source, rt.backup); err != nil {
 			t.Fatal(err)
 		}
 		var err error
@@ -155,7 +156,7 @@ func (rt *restoreTest) restore(ctx context.Context, opts RestoreOptions) (Restor
 		rt.Fatal(err)
 	}
 	if opts.Confirm == nil {
-		opts.Confirm = func(*Contents, LostRunners) (bool, error) { return true, nil }
+		opts.Confirm = func(*Contents, Changes) (bool, error) { return true, nil }
 	}
 	result, err := Restore(ctx, rt.path, lock, rt.backup, opts)
 	if after, statErr := os.Stat(rt.path + ".lock"); statErr != nil || !os.SameFile(before, after) {
@@ -257,28 +258,26 @@ func (rt *restoreTest) wantNoTemporary() {
 
 func TestRestore(t *testing.T) {
 	for _, c := range restoreCases {
-		for _, staged := range []bool{false, true} {
-			t.Run(c.name, func(t *testing.T) {
-				rt := newRestoreTest(t, c)
-				mode := os.FileMode(0o600)
-				if _, exists := rt.before[""]; exists {
-					mode = 0o640
-					if err := os.Chmod(rt.path, mode); err != nil {
-						t.Fatal(err)
-					}
+		t.Run(c.name, func(t *testing.T) {
+			rt := newRestoreTest(t, c)
+			mode := os.FileMode(0o600)
+			if _, exists := rt.before[""]; exists {
+				mode = 0o640
+				if err := os.Chmod(rt.path, mode); err != nil {
+					t.Fatal(err)
 				}
-				result, err := rt.restore(t.Context(), RestoreOptions{Staged: staged})
-				if err != nil || !result.Restored {
-					t.Fatalf("Expected a restore, got %+v, %v", result, err)
-				}
-				if info, err := os.Stat(rt.path); err != nil || info.Mode() != mode {
-					t.Errorf("Expected mode %o, got %v, %v", mode, info, err)
-				}
-				rt.wantNoTemporary()
-				rt.wantKept(c, result)
-				rt.wantRestored()
-			})
-		}
+			}
+			result, err := rt.restore(t.Context(), RestoreOptions{})
+			if err != nil || !result.Restored {
+				t.Fatalf("Expected a restore, got %+v, %v", result, err)
+			}
+			if info, err := os.Stat(rt.path); err != nil || info.Mode() != mode {
+				t.Errorf("Expected mode %o, got %v, %v", mode, info, err)
+			}
+			rt.wantNoTemporary()
+			rt.wantKept(c, result)
+			rt.wantRestored()
+		})
 	}
 }
 
@@ -393,7 +392,7 @@ func TestKilledRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := Restore(t.Context(), path, lock, filepath.Join(filepath.Dir(path), "..", "backup"), RestoreOptions{
-		Confirm: func(*Contents, LostRunners) (bool, error) { return true, nil },
+		Confirm: func(*Contents, Changes) (bool, error) { return true, nil },
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +534,30 @@ func TestRestore_RefusedBackup(t *testing.T) {
 		"new table":   {exec("CREATE TABLE other (id INTEGER)"), `its table "other"`},
 		"new trigger": {exec("CREATE TRIGGER t AFTER INSERT ON jobs BEGIN DELETE FROM runners; END"), `its table "t"`},
 		"generated column": {
-			exec("ALTER TABLE jobs ADD COLUMN extra AS (id + 1)"), `the column "extra"`,
+			exec("ALTER TABLE jobs ADD COLUMN extra AS (id + 1)"), `the column "extra (generated)"`,
+		},
+		"view instead of a table": {
+			exec("ALTER TABLE jobs RENAME TO j", "CREATE VIEW jobs AS SELECT * FROM j"), "",
+		},
+		"view": {
+			exec("DROP TABLE events", "CREATE VIEW events AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i AS id FROM n"), `its "events" is not a table`,
+		},
+		"required view": {
+			exec("DROP TABLE runners", "CREATE VIEW runners AS SELECT 1 AS id"), `no table "runners"`,
+		},
+		"virtual table": {
+			exec("DROP TABLE settings", "CREATE VIRTUAL TABLE settings USING rtree(id, a, b)"), "",
+		},
+		"new index":     {exec("CREATE INDEX other ON jobs(pool_id)"), `the index "other" of its table "jobs"`},
+		"changed index": {exec("DROP INDEX idx_jobs_status", "CREATE INDEX idx_jobs_status ON jobs(status, id)"), `the index "idx_jobs_status"`},
+		"index with an expression": {
+			exec("DROP INDEX idx_jobs_status", "CREATE INDEX idx_jobs_status ON jobs(abs(status))"), `the index "idx_jobs_status"`,
+		},
+		"partial index": {
+			exec("DROP INDEX idx_jobs_status", "CREATE INDEX idx_jobs_status ON jobs(status) WHERE id > 1"), `the index "idx_jobs_status"`,
+		},
+		"no primary key": {
+			exec("DROP TABLE settings", "CREATE TABLE settings (key TEXT, value TEXT, updated_at DATETIME)"), `has no index "sqlite_autoindex_settings_1"`,
 		},
 		"changes elsewhere": {func(t *testing.T, backup string) { writeTestFile(t, backup+"-wal", []byte("x")) }, "changes that are not in it"},
 	} {
@@ -543,7 +565,7 @@ func TestRestore_RefusedBackup(t *testing.T) {
 			c := restoreCases[1]
 			rt := newRestoreTest(t, c)
 			tc.change(t, rt.backup)
-			_, err := rt.restore(t.Context(), RestoreOptions{Confirm: func(*Contents, LostRunners) (bool, error) {
+			_, err := rt.restore(t.Context(), RestoreOptions{Confirm: func(*Contents, Changes) (bool, error) {
 				t.Error("Expected no question")
 				return true, nil
 			}})
@@ -578,7 +600,7 @@ func newSQLite(t *testing.T, path string) {
 
 func TestRestore_OlderBackup(t *testing.T) {
 	rt := newRestoreTest(t, restoreCases[0])
-	execDatabase(t, rt.backup, "ALTER TABLE runner_logs DROP COLUMN skipped", "ALTER TABLE jobs DROP COLUMN provider", "DROP TABLE settings")
+	execDatabase(t, rt.backup, "ALTER TABLE runner_logs DROP COLUMN skipped", "ALTER TABLE jobs DROP COLUMN provider", "DROP TABLE settings", "DROP INDEX idx_events_type")
 	if _, err := rt.restore(t.Context(), RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -588,7 +610,7 @@ func TestRestore_OlderBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.close()
-	if schema, err := c.schema(t.Context()); err != nil || !slices.Contains(schema["jobs"], "provider") || schema["settings"] == nil {
+	if schema, err := c.schema(t.Context()); err != nil || !slices.Contains(schema["jobs"].columns, "provider") || schema["settings"] == nil || len(schema["events"].indexes) != 2 {
 		t.Errorf("Expected the start to add what is missing, got %v, %v", schema, err)
 	}
 }
@@ -596,7 +618,7 @@ func TestRestore_OlderBackup(t *testing.T) {
 func TestRestore_NotConfirmed(t *testing.T) {
 	for _, c := range restoreCases {
 		rt := newRestoreTest(t, c)
-		result, err := rt.restore(t.Context(), RestoreOptions{Confirm: func(*Contents, LostRunners) (bool, error) { return false, nil }})
+		result, err := rt.restore(t.Context(), RestoreOptions{Confirm: func(*Contents, Changes) (bool, error) { return false, nil }})
 		if err != nil || result.Restored || result.Copy != "" || len(result.Moved) > 0 {
 			t.Errorf("%s: expected no change, got %+v, %v", c.name, result, err)
 		}
@@ -728,7 +750,7 @@ func TestRestore_CannotMoveBack(t *testing.T) {
 		t.Fatalf("Expected the files, got %v, %v", moved, globErr)
 	}
 	for _, path := range moved {
-		if !strings.Contains(err.Error(), path+" to ") {
+		if suffix := strings.TrimLeft(path[len(rt.path+".before-restore-"):], "0123456789TZ"); suffix == "" && !strings.Contains(err.Error(), path+" to ") || !strings.Contains(err.Error(), path) {
 			t.Errorf("Expected %s in %v", path, err)
 		}
 	}
@@ -794,38 +816,251 @@ func TestRestore_DirectoryNotWritable(t *testing.T) {
 	rt.wantUnchanged(c)
 }
 
-func TestRestore_LostRunners(t *testing.T) {
-	rt := newRestoreTest(t, restoreCase{setup: func(t *testing.T, path string) {
-		s, err := New(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.Close()
+func TestRestore_Changes(t *testing.T) {
+	type runner struct {
+		id, state, instance string
+		provider            int // ID that the provider gave it
+	}
+	add := func(t *testing.T, s *Store, runners ...runner) {
+		t.Helper()
 		now := time.Now()
-		for id, state := range map[string]string{"known": "idle", "new": "idle", "gone": "failed", "left": "failed"} {
-			if err := s.CreateRunner(&Runner{ID: id, Name: "arvm-" + id, PoolID: "p", BackendType: "b", State: state, CreatedAt: now, UpdatedAt: now}); err != nil {
+		for _, r := range runners {
+			if err := s.CreateRunner(&Runner{ID: r.id, Name: "arvm-" + r.id, PoolID: "p", BackendType: "b", State: r.state, CreatedAt: now, UpdatedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec("UPDATE runners SET instance_id = NULLIF(?, ''), github_runner_id = NULLIF(?, 0) WHERE id = ?", r.instance, r.provider, r.id); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := s.db.Exec("UPDATE runners SET instance_id = 'i' WHERE id = 'left'"); err != nil {
+	}
+
+	rt := newRestoreTest(t, restoreCases[5])
+	source := filepath.Join(t.TempDir(), "source.db")
+	s, err := New(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, runner{"r1", "provisioning", "i1", 0}, runner{"r2", "pending", "", 0}, runner{"r3", "idle", "i3", 3}, runner{"r5", "registering", "i5", 0})
+	var ids []string
+	for range 4 {
+		token, _, err := s.CreateToken("t", []string{ScopeRead}, 0)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}})
-	execDatabase(t, rt.backup, "INSERT INTO runners (id, name, pool_id, backend_type) VALUES ('known', 'arvm-known', 'p', 'b')")
+		ids = append(ids, token.ID)
+	}
+	if _, err := s.RevokeToken(ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rt.backup = filepath.Join(t.TempDir(), "backup")
+	if _, _, err := Backup(t.Context(), source, rt.backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(source, rt.path); err != nil {
+		t.Fatal(err)
+	}
 
-	var names []string
-	if _, err := rt.restore(t.Context(), RestoreOptions{Confirm: func(c *Contents, lost LostRunners) (bool, error) {
-		if lost.Unreadable != nil || c.Runners != 1 {
-			t.Errorf("Unexpected %+v, %+v", c, lost)
+	if s, err = New(rt.path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`
+		UPDATE runners SET state = 'busy', instance_id = 'i' || substr(id, 2), github_runner_id = substr(id, 2) WHERE id != 'r5'
+	`); err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, runner{"r4", "busy", "i4", 4}, runner{"gone", "failed", "", 5}, runner{"gone2", "terminating", "", 6}, runner{"left", "failed", "i7", 7})
+	for _, id := range ids[:3] {
+		if _, err := s.RevokeToken(id); err != nil {
+			t.Fatal(err)
 		}
-		for _, r := range lost.Runners {
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	names := func(runners []*Runner) string {
+		var names []string
+		for _, r := range runners {
 			names = append(names, r.Name+" "+r.BackendType)
+		}
+		return strings.Join(names, ", ")
+	}
+	if _, err := rt.restore(t.Context(), RestoreOptions{Confirm: func(c *Contents, changes Changes) (bool, error) {
+		if changes.Unreadable != nil || c.Runners != 4 {
+			t.Errorf("Unexpected %+v, %+v", c, changes)
+		}
+		if got := names(changes.Unknown); got != "arvm-left b, arvm-r2 b, arvm-r4 b" {
+			t.Errorf("Unexpected unknown runners %q", got)
+		}
+		if got := names(changes.Interrupted); got != "arvm-r1 b" {
+			t.Errorf("Unexpected interrupted runners %q", got)
+		}
+		// The first one was revoked in the backup already
+		if c.ValidTokens != 3 || changes.RevokedTokens != 2 {
+			t.Errorf("Expected 2 of 3 valid tokens to be revoked, got %d of %d", changes.RevokedTokens, c.ValidTokens)
 		}
 		return true, nil
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"arvm-left b", "arvm-new b"}; !slices.Equal(names, want) {
-		t.Errorf("Expected %v, got %v", want, names)
+}
+
+// Another process can create a database while a damaged one is being replaced. It
+// stays, and the files of the damaged one do not get next to it.
+func TestRestore_CreatedMeanwhile(t *testing.T) {
+	for _, c := range restoreCases[3:] {
+		t.Run(c.name, func(t *testing.T) {
+			rt := newRestoreTest(t, c)
+			onStep(t, "replace", func() { newDatabase(t, rt.path, "created") })
+			result, err := rt.restore(t.Context(), RestoreOptions{})
+			if err == nil || !strings.Contains(err.Error(), "another process created") || result.Restored {
+				t.Fatalf("Expected an error, got %+v, %v", result, err)
+			}
+			rt.wantNoTemporary()
+			for _, suffix := range FileSuffixes[1:] {
+				if _, err := os.Lstat(rt.path + suffix); err == nil {
+					t.Errorf("Expected no %s file", suffix)
+				}
+			}
+			if got := eventsOf(t, rt.path); got != "created" {
+				t.Errorf("Expected the new database, got %q", got)
+			}
+			kept, globErr := filepath.Glob(rt.path + ".before-restore-*")
+			if globErr != nil {
+				t.Fatal(globErr)
+			}
+			for _, path := range kept {
+				if !strings.Contains(err.Error(), "is now at "+path) {
+					t.Errorf("Expected %s in %v", path, err)
+				}
+			}
+			for suffix, content := range rt.before {
+				if !slices.ContainsFunc(kept, func(path string) bool {
+					data, err := os.ReadFile(path)
+					return err == nil && string(data) == content && strings.HasSuffix(path, suffix)
+				}) {
+					t.Errorf("Expected the file %q to be kept, got %v", suffix, kept)
+				}
+			}
+		})
+	}
+}
+
+// A server must not hide an unfinished restore with an empty database.
+func TestNewLocked_InterruptedRestore(t *testing.T) {
+	for name, refused := range map[string]bool{
+		"state.db.before-restore-20260101T000000Z": true,
+		"state.db.restore-123":                     true,
+		"state.db.lock":                            false,
+		"other.db.restore-123":                     false,
+	} {
+		path := filepath.Join(t.TempDir(), "state.db")
+		left := filepath.Join(filepath.Dir(path), name)
+		writeTestFile(t, left, nil)
+		s, err := NewLocked(path, logging.New("fatal"))
+		if err == nil {
+			err = s.Close()
+		}
+		if !refused {
+			if err != nil {
+				t.Errorf("%s: unexpected error %v", name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), left) || !strings.Contains(err.Error(), "arvm database restore") {
+			t.Errorf("%s: expected an error, got %v", name, err)
+		}
+		if missing(path) != nil {
+			t.Errorf("%s: expected no new database", name)
+		}
+		newDatabase(t, path)
+		if s, err = NewLocked(path, logging.New("fatal")); err != nil {
+			t.Errorf("%s: expected a start with a database, got %v", name, err)
+			continue
+		}
+		s.Close()
+	}
+}
+
+// The IDs of jobs go on after those of the backup, since a setting refers to them.
+func TestRestore_JobIDs(t *testing.T) {
+	rt := newRestoreTest(t, restoreCases[5])
+	add := func(s *Store) (id int64) {
+		t.Helper()
+		if err := s.CreateJob(&Job{GitHubJobID: 1, PoolID: "p", Status: "completed", QueuedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.db.QueryRow("SELECT MAX(id) FROM jobs").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	open := func() *Store {
+		t.Helper()
+		s, err := New(rt.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	s := open()
+	add(s)
+	last := add(s)
+	if err := s.SetSetting("github_server_last_old_job", strconv.FormatInt(last, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSetting(SettingGitHubServer, "github.com"); err != nil {
+		t.Fatal(err)
+	}
+	// Without the stored sequence, the next job would get an ID of an old one
+	if _, err := s.db.Exec("DELETE FROM jobs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Backup(t.Context(), rt.path, rt.backup+"2"); err != nil {
+		t.Fatal(err)
+	}
+	add(s)
+	if err := s.SetSetting("github_server_last_old_job", "3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rt.backup += "2"
+	if _, err := rt.restore(t.Context(), RestoreOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer s.Close()
+	for key, want := range map[string]string{"github_server_last_old_job": strconv.FormatInt(last, 10), SettingGitHubServer: "github.com"} {
+		if got, found, err := s.GetSetting(key); err != nil || !found || got != want {
+			t.Errorf("Expected %s to be %q, got %q, %v, %v", key, want, got, found, err)
+		}
+	}
+	if id := add(s); id != last+1 {
+		t.Errorf("Expected job %d, got %d", last+1, id)
+	}
+}
+
+// A check that takes long ends with the context.
+func TestCheckBackup_Interrupted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	newDatabase(t, path)
+	c, err := openCopy(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = c.each(ctx, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n", nil, func(*sql.Rows) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+		t.Errorf("Expected it to end, got %v after %s", err, time.Since(start))
 	}
 }

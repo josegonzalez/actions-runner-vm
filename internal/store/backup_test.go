@@ -152,7 +152,7 @@ func TestBackup_WhileWriting(t *testing.T) {
 	}()
 	for i := range 20 {
 		target := filepath.Join(dir, fmt.Sprintf("backup%d", i))
-		if _, _, err := Backup(t.Context(), path, target, i%2 == 0); err != nil {
+		if _, _, err := Backup(t.Context(), path, target); err != nil {
 			t.Errorf("Backup %d: %v", i, err)
 			continue
 		}
@@ -168,7 +168,7 @@ func TestBackup_KeepsSchema(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	newDatabase(t, path, "a")
 	execDatabase(t, path, "ALTER TABLE runner_logs DROP COLUMN skipped")
-	if _, _, err := Backup(t.Context(), path, path+".bak", false); err != nil {
+	if _, _, err := Backup(t.Context(), path, path+".bak"); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []string{path, path + ".bak"} {
@@ -177,7 +177,7 @@ func TestBackup_KeepsSchema(t *testing.T) {
 			t.Fatal(err)
 		}
 		schema, err := c.schema(t.Context())
-		if err != nil || len(schema["runner_logs"]) == 0 || slices.Contains(schema["runner_logs"], "skipped") {
+		if err != nil || schema["runner_logs"] == nil || slices.Contains(schema["runner_logs"].columns, "skipped") {
 			t.Errorf("Expected the old columns in %s, got %v, %v", file, schema, err)
 		}
 		c.close()
@@ -191,7 +191,7 @@ func TestOpenConn(t *testing.T) {
 	if err := os.Rename(plain, path); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Backup(t.Context(), path, path+" ?x=1#.bak", false); err != nil {
+	if _, _, err := Backup(t.Context(), path, path+" ?x=1#.bak"); err != nil {
 		t.Fatal(err)
 	}
 	if got := eventsOf(t, path+" ?x=1#.bak"); got != "a" {
@@ -238,7 +238,7 @@ func TestBackup_Mode(t *testing.T) {
 			t.Fatal(err)
 		}
 		old := syscall.Umask(umask)
-		_, _, err = Backup(t.Context(), path, target, false)
+		_, _, err = Backup(t.Context(), path, target)
 		syscall.Umask(old)
 		c.close()
 		if err != nil {
@@ -251,42 +251,127 @@ func TestBackup_Mode(t *testing.T) {
 }
 
 func TestBackup_FailureLeavesNothing(t *testing.T) {
-	for _, staged := range []bool{false, true} {
-		path := filepath.Join(t.TempDir(), "state.db")
-		newDatabase(t, path, "a")
-		steps := failStep(t, "")
-		if _, _, err := Backup(t.Context(), path, filepath.Join(t.TempDir(), "backup"), staged); err != nil {
-			t.Fatal(err)
+	path := filepath.Join(t.TempDir(), "state.db")
+	newDatabase(t, path, "a")
+	steps := failStep(t, "")
+	if _, _, err := Backup(t.Context(), path, filepath.Join(t.TempDir(), "backup")); err != nil {
+		t.Fatal(err)
+	}
+	if len(*steps) < 6 {
+		t.Fatalf("Expected more steps than %v", *steps)
+	}
+	for _, name := range *steps {
+		dir := t.TempDir()
+		failStep(t, name)
+		if _, _, err := Backup(t.Context(), path, filepath.Join(dir, "backup")); !errors.Is(err, errStep) {
+			t.Errorf("%s: expected an error, got %v", name, err)
 		}
-		if len(*steps) < 6 {
-			t.Fatalf("Expected more steps than %v", *steps)
-		}
-		for _, name := range *steps {
-			tmp, dir := t.TempDir(), t.TempDir()
-			t.Setenv("TMPDIR", tmp)
-			failStep(t, name)
-			if _, _, err := Backup(t.Context(), path, filepath.Join(dir, "backup"), staged); !errors.Is(err, errStep) {
-				t.Errorf("%s: expected an error, got %v", name, err)
+		wantFiles(t, dir)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		onStep(t, name, cancel)
+		_, _, err := Backup(ctx, path, filepath.Join(dir, "backup"))
+		if done := strings.Contains(name, "rename") || strings.Contains(name, "directory"); done != (err == nil) {
+			t.Errorf("%s: unexpected result of canceling: %v", name, err)
+		} else if !done {
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("%s: expected context.Canceled, got %v", name, err)
 			}
 			wantFiles(t, dir)
-			wantFiles(t, tmp)
+		}
+	}
+	if got := eventsOf(t, path); got != "a" {
+		t.Errorf("Expected an unchanged database, got %q", got)
+	}
+}
 
-			ctx, cancel := context.WithCancel(t.Context())
-			onStep(t, name, cancel)
-			_, _, err := Backup(ctx, path, filepath.Join(dir, "backup"), staged)
-			if done := strings.Contains(name, "rename") || strings.Contains(name, "directory"); done != (err == nil) {
-				t.Errorf("%s: unexpected result of canceling: %v", name, err)
-			} else if !done {
-				if !errors.Is(err, context.Canceled) {
-					t.Errorf("%s: expected context.Canceled, got %v", name, err)
-				}
-				wantFiles(t, dir)
+// SQLite leaves the -journal file of a copy if the disk is full.
+func TestTempFile_Leftovers(t *testing.T) {
+	for _, renamed := range []bool{false, true} {
+		dir := t.TempDir()
+		tmp, err := createTemp(filepath.Join(dir, "backup.tmp-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, tmp.Name()+"-journal", []byte("x"))
+		var want []string
+		if renamed {
+			want = []string{"backup"}
+			if err := tmp.rename(filepath.Join(dir, "backup")); err != nil {
+				t.Fatal(err)
 			}
-			wantFiles(t, tmp)
 		}
-		if got := eventsOf(t, path); got != "a" {
-			t.Errorf("Expected an unchanged database, got %q", got)
+		if err := tmp.discard(); err != nil {
+			t.Error(err)
 		}
+		wantFiles(t, dir, want...)
+	}
+}
+
+func TestBackup_NoRegularFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Backup(t.Context(), path, filepath.Join(t.TempDir(), "backup")); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("Expected an error, got %v", err)
+	}
+}
+
+func TestResolvePath(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"a", "a/b", "links"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newDatabase(t, filepath.Join(dir, "a/state.db"))
+	for from, to := range map[string]string{
+		"links/dir":   filepath.Join(dir, "a/b"),
+		"links/file":  "dir/../state.db", // Not links/state.db
+		"links/new":   "../a/new.db",
+		"links/round": "round",
+	} {
+		if err := os.Symlink(to, filepath.Join(dir, from)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]string{
+		"a/state.db":            "a/state.db",
+		"links/dir/../state.db": "a/state.db",
+		"links//./file":         "a/state.db",
+		"links/file?mode=ro":    "a/state.db",
+		"links/new":             "a/new.db",
+		"links/round":           "",
+		"a/missing/state.db":    "",
+		"a/state.db/x":          "",
+	} {
+		var visited []string
+		got, err := DatabaseFile(dir+"/"+path, func(path string, _ os.FileInfo) error {
+			visited = append(visited, path)
+			return nil
+		})
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: expected an error, got %q", path, got)
+			}
+			continue
+		}
+		if err != nil || got != filepath.Join(dir, want) {
+			t.Errorf("%s: expected %s, got %q, %v", path, want, got, err)
+		}
+		// Whoever can change the directory of a link decides where it leads
+		if strings.HasPrefix(path, "links") && !slices.Contains(visited, filepath.Join(dir, "links")) || visited[0] != "/" {
+			t.Errorf("%s: expected all directories, got %v", path, visited)
+		}
+	}
+	wd := t.TempDir()
+	t.Chdir(wd)
+	if got, err := DatabaseFile("state.db", nil); err != nil || filepath.Base(got) != "state.db" || !filepath.IsAbs(got) {
+		t.Errorf("Expected an absolute path, got %q, %v", got, err)
 	}
 }
 
@@ -306,7 +391,7 @@ func TestBackup_ExistingTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		before, _ := os.Lstat(target)
-		_, _, err := Backup(t.Context(), path, target, false)
+		_, _, err := Backup(t.Context(), path, target)
 		if err == nil || !strings.Contains(err.Error(), "already exists") {
 			t.Errorf("%s: expected an error, got %v", name, err)
 		}
@@ -329,7 +414,7 @@ func TestBackup_ExistingTarget(t *testing.T) {
 			t.Errorf("Expected the name to be taken, got %v", err)
 		}
 	})
-	if _, _, err := Backup(t.Context(), path, target, false); err != nil {
+	if _, _, err := Backup(t.Context(), path, target); err != nil {
 		t.Fatal(err)
 	}
 
@@ -343,7 +428,7 @@ func TestBackup_ExistingTarget(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, _, err := Backup(t.Context(), path, other, false); err == nil {
+	if _, _, err := Backup(t.Context(), path, other); err == nil {
 		t.Error("Expected an error")
 	}
 	if got, err := os.ReadFile(other); err != nil || string(got) != "mine" {
@@ -351,43 +436,36 @@ func TestBackup_ExistingTarget(t *testing.T) {
 	}
 }
 
-// Someone who can change the directory could replace the temporary file by a link.
 func TestBackup_ReplacedTemporaryFile(t *testing.T) {
-	for _, staged := range []bool{false, true} {
-		dir := t.TempDir()
-		path := filepath.Join(t.TempDir(), "state.db")
-		newDatabase(t, path)
-		elsewhere := filepath.Join(t.TempDir(), "elsewhere")
-		onStep(t, "copy", func() {
-			found, err := filepath.Glob(filepath.Join(dir, "backup.tmp-*"))
-			if err != nil || len(found) != 1 {
-				t.Fatalf("Expected a temporary file, got %v, %v", found, err)
-			}
-			if err := errors.Join(os.Remove(found[0]), os.Symlink(elsewhere, found[0])); err != nil {
-				t.Fatal(err)
-			}
-		})
-		if _, _, err := Backup(t.Context(), path, filepath.Join(dir, "backup"), staged); err == nil {
-			t.Errorf("staged=%v: expected an error", staged)
+	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "state.db")
+	newDatabase(t, path)
+	onStep(t, "copy", func() {
+		found, err := filepath.Glob(filepath.Join(dir, "backup.tmp-*"))
+		if err != nil || len(found) != 1 {
+			t.Fatalf("Expected a temporary file, got %v, %v", found, err)
 		}
-		wantFiles(t, dir)
-		if _, err := os.Lstat(elsewhere); staged && err == nil {
-			t.Error("Expected nothing to be written through the link")
+		if err := os.Remove(found[0]); err != nil {
+			t.Fatal(err)
 		}
+	})
+	if _, _, err := Backup(t.Context(), path, filepath.Join(dir, "backup")); err == nil {
+		t.Error("Expected an error")
 	}
+	wantFiles(t, dir)
 }
 
 func TestBackup_ReservedNames(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.db")
 	newDatabase(t, path)
-	for _, suffix := range []string{"-wal", "-shm", "-journal", ".lock"} {
-		if _, _, err := Backup(t.Context(), path, path+suffix, false); err == nil {
-			t.Errorf("Expected an error for %s", suffix)
+	for _, name := range []string{"state.db-wal", "state.db-shm", "state.db-journal", "state.db.lock", "State.db-WAL", "STATE.DB.LOCK"} {
+		if _, _, err := Backup(t.Context(), path, filepath.Join(dir, name)); err == nil {
+			t.Errorf("Expected an error for %s", name)
 		}
 	}
 	wantFiles(t, dir, "state.db")
-	if _, _, err := Backup(t.Context(), path, filepath.Join(t.TempDir(), "state.db-wal"), false); err != nil {
+	if _, _, err := Backup(t.Context(), path, filepath.Join(t.TempDir(), "state.db-wal")); err != nil {
 		t.Errorf("Expected no error in another directory, got %v", err)
 	}
 }
@@ -399,7 +477,7 @@ func TestBackup_NotArvm(t *testing.T) {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := Backup(t.Context(), path, filepath.Join(dir, "backup"), false); err == nil {
+		if _, _, err := Backup(t.Context(), path, filepath.Join(dir, "backup")); err == nil {
 			t.Errorf("Expected an error for %q", content)
 		}
 		wantFiles(t, dir, "state.db")

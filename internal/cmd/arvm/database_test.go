@@ -172,17 +172,156 @@ func TestDatabaseBackup_NoDatabase(t *testing.T) {
 	}
 }
 
-func TestDatabaseBackup_Root(t *testing.T) {
-	dt := newDatabaseTest(t)
-	calls := fakeOwnership(t, 0, map[string][2]int{dt.dir: {1000, 1000}, dt.path: {1000, 1000}}, nil)
-	dt.mustRun("backup", dt.backup)
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if !slices.Contains(*calls, chownCall{dt.path + suffix, 1000, 1000}) {
-			t.Errorf("Expected %s to get the owner of the directory, got %v", suffix, *calls)
+// asRoot makes the commands run as root in directories that only root can change,
+// except for the given owners.
+func (dt *databaseTest) asRoot(owners map[string][2]int) {
+	dt.Helper()
+	calls := fakeOwnership(dt.T, 0, owners, nil)
+	saved := pathMode
+	pathMode = func(path string, info os.FileInfo) os.FileMode {
+		for _, dir := range []string{dt.dir, filepath.Dir(dt.backup)} {
+			if real, err := filepath.EvalSymlinks(dir); err == nil && strings.HasPrefix(path, real) {
+				return saved(path, info)
+			}
 		}
+		return 0o755 // The temporary directory can be shared
 	}
-	if paths := chownedPaths(*calls); slices.Contains(paths, dt.backup) || slices.Contains(paths, dt.path) {
-		t.Errorf("Expected no other changes, got %v", paths)
+	dt.Cleanup(func() {
+		pathMode = saved
+		if len(*calls) != 0 {
+			dt.Errorf("Expected no changes of owners, got %v", *calls)
+		}
+	})
+}
+
+func TestDatabase_Root(t *testing.T) {
+	const user = 987654
+	owned := [2]int{user, user}
+	for name, tc := range map[string]struct {
+		change func(dt *databaseTest) map[string][2]int // Returns the owners
+		want   string
+		target bool // Only matters for the target of a backup
+	}{
+		"own directories": {func(dt *databaseTest) map[string][2]int { return nil }, "", false},
+		"directory of another user": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{dt.dir: owned, dt.path: owned}
+		}, "sudo -u '#987654' arvm database ", false},
+		"directory above": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{filepath.Dir(dt.dir): owned, filepath.Dir(filepath.Dir(dt.backup)): owned}
+		}, "make sure that only root can change", false},
+		"database of another user": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{dt.path: owned}
+		}, "sudo -u '#987654' arvm database ", false},
+		"-wal file of another user": {func(dt *databaseTest) map[string][2]int {
+			if err := os.WriteFile(dt.path+"-wal", nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return map[string][2]int{dt.path + "-wal": owned}
+		}, "make sure that only root can change", false},
+		"server of root": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{dt.dir: owned}
+		}, "If the server runs as root, make sure that only root can change", false},
+		"writable directory": {func(dt *databaseTest) map[string][2]int {
+			chmod(t, dt.dir, 0o770)
+			return nil
+		}, "can be changed by other users", false},
+		"sticky directory": {func(dt *databaseTest) map[string][2]int {
+			chmod(t, dt.dir, 0o777|os.ModeSticky)
+			return nil
+		}, "can be changed by other users", false},
+		"writable database": {func(dt *databaseTest) map[string][2]int {
+			chmod(t, dt.path, 0o620)
+			return nil
+		}, "can be changed by other users", false},
+		"link of another user": {func(dt *databaseTest) map[string][2]int {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(home, "link.db")
+			if err := os.Symlink(dt.path, link); err != nil {
+				t.Fatal(err)
+			}
+			dt.path = link
+			return map[string][2]int{home: owned}
+		}, "root does not use a database", false},
+		"target of another user": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{filepath.Dir(dt.backup): owned}
+		}, "Choose another directory", true},
+		"writable target": {func(dt *databaseTest) map[string][2]int {
+			chmod(t, filepath.Dir(dt.backup), 0o777|os.ModeSticky)
+			return nil
+		}, "Choose another directory", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dt := newDatabaseTest(t)
+			for _, dir := range []*string{&dt.dir, &dt.backup, &dt.path} {
+				parent, err := filepath.EvalSymlinks(filepath.Dir(*dir))
+				if err != nil {
+					t.Fatal(err)
+				}
+				*dir = filepath.Join(parent, filepath.Base(*dir))
+			}
+			dt.mustRun("backup", dt.backup)
+			dt.addRunner("new", "b", 0)
+			file, second := dt.path, dt.backup+"2"
+			dt.asRoot(tc.change(dt))
+			before := dt.files()
+
+			check := func(command string, err error, refused bool) {
+				t.Helper()
+				if !refused {
+					if err != nil {
+						t.Errorf("%s: unexpected error %v", command, err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%s: expected %q, got %v", command, tc.want, err)
+				}
+				if files := dt.files(); !slices.Equal(files, before) {
+					t.Errorf("%s: expected no new files, got %v", command, files)
+				}
+			}
+			_, err := dt.run(nil, "backup", second)
+			check("backup", err, tc.want != "")
+			if _, statErr := os.Lstat(second); (statErr == nil) != (tc.want == "") {
+				t.Errorf("Unexpected state of the backup: %v", statErr)
+			}
+			_, err = dt.run(nil, "restore", "--yes", dt.backup)
+			check("restore", err, tc.want != "" && !tc.target)
+			_ = os.Remove(file + "-wal")
+			dt.path = file
+			if restored := len(dt.runnerNames()) == 0; restored != (tc.want == "" || tc.target) {
+				t.Errorf("Unexpected restored=%v", restored)
+			}
+		})
+	}
+}
+
+func chmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Another user than that of the server would create a file that the server cannot
+// change.
+func TestDatabaseRestore_AnotherUser(t *testing.T) {
+	dt := newDatabaseTest(t)
+	dt.mustRun("backup", dt.backup)
+	dt.addRunner("new", "b", 0)
+	file, err := filepath.EvalSymlinks(dt.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeOwnership(t, 1000, map[string][2]int{file: {987654, 987654}}, nil)
+	if _, err := dt.run(nil, "restore", "--yes", dt.backup); err == nil || !strings.Contains(err.Error(), "belongs to '#987654', so run this command as that user") {
+		t.Errorf("Expected an error, got %v", err)
+	}
+	if names := dt.runnerNames(); len(names) != 1 {
+		t.Errorf("Expected no change, got %v", names)
 	}
 }
 
@@ -208,11 +347,15 @@ func TestDatabaseRestore(t *testing.T) {
 	out := dt.mustRun("restore", "--yes", dt.backup)
 	for _, want := range []string{
 		"Runners: 1\n", "Tokens: 1, 1 of them valid\n", "Tokens are those of the backup (valid: 1)",
-		"new?[31m??runner  backend?two\n", "Restored " + dt.path,
+		"Tokens that were revoked since the backup work again: 1\n", "before you start the server",
+		"new?[31m??runner  backend?two\n", "Restored ",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Expected %q in %s", want, out)
 		}
+	}
+	if strings.Contains(out, "Nothing was changed") {
+		t.Errorf("Expected no note that nothing was changed, got %s", out)
 	}
 	if regexp.MustCompile(`(?m)^ +old `).MatchString(out) {
 		t.Errorf("Expected only the new runner, got %s", out)
@@ -268,8 +411,8 @@ func TestDatabaseRestore_Question(t *testing.T) {
 			if !tt.fails && !strings.Contains(out, "The backup is empty") {
 				t.Errorf("Expected a note that the backup is empty, got %s", out)
 			}
-			if !tt.fails && !tt.restored && !strings.Contains(out, "Nothing was changed") {
-				t.Errorf("Expected a note that nothing was changed, got %s", out)
+			if got := strings.Contains(out, "Nothing was changed"); got != (!tt.fails && !tt.restored) {
+				t.Errorf("Unexpected note about changes in %s", out)
 			}
 			for _, name := range dt.files() {
 				if !tt.restored && strings.Contains(name, "restore") {
@@ -385,115 +528,6 @@ func TestDatabaseRestore_Link(t *testing.T) {
 	}
 }
 
-func TestDatabaseRestore_Owner(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		euid int
-		dir  [2]int
-		file [2]int
-		want int // The new owner, or 0 for no change
-		err  string
-	}{
-		{"root, in the directory of the server's user", 0, [2]int{1000, 1000}, [2]int{1000, 1000}, 1000, ""},
-		{"root, in a directory of root", 0, [2]int{}, [2]int{1000, 1000}, 1000, ""},
-		{"root, for root", 0, [2]int{}, [2]int{}, 0, ""},
-		{"the server's user", 1000, [2]int{1000, 1000}, [2]int{1000, 1000}, 0, ""},
-		{"another user", 1000, [2]int{2000, 2000}, [2]int{2000, 2000}, 0, "belongs to user 2000"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			dt := newDatabaseTest(t)
-			dt.mustRun("backup", dt.backup)
-			dt.addRunner("new", "b", 0)
-			calls := fakeOwnership(t, tt.euid, map[string][2]int{dt.dir: tt.dir, dt.path: tt.file}, nil)
-			out, err := dt.run(nil, "restore", "--yes", dt.backup)
-			if tt.err != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.err) {
-					t.Errorf("Expected %q, got %v", tt.err, err)
-				}
-				if names := dt.runnerNames(); len(names) != 1 {
-					t.Errorf("Expected no change, got %v", names)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Unexpected error: %v, %s", err, out)
-			}
-			for _, part := range []string{".restore-", ".before-restore-"} {
-				got := 0
-				for _, c := range *calls {
-					if strings.Contains(c.path, part) {
-						got = c.uid
-					}
-				}
-				if got != tt.want {
-					t.Errorf("Expected %s to be given to %d, got %v", part, tt.want, *calls)
-				}
-			}
-		})
-	}
-
-	t.Run("a failure changes nothing", func(t *testing.T) {
-		dt := newDatabaseTest(t)
-		dt.mustRun("backup", dt.backup)
-		dt.addRunner("new", "b", 0)
-		fakeOwnership(t, 0, map[string][2]int{dt.dir: {1000, 1000}, dt.path: {1000, 1000}}, errors.New("not permitted"))
-		if _, err := dt.run(nil, "restore", "--yes", dt.backup); err == nil {
-			t.Error("Expected an error")
-		}
-		if names := dt.runnerNames(); len(names) != 1 {
-			t.Errorf("Expected no change, got %v", names)
-		}
-	})
-}
-
-// A user could make root replace a file elsewhere with a link.
-func TestDatabaseRestore_RootFollowsNoForeignLink(t *testing.T) {
-	dt := newDatabaseTest(t)
-	dt.mustRun("backup", dt.backup)
-	dt.addRunner("new", "b", 0)
-	home := t.TempDir()
-	link := filepath.Join(home, "state.db")
-	if err := os.Symlink(dt.path, link); err != nil {
-		t.Fatal(err)
-	}
-	fakeOwnership(t, 0, map[string][2]int{home: {1000, 1000}}, nil)
-	target := dt.path
-	dt.path = link
-	if _, err := dt.run(nil, "restore", "--yes", dt.backup); err == nil || !strings.Contains(err.Error(), "symbolic link") {
-		t.Errorf("Expected an error, got %v", err)
-	}
-	dt.path = target
-	if files := dt.files(); !slices.Equal(files, []string{"state.db"}) {
-		t.Errorf("Expected no new files, got %v", files)
-	}
-	if names := dt.runnerNames(); len(names) != 1 {
-		t.Errorf("Expected no change, got %v", names)
-	}
-}
-
-func TestUntrusted(t *testing.T) {
-	dir := t.TempDir()
-	for _, tt := range []struct {
-		euid, owner int
-		mode        os.FileMode
-		want        bool
-	}{
-		{1000, 2000, 0o777, false},
-		{0, 0, 0o755, false},
-		{0, 1000, 0o700, true},
-		{0, 0, 0o770, true},
-		{0, 0, 0o777 | os.ModeSticky, false},
-	} {
-		if err := os.Chmod(dir, tt.mode); err != nil {
-			t.Fatal(err)
-		}
-		fakeOwnership(t, tt.euid, map[string][2]int{dir: {tt.owner, tt.owner}}, nil)
-		if got, err := databaseOwnership.untrusted(dir); err != nil || got != tt.want {
-			t.Errorf("%+v: got %v, %v", tt, got, err)
-		}
-	}
-}
-
 // goneRunners is a provider that knows no runners.
 type goneRunners struct{}
 
@@ -533,7 +567,7 @@ func TestDatabaseRestore_GoneRunner(t *testing.T) {
 		log := logging.New("fatal")
 		fake := &backendtest.Fake{}
 		fake.OnDelete(func(context.Context) error { return errors.New("no such instance") })
-		m := runner.NewManager(s, oneBackend{goneInstances{fake}}, goneRunners{}, pool.NewManager(nil, s, log), runner.Options{}, log)
+		m := runner.NewManager(s, oneBackend{goneInstances{fake}}, runner.Providers{GitHub: goneRunners{}}, pool.NewManager(nil, s, log), runner.Options{}, log)
 		if err := m.Start(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -553,6 +587,28 @@ func TestDatabaseRestore_GoneRunner(t *testing.T) {
 	})
 }
 
+func TestPrintRestore_Runners(t *testing.T) {
+	var out bytes.Buffer
+	if err := printRestore(&out, "f", &store.Contents{}, store.Changes{
+		Unknown:       []*store.Runner{{Name: "r2", BackendType: "b"}},
+		Interrupted:   []*store.Runner{{Name: "r1", BackendType: "a\x1b"}},
+		RevokedTokens: 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?s)revoked since the backup work again: 4\n.*will not know.*  r2 +b\n.*deletes them when it starts, even if they have a job:.*  r1 +a\?\n$`).MatchString(out.String()) {
+		t.Errorf("Unexpected output %s", out.String())
+	}
+
+	out.Reset()
+	if err := printRestore(&out, "f", &store.Contents{}, store.Changes{Unreadable: errors.New("damaged")}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "revoked since the backup work again. Their number is unknown") {
+		t.Errorf("Unexpected output %s", out.String())
+	}
+}
+
 func TestDatabaseErrors_Clean(t *testing.T) {
 	dt := newDatabaseTest(t)
 	dt.mustRun("backup", dt.backup)
@@ -562,7 +618,7 @@ func TestDatabaseErrors_Clean(t *testing.T) {
 		t.Errorf("Expected a clean error, got %v", err)
 	}
 	var out bytes.Buffer
-	if err := printRestore(&out, name, &store.Contents{}, store.LostRunners{}); err != nil || strings.Contains(out.String(), "\x1b") {
+	if err := printRestore(&out, name, &store.Contents{}, store.Changes{}); err != nil || strings.Contains(out.String(), "\x1b") {
 		t.Errorf("Expected clean output, got %q, %v", out.String(), err)
 	}
 }

@@ -356,6 +356,12 @@ sudo -u arvm arvm database backup --config /etc/arvm/config.yaml /var/backups/ar
 
 Keep the backup private. It has the hashes of the tokens and the logs of runners.
 
+If the server runs as root, as [Firecracker needs it](firecracker.md#running-under-systemd), run the commands as root too, without `-u arvm`. They only work if no other user can change the directories of the database and of the backup, so give both to root first:
+
+```bash
+sudo chown -R root:root /var/lib/arvm /var/backups/arvm
+```
+
 The backup only has the database. Also save these files, if you use them:
 
 - The configuration file
@@ -376,6 +382,8 @@ Type=oneshot
 User=arvm
 ExecStart=/bin/sh -c 'exec /usr/local/bin/arvm database backup --config /etc/arvm/config.yaml "/var/backups/arvm/state-$$(date +%%Y%%m%%dT%%H%%M%%S).db"'
 ```
+
+`User` must be the user that runs the server.
 
 And `/etc/systemd/system/arvm-backup.timer`:
 
@@ -403,24 +411,38 @@ arvm does not delete old backups. Copy them to another machine too, so that they
 
 ### Restore
 
-If you can, wait until all runners are gone before you stop the server, since arvm does not know runners that are newer than the backup. To restore a backup:
+Only restore backups that you made yourself, and that nobody else could change. If you can, wait until all runners are gone before you stop the server, since arvm does not know what happened to them after the backup. To restore a backup:
 
 ```bash
 sudo systemctl stop arvm
 sudo -u arvm arvm database restore --config /etc/arvm/config.yaml /var/backups/arvm/state.db
+sudo -u arvm arvm token list --config /etc/arvm/config.yaml
+```
+
+Check the list of tokens before you start the server, since tokens that were revoked after the backup work again. To revoke one again while the server is stopped, use its ID:
+
+```bash
+sudo -u arvm sqlite3 /var/lib/arvm/state.db "UPDATE api_tokens SET revoked = 1 WHERE id = '<token-id>'"
+```
+
+Then start the server:
+
+```bash
 sudo systemctl start arvm
 ```
 
 Afterwards, the server has the state of the backup:
 
-- **Tokens** are those of the backup. A token that was revoked since then works again, and newer tokens do not. Check them with `arvm token list`.
+- **Tokens** are those of the backup. A token that was revoked since then works again, and newer tokens do not.
 - **Runners that are newer than the backup** are unknown to arvm. Their instances stay, and idle ones can still take a job. The command lists them with their backend, so that you can delete their instances there yourself. They disappear from GitHub by themselves.
+- **Runners that were not set up yet in the backup** are deleted when arvm starts, even if they have a job by now. The command lists them too. If the backup does not have their instance, they are in the list of unknown runners instead.
 - **Runners of the backup that are gone** are deleted from the database after the start.
 - **Jobs** since the backup are missing in the history.
+- **The GitHub server** is that of the backup. If `github.api_url` has changed since then and the backup has runners, arvm does not start, see [Changing the server](#changing-the-server).
 
-If the restore is killed or the power fails, the database is either the old or the restored one, and you can run the command again. There is one exception: if the old database was damaged or missing, `state.db` may be missing. Restore the backup again before you start arvm, since it would create an empty database.
+If the restore is killed or the power fails, the database is either the old or the restored one, and you can run the command again. There is one exception: if the old database was damaged or missing, `state.db` may be missing. arvm then does not start until you restore a backup, as long as it finds the files of the restore next to it.
 
-A killed command can leave files such as `state.db.restore-1234`, or files whose name ends in `.tmp-1234`, which you can delete. A killed backup also leaves an empty file with the name of the backup, which `restore` refuses.
+A killed command can leave files such as `state.db.restore-1234`, or files with `.tmp-1234` in their name, which you can delete once `state.db` is there again. A killed backup also leaves an empty file with the name of the backup, which `restore` refuses.
 
 ## See also
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,18 +23,23 @@ var swapTimeout = 5000
 
 // RestoreOptions configures Restore.
 type RestoreOptions struct {
-	// Staged is as for Backup.
-	Staged bool
-	// Own changes the owner of a new file, if it is set.
-	Own func(f *os.File) error
 	// Confirm decides whether to go on, after the backup was checked and before
 	// anything is changed.
-	Confirm func(backup *Contents, lost LostRunners) (bool, error)
+	Confirm func(backup *Contents, changes Changes) (bool, error)
 }
 
-// LostRunners are runners that arvm does not know after a restore.
-type LostRunners struct {
-	Runners []*Runner // Only with ID, name, backend, instance and state
+// Changes are differences between the current database and a backup that matter
+// for a restore. Runners only have an ID, name, backend, instance, ID at the
+// provider and state.
+type Changes struct {
+	// Unknown are runners that arvm does not know afterwards, or whose instance it
+	// does not know.
+	Unknown []*Runner
+	// Interrupted are runners that were not set up yet in the backup, but are now.
+	// arvm deletes them at the start, even if they have a job.
+	Interrupted []*Runner
+	// RevokedTokens counts the tokens that were revoked, and work again afterwards.
+	RevokedTokens int
 	// Unreadable is set if there is a database that could not be read.
 	Unreadable error
 }
@@ -84,7 +90,11 @@ func Restore(ctx context.Context, path string, lock *FileLock, backup string, op
 		return result, fmt.Errorf("%s is %w: %w", backup, ErrNotBackup, err)
 	}
 
-	if ok, err := opts.Confirm(contents, r.lostRunners(contents)); err != nil || !ok {
+	changes := r.changes(contents)
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	if ok, err := opts.Confirm(contents, changes); err != nil || !ok {
 		return result, err
 	}
 	return result, r.replace()
@@ -132,7 +142,7 @@ func (r *restore) copyBackup(backup string) (*tempFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = do("copy backup", func() error { return tmp.fill(r.ctx, f.Name()) })
+	err = do("copy backup", func() error { return tmp.fill(r.ctx, f) })
 	if err == nil {
 		err = do("sync backup", tmp.Sync)
 	}
@@ -145,42 +155,63 @@ func (r *restore) copyBackup(backup string) (*tempFile, error) {
 // checkBackup checks the copy of a backup, and returns what is in it.
 func checkBackup(ctx context.Context, file string) (contents *Contents, err error) {
 	err = do("check backup", func() error {
-		return checkCopy(ctx, file, func(c *conn) error {
-			if err := c.requireTables(ctx); err != nil {
-				return err
-			}
-			if err := c.requireKnownSchema(ctx); err != nil {
-				return err
-			}
-			contents, err = c.contents(ctx)
+		c, err := openCopy(ctx, file)
+		if err != nil {
 			return err
-		})
+		}
+		defer c.close()
+		// Views and virtual tables could run anything, so this comes first
+		if err := c.requireTables(ctx); err != nil {
+			return err
+		}
+		if err := c.requireKnownSchema(ctx); err != nil {
+			return err
+		}
+		if err := c.checkIntegrity(ctx); err != nil {
+			return err
+		}
+		contents, err = c.contents(ctx)
+		return err
 	})
 	return contents, err
 }
 
-// lostRunners returns the runners of the current database that are not in the
-// backup, except failed ones whose instance is gone.
-func (r *restore) lostRunners(backup *Contents) (lost LostRunners) {
+// changes compares the current database with the backup.
+func (r *restore) changes(backup *Contents) (changes Changes) {
 	if r.current == nil {
-		return lost
+		return changes
 	}
 	var runners []*Runner
+	var revoked []string
 	c, err := openConn(r.ctx, r.path, "mode=ro&_busy_timeout=5000")
 	if err == nil {
 		defer c.close()
 		runners, err = c.runners(r.ctx)
 	}
-	if err != nil {
-		lost.Unreadable = err
-		return lost
+	if err == nil {
+		revoked, err = c.revokedTokens(r.ctx)
 	}
-	for _, runner := range runners {
-		if !backup.runnerIDs[runner.ID] && (runner.State != "failed" || runner.InstanceID.String != "") {
-			lost.Runners = append(lost.Runners, runner)
+	if err != nil {
+		return Changes{Unreadable: err}
+	}
+	for _, now := range runners {
+		then := backup.runners[now.ID]
+		hasInstance := now.InstanceID.String != ""
+		switch {
+		case !hasInstance && (now.State == "failed" || now.State == "terminating"):
+			// Its instance is gone
+		case then == nil, hasInstance && then.InstanceID.String == "":
+			changes.Unknown = append(changes.Unknown, now)
+		case now.GitHubRunnerID.Int64 != 0 && then.GitHubRunnerID.Int64 == 0:
+			changes.Interrupted = append(changes.Interrupted, now)
 		}
 	}
-	return lost
+	for _, id := range revoked {
+		if backup.valid[id] {
+			changes.RevokedTokens++
+		}
+	}
+	return changes
 }
 
 // replace keeps the current database, and puts the backup in its place.
@@ -249,7 +280,7 @@ func (r *restore) keep(old *conn, name string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	_, err = old.copyTo(r.ctx, name, r.opts.Staged, r.opts.Own, nil)
+	_, err = old.copyTo(r.ctx, name, nil)
 	return version, err
 }
 
@@ -264,15 +295,10 @@ func (r *restore) recover() error {
 	return c.QueryRowContext(r.ctx, "SELECT COUNT(*) FROM sqlite_master").Scan(&n)
 }
 
-// prepareNext gives the copy of the backup its owner and mode, so that only the
-// rename is left.
+// prepareNext gives the copy of the backup its mode, so that only its name is left
+// to change.
 func (r *restore) prepareNext() error {
 	return do("prepare", func() error {
-		if r.opts.Own != nil {
-			if err := r.opts.Own(r.next.File); err != nil {
-				return err
-			}
-		}
 		if r.current != nil {
 			if err := r.next.Chmod(r.current.Mode().Perm()); err != nil {
 				return err
@@ -282,12 +308,12 @@ func (r *restore) prepareNext() error {
 	})
 }
 
-// putInPlace gives the copy of the backup the name of the database.
-func (r *restore) putInPlace() error {
+// putInPlace gives the copy of the backup the name of the database with f.
+func (r *restore) putInPlace(f func(target string) error) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	if err := do("replace", func() error { return r.next.rename(r.path) }); err != nil {
+	if err := do("replace", func() error { return f(r.path) }); err != nil {
 		return fmt.Errorf("failed to replace the database: %w", err)
 	}
 	r.result.Restored = true
@@ -395,7 +421,7 @@ func (r *restore) replaceHealthy(old *conn, version int64) error {
 		}
 	}
 
-	if err := r.putInPlace(); err != nil {
+	if err := r.putInPlace(r.next.rename); err != nil {
 		return err
 	}
 	return r.syncReplaced()
@@ -430,14 +456,8 @@ func (r *restore) replaceMoved(name string) (err error) {
 	}
 	var moved []string // Suffixes
 	defer func() {
-		if r.result.Restored {
-			return
-		}
-		for i := len(moved) - 1; i >= 0; i-- {
-			from, to := name+moved[i], r.path+moved[i]
-			if backErr := do("move back", func() error { return os.Rename(from, to) }); backErr != nil {
-				err = fmt.Errorf("%w. The current database could not be put back, so rename %s to %s yourself: %w", err, from, to, backErr)
-			}
+		if !r.result.Restored {
+			err = r.moveBack(name, moved, err)
 		}
 	}()
 	// The database comes last, so that it is missing as shortly as possible
@@ -451,11 +471,13 @@ func (r *restore) replaceMoved(name string) (err error) {
 		}
 		moved = append(moved, suffix)
 	}
-	if _, err := os.Lstat(r.path); !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("another process created %s during the restore, so try again", r.path)
-	}
 
-	if err := r.putInPlace(); err != nil {
+	// Another process can have created a new database, which must stay
+	err = r.putInPlace(r.next.link)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("another process created %s during the restore, so check which database you need", r.path)
+	}
+	if err != nil {
 		return err
 	}
 	for _, suffix := range FileSuffixes {
@@ -464,4 +486,74 @@ func (r *restore) replaceMoved(name string) (err error) {
 		}
 	}
 	return r.syncReplaced()
+}
+
+// moveBack gives the files of the current database their names back after err. If
+// another process created a new database, they do not belong to it, so they keep
+// the new names.
+func (r *restore) moveBack(name string, moved []string, err error) error {
+	var stay error
+	if now, statErr := os.Lstat(r.path); statErr == nil && !os.SameFile(now, r.current) {
+		stay = fs.ErrExist
+	} else if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		stay = statErr
+	}
+	for _, suffix := range FileSuffixes {
+		if !slices.Contains(moved, suffix) {
+			continue
+		}
+		from, to := name+suffix, r.path+suffix
+		if stay == nil {
+			backErr := do("move back", func() error { return renameNew(from, to) })
+			if backErr == nil {
+				continue
+			}
+			if suffix == "" {
+				stay = backErr // The others only belong to this one
+			}
+			err = fmt.Errorf("%w. The current database could not be put back, so rename %s to %s yourself: %w", err, from, to, backErr)
+			continue
+		}
+		err = fmt.Errorf("%w. A file of the previous database is now at %s", err, from)
+	}
+	return err
+}
+
+// renameNew renames a file, but does not replace another one.
+func renameNew(from, to string) error {
+	err := os.Link(from, to)
+	if noLinks(err) {
+		if err := missing(to); err != nil {
+			return err
+		}
+		return os.Rename(from, to)
+	}
+	if err != nil {
+		return err
+	}
+	return os.Remove(from)
+}
+
+// checkInterruptedRestore returns an error if there is no database at path, but
+// files of a restore that did not finish. A new database would hide that.
+func checkInterruptedRestore(path string) error {
+	file, err := databaseFile(path)
+	if err != nil || file == "" {
+		return err
+	}
+	if missing(file) != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Dir(file))
+	if err != nil {
+		return nil // Opening the database shows what is wrong
+	}
+	base := filepath.Base(file)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), base+".before-restore-") || strings.HasPrefix(e.Name(), base+".restore-") {
+			return fmt.Errorf("%s is missing, but there is %s, so a restore may not have finished. Restore a backup with arvm database restore, or move the files of the restore to another directory to start with an empty database",
+				file, filepath.Join(filepath.Dir(file), e.Name()))
+		}
+	}
+	return nil
 }

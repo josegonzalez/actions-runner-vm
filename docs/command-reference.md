@@ -65,14 +65,14 @@ The backup is complete and checked once the command succeeds. It prints the path
 arvm database restore --config config.yaml backup.db
 ```
 
-Before the question, the command checks the backup. It shows the newest time in it, and lists the runners that are not in it. Only `y` or `yes` restores it. Without a terminal, for example in a script, nothing changes unless you add `--yes`. The exit code is 0 if you answer no, and 1 after an error.
+Before the question, the command checks the backup. It shows the newest time in it and how many revoked tokens work again, and lists the runners that arvm will not know or will delete. [Restore](configuration.md#restore) says what to do about them. Only `y` or `yes` restores it. Without a terminal, for example in a script, nothing changes unless you add `--yes`. The exit code is 0 if you answer no, and 1 after an error.
 
 - The current database is kept as a file next to it, such as `state.db.before-restore-20261225T100000Z`, which you can restore too. arvm never deletes it. If the current database is damaged, its files are renamed instead.
 - If the command fails or you press Ctrl-C, the current database stays in place with all of its changes.
 - A backup from an older version of arvm is updated at the next start. One from a newer version is refused.
 - The command fails if a server or another process uses the database, or if the file system does not support locks.
 
-Run both commands as the user that runs the server. As root, `restore` gives the files it creates to the owner of the directory that holds the database. If other users can change the directory that a new file goes to, root first writes the copy to the system's temporary directory. Set `TMPDIR` if there is not enough space.
+Run both commands as the user that runs the server. Root must not run them on the directory of another user, so they refuse to, and say which user to use instead. That also applies if other users can write to the database, its directory or one above it, including directories such as `/tmp`, and to the directory of a new backup. If the server itself [runs as root](configuration.md#backup), the directory must belong to root.
 
 ## arvmctl
 
