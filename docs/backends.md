@@ -245,11 +245,15 @@ pools:
 
 ## When an instance is ready
 
-arvm waits up to five minutes for an instance before it installs the runner. Starting earlier can fail, because an instance accepts commands before its network works. With [`user_data`](#installing-packages-with-cloud-init), it first waits up to 15 minutes for cloud-init. For [clones](#cloning-runners-from-a-base), these waits apply to the base. With `nested`, arvm also waits up to two minutes for the Docker daemon to respond, both in the base and in each clone.
+arvm waits up to five minutes for an instance before it installs the runner. Starting earlier can fail, because an instance accepts commands before its network works. With [`user_data`](#installing-packages-with-cloud-init), it first waits up to 15 minutes for cloud-init. For [clones](#cloning-runners-from-a-base), these waits apply to the base. With `nested`, arvm also waits up to two minutes after the installation for the Docker daemon to respond, both in the base and in each clone. A runner whose Docker does not start in time fails.
 
 - Incus and LXD instances with systemd are ready once `systemctl is-system-running` reports `running` or `degraded`. Services that start slowly delay every runner, so disable the ones you do not need in the image.
-- Docker containers whose image includes Docker are ready once the inner Docker daemon responds.
+- Docker containers whose image includes Docker are ready once the inner Docker daemon responds. If the image does not include it, arvm does not wait for the Docker that `nested` installs, since it [may never start](nested-containers.md#docker-with-kata-containers).
 - Other instances are ready as soon as they can run commands.
+
+Without `nested`, arvm does not check whether Docker runs, even if the image has it, except on the `docker` backend. Set `nested: true` if your jobs need Docker from the start.
+
+After the installation, arvm checks that the Actions runner starts. If it does not, for example because a library is missing, the setup fails with `the Actions runner does not start in this image` and the runner's output. arvm installs the libraries on the distributions that the runner's own script knows. On others, the image must have them.
 
 ## See also
 

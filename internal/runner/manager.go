@@ -648,6 +648,14 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	if err := m.installRunner(limited, b, instance.ID, sw, p.Instance.Nested, false, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", limit(err))
 	}
+	// Docker may still be starting. Clones and bases have waited for it already.
+	// Containers have too if their image has Docker, and otherwise it may never
+	// start, as with Kata Containers.
+	if p.Instance.Nested && !m.bases.enabled(p.Backend) && b.Type() != types.BackendDocker {
+		if err := m.bases.waitForDocker(limited, b, instance.ID); err != nil {
+			return limit(err)
+		}
+	}
 
 	// Only GitHub's runner reads the file
 	var startArgs []string
@@ -762,7 +770,8 @@ rm -f "$INSTALLER"
 // installScript downloads the runner build matching the instance architecture.
 // Its first argument is the runner version. It does nothing if that version is
 // installed. If its second argument is "strict", it fails when the packages that
-// the runner needs cannot be installed.
+// the runner needs cannot be installed. Otherwise the image may have them, so only
+// a runner that does not start is an error.
 const installScript = `#!/bin/bash
 set -e
 RUNNER_VERSION="$1"
@@ -779,6 +788,10 @@ if [ "$(./bin/Runner.Listener --version 2>/dev/null)" = "$RUNNER_VERSION" ]; the
 curl -fsSL -o "${RUNNER_TARBALL}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
 tar xzf "./${RUNNER_TARBALL}"
 ./bin/installdependencies.sh || [ "$2" != strict ]
+if ! RUNNER_OUTPUT="$(./bin/Runner.Listener --version 2>&1)"; then
+  echo "the Actions runner does not start in this image: ${RUNNER_OUTPUT}" >&2
+  exit 1
+fi
 `
 
 // installRunner installs what a runner needs in an instance. logOutput gets the

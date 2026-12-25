@@ -11,7 +11,7 @@ Sharing the host's Docker socket with the runner is a common shortcut. It also l
 | [Docker with Kata Containers](#docker-with-kata-containers) | VM | No |
 | VMs: `incus-vm`, `lxd`, [`firecracker`](firecracker.md) | VM | Yes |
 
-With `instance.nested: true`, arvm installs Docker in the instance before the runner, unless the image already has it. The installation takes time for every runner, so include Docker in the image if you use it often. With [cloning on Orbstack](backends.md#cloning-runners-from-a-base), Docker is only installed when a base is built.
+With `instance.nested: true`, arvm installs Docker in the instance before the runner, unless the image already has it. The installation takes time for every runner, so include Docker in the image if you use it often. Except on the `docker` backend, a runner only gets jobs once its Docker daemon responds, and fails if that takes longer than two minutes. With [cloning on Orbstack](backends.md#cloning-runners-from-a-base), Docker is only installed when a base is built.
 
 ## Incus containers
 
