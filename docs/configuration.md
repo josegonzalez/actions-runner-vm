@@ -209,13 +209,15 @@ Jobs from before the change stay in the job list, but no longer link to their ru
 
 If arvm restarts before the last step, the pools are enabled again. Set `enabled: false` for them to prevent that, and remove it in the last step.
 
-**If the old server is gone,** arvm never learns that a job ended. Start arvm with the old address, disable the pools, and delete the runners with `arvmctl runner delete` once their jobs may end. Runners that stay `terminating` because the old server cannot be reached, although their instance is gone, do not keep you from changing the server. This also works if the old credentials are gone, since `private_key_path` then only has to name a valid private key. Create one that is used for nothing else:
+**If the old server is gone,** arvm never learns that a job ended. Start arvm with the old address, disable the pools, and delete the runners with `arvmctl runner delete` once their jobs may end. This also works if the old credentials are gone, since `private_key_path` then only has to name a valid private key. Create one that is used for nothing else:
 
 ```bash
 openssl genrsa -out unused.pem 2048
 ```
 
 The old server refuses it, and arvm keeps the runners after such an error. Do not use the key of the new app with the old address, since arvm would send logins signed with it to whoever answers there.
+
+Runners that stay `terminating` because the old server cannot be reached, although their instance is gone, do not keep you from changing the server.
 
 **Changing the scope:** follow the same steps before you change `github.scope`. arvm does not notice that change. It deletes the runners of the old scope, also those that have a job.
 

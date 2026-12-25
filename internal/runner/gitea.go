@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -197,9 +198,13 @@ func (g *giteaProvider) removeUnlessBusy(ctx context.Context, name string, id in
 	if busy[id] {
 		return types.RemovalHasJob, nil
 	}
-	hasJob, err := g.hasStoredJob(ctx, name)
+	hasJob, err := g.hasStoredJob(ctx, name, id)
 	if hasJob {
 		return types.RemovalHasJob, nil
+	}
+	if err != nil && !errors.Is(err, gitea.ErrNotFound) {
+		// arvm knows of a job, so it does not matter how long the runner was not busy
+		return "", fmt.Errorf("cannot tell whether the last known job of Gitea runner %d is completed: %w", id, err)
 	}
 	if unsure == nil {
 		unsure = err
@@ -241,8 +246,9 @@ func (g *giteaProvider) quietFor(id int64) time.Duration {
 }
 
 // hasStoredJob reports whether a runner has a stored job that Gitea does not say is
-// completed. The lists do not have a job that is being canceled.
-func (g *giteaProvider) hasStoredJob(ctx context.Context, name string) (bool, error) {
+// completed, and that it did not give to another runner since. The lists do not have a
+// job that is being canceled. The error is gitea.ErrNotFound if Gitea answered for all stored jobs, but does not have one.
+func (g *giteaProvider) hasStoredJob(ctx context.Context, name string, id int64) (bool, error) {
 	r, err := g.store.GetRunnerByName(name)
 	if err != nil {
 		return false, fmt.Errorf("failed to load runner %s: %w", name, err)
@@ -258,12 +264,50 @@ func (g *giteaProvider) hasStoredJob(ctx context.Context, name string) (bool, er
 		}
 		job, err := g.client.GetJob(ctx, stored.Repository.String, stored.GitHubJobID)
 		if err != nil {
-			unsure = err
-		} else if job.Status != gitea.JobCompleted {
+			if unsure == nil || !errors.Is(err, gitea.ErrNotFound) {
+				unsure = err
+			}
+			continue
+		}
+		waitsAgain := job.Status == gitea.JobQueued && job.RunnerID == 0
+		hasOther := job.RunnerID != 0 && job.RunnerID != id
+		if job.Status != gitea.JobCompleted && !waitsAgain && !hasOther {
 			return true, nil
 		}
 	}
 	return false, unsure
+}
+
+// JobGivenBack frees the runner of a job that Gitea took back from it, since the runner
+// did not get the answer with the job. The runner can take another job, and the check of
+// idle runners notices if it is gone. The job is stored again when it starts.
+func (m *Manager) JobGivenBack(event types.JobEvent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := m.runnerOf(event)
+	if err != nil {
+		return fmt.Errorf("failed to load runner %s: %w", event.RunnerName, err)
+	}
+	if r == nil || r.State != string(StateBusy) || r.CurrentJobID.Int64 != event.RequestID {
+		return nil
+	}
+	job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
+	if err != nil {
+		return fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
+	}
+	if job != nil && !job.CompletedAt.Valid {
+		if _, err := m.store.DB().Exec("DELETE FROM jobs WHERE id = ?", job.ID); err != nil {
+			return fmt.Errorf("failed to delete job %d: %w", event.RequestID, err)
+		}
+	}
+	r.State = string(StateIdle)
+	r.CurrentJobID = sql.NullInt64{}
+	r.BusyAt = sql.NullTime{}
+	if err := m.store.UpdateRunner(r); err != nil {
+		return fmt.Errorf("failed to save runner %s: %w", r.ID, err)
+	}
+	m.log.Info().Str("runner", r.ID).Int64("job_id", event.RequestID).Msg("Gitea gave the job of a runner back")
+	return nil
 }
 
 // jobCheck looks for the jobs of runners that were disabled at about the same time.
