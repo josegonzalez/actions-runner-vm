@@ -195,9 +195,10 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Docker container")
 
-	args := []string{"rm", id}
+	// Anonymous volumes hold what the runner's job stored, so they go too
+	args := []string{"rm", "-v", id}
 	if force {
-		args = []string{"rm", "-f", id}
+		args = []string{"rm", "-f", "-v", id}
 	}
 
 	cmd := b.dockerCmd(ctx, args...)

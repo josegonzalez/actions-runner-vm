@@ -470,7 +470,7 @@ func (b *Backend) convertImage(ctx context.Context, image, dst string) error {
 		return fmt.Errorf("failed to create container from %s: %w", image, err)
 	}
 	cid := strings.TrimSpace(string(output))
-	defer exec.Command("docker", "rm", "-f", cid).Run()
+	defer exec.Command("docker", "rm", "-f", "-v", cid).Run()
 
 	if err := exportTo(ctx, cid, tmp); err != nil {
 		return err

@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -146,6 +147,33 @@ func TestReadyCommand(t *testing.T) {
 	got := readyCommand()
 	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+func TestDeleteRemovesVolumes(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >> "+calls+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, force := range []bool{true, false} {
+		if err := b.Delete(context.Background(), "x", force); err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+	}
+
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "rm -f -v x\nrm -v x\n"; string(got) != want {
+		t.Errorf("Expected calls %q, got %q", want, got)
 	}
 }
 
