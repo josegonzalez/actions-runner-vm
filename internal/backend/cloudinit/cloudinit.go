@@ -81,9 +81,11 @@ func waitForExec(ctx context.Context, exec Exec, id string) error {
 			return nil
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
 		case <-bootCtx.Done():
+			// It also ends with ctx, which is not a timeout
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return fmt.Errorf("timeout waiting for instance to accept commands")
 		case <-time.After(pollInterval):
 		}
