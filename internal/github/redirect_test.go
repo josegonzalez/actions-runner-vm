@@ -160,6 +160,7 @@ func TestScaleSetRedirects(t *testing.T) {
 			{"subdomain", "https://x." + host + "/" + path, false},
 			{"another port", "https://" + host + ":8443/" + path, false},
 			{"http", "http://" + host + "/" + path, false},
+			{"http on the same port", "http://" + host + ":443/" + path, false},
 		} {
 			t.Run(request.name+" "+tt.name, func(t *testing.T) {
 				a := &redirectedAPI{from: request.method + " " + request.address, to: tt.to}
@@ -221,6 +222,102 @@ func TestRedirects_InstallationToken(t *testing.T) {
 	}
 }
 
+// These letters count as s and k without regard to case, but the hosts differ.
+func TestRedirects_OtherLetters(t *testing.T) {
+	const path = "/api/v3/actions/runner-registration"
+	for _, tt := range []struct {
+		name, server, to string
+		follow           bool
+	}{
+		{"other case", "https://sk.example.com", "https://SK.example.com", true},
+		{"U+017F", "https://sk.example.com", "https://\u017fk.example.com", false},
+		{"U+212A", "https://sk.example.com", "https://s\u212a.example.com", false},
+		{"U+017F, escaped", "https://sk.example.com", "https://%C5%BFk.example.com", false},
+		{"U+212A, escaped", "https://sk.example.com", "https://s%E2%84%AA.example.com", false},
+		{"other host with such letters", "https://sk.example.com", "https://\u00fc.example.com", false},
+		{"same host with such letters", "https://\u00fc.example.com", "https://\u00fc.example.com", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var asked []string
+			usual := &redirectedAPI{}
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				redirected := r.URL.Path == path || r.URL.Path == "/api/v3/orgs/o/actions/runners/42"
+				if redirected || strings.HasPrefix(r.URL.Path, "/moved") {
+					asked = append(asked, r.URL.Host)
+				}
+				if redirected {
+					return &http.Response{StatusCode: 307, Body: http.NoBody, Header: http.Header{"Location": {tt.to + "/moved" + r.URL.Path}}, Request: r}, nil
+				}
+				if strings.HasSuffix(r.URL.Path, "/42") {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":42}`)), Header: http.Header{}, Request: r}, nil
+				}
+				return usual.RoundTrip(r)
+			})
+			cfg := testOrg
+			cfg.AppID, cfg.InstallationID, cfg.PrivateKey, cfg.APIURL = 1, 2, testPrivateKey(t), tt.server+"/api/v3"
+			c, err := newClient(cfg, &http.Client{Transport: transport}, &http.Client{Transport: transport}, metrics.New(), logging.New("error"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, call := range map[string]func() error{
+				"REST":       func() error { _, err := c.GetRunner(t.Context(), 42); return err },
+				"scale sets": func() error { return useScaleSet(t.Context(), c) },
+			} {
+				asked = nil
+				err := call()
+				if tt.follow && (err != nil || len(asked) != 2) || !tt.follow && (!errors.Is(err, errRefusedRedirect) || len(asked) != 1) {
+					t.Errorf("%s: expected the redirect to be followed: %t, got %v and %q", name, tt.follow, err, asked)
+				}
+			}
+		})
+	}
+}
+
+// The address of a redirect can have a signature or a password.
+func TestRedirects_ErrorWithoutSecrets(t *testing.T) {
+	for _, tt := range []struct{ name, to, want string }{
+		{"another server", "https://user:secret@other.example.org/secret?sig=secret#secret", `another server: \"https://other.example.org\"`},
+		{"only a user", "https://secret@other.example.org:8443/", `another server: \"https://other.example.org:8443\"`},
+		{"invalid", "https://secret@other example/?sig=secret", "with an invalid address"},
+		{"control characters", "https://other.example.org%1B[2J/?sig=secret", "refused a redirect"},
+		{"other scheme", "secret:secret?secret", "refused a redirect"},
+	} {
+		for _, api := range []string{"REST", "scale sets"} {
+			t.Run(tt.name+" "+api, func(t *testing.T) {
+				from := "GET " + testAPI + "/orgs/o/actions/runners/42"
+				if api == "scale sets" {
+					from = "GET " + testQueue
+				}
+				a := &redirectedAPI{from: from, to: tt.to}
+				c := a.client(t)
+				var err error
+				if api == "REST" {
+					_, err = c.GetRunner(t.Context(), 42)
+				} else {
+					err = useScaleSet(t.Context(), c)
+				}
+				if !errors.Is(err, errRefusedRedirect) {
+					t.Fatalf("Expected a refused redirect, got %v", err)
+				}
+				text := err.Error()
+				if want := strings.ReplaceAll(tt.want, `\"`, `"`); !strings.Contains(text, want) {
+					t.Errorf("Expected %q, got %s", want, text)
+				}
+				if tt.name != "other scheme" && strings.Contains(text, "secret") || strings.Contains(text, "\x1b") {
+					t.Errorf("Expected no part of the address besides the server, got %s", text)
+				}
+			})
+		}
+	}
+}
+
+func TestRedirects_Loop(t *testing.T) {
+	a := &redirectedAPI{from: "GET " + testAPI + "/orgs/o/actions/runners/42", to: "/orgs/o/actions/runners/42"}
+	if _, err := a.client(t).GetRunner(t.Context(), 42); err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
+		t.Errorf("Expected an error after 10 redirects, got %v", err)
+	}
+}
+
 func TestInstallationToken_LargeAnswer(t *testing.T) {
 	for name, call := range map[string]func(c *Client) error{
 		"REST":       func(c *Client) error { _, err := c.GetRunner(context.Background(), 42); return err },
@@ -249,6 +346,43 @@ func TestInstallationToken_LargeAnswer(t *testing.T) {
 				t.Errorf("Expected at most %d bytes to be read, got %d", maxRESTAnswer, body.read)
 			}
 		})
+	}
+}
+
+// Every answer with a token has the limit, also after a redirect to a path that
+// does not say so.
+func TestScaleSetTokens_LargeAnswer(t *testing.T) {
+	for _, path := range []string{
+		"/app/installations/2/access_tokens", "/orgs/o/actions/runners/registration-token", "/actions/runner-registration",
+	} {
+		for _, redirects := range []int{0, 1, 2} {
+			t.Run(fmt.Sprintf("%s after %d redirects", path, redirects), func(t *testing.T) {
+				usual, body, moved := &redirectedAPI{}, &endless{start: strings.NewReader(`{"token":"`)}, 0
+				transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path != path && r.URL.Path != "/moved" {
+						return usual.RoundTrip(r)
+					}
+					if moved < redirects {
+						moved++
+						return &http.Response{StatusCode: 307, Body: http.NoBody, Header: http.Header{"Location": {"/moved"}}, Request: r}, nil
+					}
+					status := 201
+					if strings.HasSuffix(path, "/runner-registration") {
+						status = 200
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(io.LimitReader(body, 3*maxRESTAnswer)), ContentLength: -1, Header: http.Header{}, Request: r}, nil
+				})
+				cfg := testOrg
+				cfg.AppID, cfg.InstallationID, cfg.PrivateKey = 1, 2, testPrivateKey(t)
+				c, err := newClient(cfg, &http.Client{Transport: transport}, &http.Client{Transport: transport}, metrics.New(), logging.New("error"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := useScaleSet(t.Context(), c); err == nil || body.read == 0 || body.read > maxRESTAnswer {
+					t.Errorf("Expected an error after at most %d bytes, got %v after %d", maxRESTAnswer, err, body.read)
+				}
+			})
+		}
 	}
 }
 

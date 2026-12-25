@@ -342,6 +342,7 @@ curl --max-time 5 http://localhost:8443/ready
 ```
 
 - GitHub answers each request for jobs after about a minute, also if there are none. Only these answers count, and the first session after a start or after such an answer. Further sessions do not, so that arvm is also not ready if it can connect again and again but gets no jobs. arvm is therefore also not ready while GitHub refuses its requests for longer than 3 minutes, for example because of a rate limit or a revoked key. A question to `/ready` sends no request to GitHub.
+- arvm follows redirects of GitHub only on the same server. Otherwise the error in the log contains `refused a redirect to another server` and the address of that server. If `github.api_url` is outdated, correct it. If not, [open an issue](https://github.com/josegonzalez/actions-runner-vm/issues) with the message.
 - After a lost connection, and after the machine slept, it can take 3 minutes until arvm is not ready.
 - After a start, arvm is not ready until GitHub has answered for every scale set. While arvm checks the backends, it does not answer at all, so give each check a time limit of a few seconds.
 - Paused pools and full pools change nothing, and backends are not checked.

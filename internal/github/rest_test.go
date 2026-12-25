@@ -4,8 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -78,6 +76,7 @@ func TestRedirects(t *testing.T) {
 		{"subdomain", github, "https://x.api.github.com/x", false},
 		{"another port", github, "https://api.github.com:8443/x", false},
 		{"http", github, "http://api.github.com/x", false},
+		{"http on the same port", github, "http://api.github.com:443/x", false},
 		{"to https", "http://github.example.com/api/v3", "https://github.example.com/api/v3/x", true},
 		{"to https from another port", "http://github.example.com:8080/api/v3", "https://github.example.com/api/v3/x", true},
 		{"to https on the configured port", "http://github.example.com:8080/api/v3", "https://github.example.com:8080/api/v3/x", true},
@@ -115,16 +114,5 @@ func TestRedirects(t *testing.T) {
 				t.Errorf("Expected a second request with the token, got %v and %v", asked, err)
 			}
 		})
-	}
-}
-
-func TestRedirectCheck_Loop(t *testing.T) {
-	checkRedirect := redirectCheck(nil)
-	r := &http.Request{URL: &url.URL{Scheme: "https", Host: "api.github.com"}}
-	if err := checkRedirect(r, slices.Repeat([]*http.Request{r}, 9)); err != nil {
-		t.Errorf("Expected no error, got %v", err)
-	}
-	if err := checkRedirect(r, slices.Repeat([]*http.Request{r}, 10)); err == nil {
-		t.Error("Expected an error after 10 redirects")
 	}
 }
