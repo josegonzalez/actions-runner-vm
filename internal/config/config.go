@@ -21,6 +21,7 @@ import (
 type Config struct {
 	Global   GlobalConfig    `yaml:"global" toml:"global" json:"global"`
 	GitHub   GitHubConfig    `yaml:"github" toml:"github" json:"github"`
+	Gitea    GiteaConfig     `yaml:"gitea" toml:"gitea" json:"gitea"`
 	Backends []BackendConfig `yaml:"backends" toml:"backends" json:"backends"`
 	Pools    []PoolConfig    `yaml:"pools" toml:"pools" json:"pools"`
 	API      APIConfig       `yaml:"api" toml:"api" json:"api"`
@@ -57,7 +58,7 @@ type GitHubConfig struct {
 
 // ScopeConfig defines the runner scope.
 type ScopeConfig struct {
-	Type string `yaml:"type" toml:"type" json:"type"` // "organization" or "repository"
+	Type string `yaml:"type" toml:"type" json:"type"` // "organization" or "repository", for Gitea also "instance"
 	Name string `yaml:"name" toml:"name" json:"name"` // org name or owner/repo
 }
 
@@ -73,6 +74,7 @@ type BackendConfig struct {
 // PoolConfig defines a runner pool.
 type PoolConfig struct {
 	Name       string         `yaml:"name" toml:"name" json:"name"`
+	Provider   string         `yaml:"provider" toml:"provider" json:"provider"` // github or gitea, empty means github
 	Backend    string         `yaml:"backend" toml:"backend" json:"backend"`
 	Labels     []string       `yaml:"labels" toml:"labels" json:"labels"`
 	Instance   InstanceConfig `yaml:"instance" toml:"instance" json:"instance"`
@@ -198,7 +200,7 @@ func decode(data []byte, format string) (*Config, error) {
 		}
 	case "toml":
 		if err := toml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse TOML config: %w", err)
+			return nil, fmt.Errorf("failed to parse TOML config: %w", hideGiteaValue(err))
 		}
 	case "json":
 		if err := json.Unmarshal(data, cfg); err != nil {
@@ -223,9 +225,7 @@ func (c *Config) setDefaults() {
 	if c.Global.DispatchConcurrency == 0 {
 		c.Global.DispatchConcurrency = 50
 	}
-	if c.GitHub.ScaleSetPrefix == "" {
-		c.GitHub.ScaleSetPrefix = "arvm"
-	}
+	c.setProviderDefaults()
 	if c.API.Listen == "" {
 		c.API.Listen = "127.0.0.1:8443"
 	}
@@ -264,23 +264,8 @@ var runnerVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 // Validate checks the configuration for errors.
 func (c *Config) Validate() error {
-	if c.GitHub.AppID == 0 {
-		return fmt.Errorf("github.app_id is required")
-	}
-	if c.GitHub.InstallationID == 0 {
-		return fmt.Errorf("github.installation_id is required")
-	}
-	if c.GitHub.PrivateKeyPath == "" && c.GitHub.PrivateKey == "" {
-		return fmt.Errorf("github.private_key_path or github.private_key is required")
-	}
-	if c.GitHub.Scope.Type == "" {
-		return fmt.Errorf("github.scope.type is required")
-	}
-	if c.GitHub.Scope.Type != "organization" && c.GitHub.Scope.Type != "repository" {
-		return fmt.Errorf("github.scope.type must be 'organization' or 'repository'")
-	}
-	if c.GitHub.Scope.Name == "" {
-		return fmt.Errorf("github.scope.name is required")
+	if err := c.validateProviders(); err != nil {
+		return err
 	}
 
 	if c.Global.MaxConcurrentRunners < 0 {
@@ -334,6 +319,9 @@ func (c *Config) Validate() error {
 		}
 		if len(p.Labels) == 0 {
 			return fmt.Errorf("pool %s must have at least one label", p.Name)
+		}
+		if err := c.validatePoolProvider(p); err != nil {
+			return err
 		}
 		if p.MinRunners < 0 || p.MinRunners > p.MaxRunners {
 			return fmt.Errorf("pool %s min_runners must be between 0 and max_runners", p.Name)

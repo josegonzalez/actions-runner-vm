@@ -2,6 +2,7 @@
 package pool
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"strings"
@@ -36,15 +37,24 @@ type retry struct {
 	until time.Time
 }
 
-// Group is a set of pools that share the same labels, and so a scale set.
+// Group is a set of pools that share a provider and the same labels, and so
+// their jobs. On GitHub they also share a scale set.
 type Group struct {
-	Labels []string // Normalized: lowercase, unique and sorted
-	Pools  []string
+	Provider string   // Empty means GitHub
+	Labels   []string // Normalized: lowercase, unique and sorted
+	Pools    []string
 }
 
-// Key identifies the group by its labels.
+// Key identifies the group by its provider and labels. It is not meant to be
+// shown to users. The names of scale sets depend on the keys of GitHub groups,
+// so those must not change. The keys of Gitea groups start with a space, which
+// the labels of GitHub groups never do.
 func (g Group) Key() string {
-	return strings.Join(g.Labels, ",")
+	key := strings.Join(g.Labels, ",")
+	if g.Provider == config.ProviderGitea {
+		return " gitea:" + key
+	}
+	return key
 }
 
 // Pool represents a runner pool.
@@ -64,6 +74,7 @@ func NewManager(pools []config.PoolConfig, s *store.Store, log *logging.Logger) 
 	}
 
 	for _, cfg := range pools {
+		cfg.Provider = cmp.Or(cfg.Provider, config.ProviderGitHub)
 		m.pools[cfg.Name] = &Pool{
 			Config:  cfg,
 			Enabled: cfg.Enabled,
@@ -166,14 +177,14 @@ func (m *Manager) Disable(name string) error {
 	return nil
 }
 
-// Groups returns the pools grouped by their labels, sorted by key.
+// Groups returns the pools grouped by their provider and labels, sorted by key.
 func (m *Manager) Groups() []Group {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	byKey := make(map[string]*Group)
 	for name, pool := range m.pools {
-		g := Group{Labels: normalizeLabels(pool.Config.Labels)}
+		g := Group{Provider: pool.Config.Provider, Labels: normalizeLabels(pool.Config.Labels)}
 		if _, ok := byKey[g.Key()]; !ok {
 			byKey[g.Key()] = &g
 		}
@@ -204,7 +215,7 @@ func (m *Manager) EnabledConfigs(g Group) []config.PoolConfig {
 }
 
 // normalizeLabels makes label lists that match the same jobs equal. GitHub
-// ignores the case and order of labels.
+// and Gitea ignore the case and order of labels.
 func normalizeLabels(labels []string) []string {
 	seen := make(map[string]bool)
 	result := make([]string, 0, len(labels))

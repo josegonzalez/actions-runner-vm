@@ -83,6 +83,42 @@ func TestConvergeCreatesOnlyMissingRunners(t *testing.T) {
 	expectCreated(t, f, "a", "a", "a")
 }
 
+func TestConvergeKeepsProvidersApart(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	log := logging.New("error")
+	poolMgr := pool.NewManager([]config.PoolConfig{
+		{Name: "on-github", Provider: "github", Labels: []string{"gitea:linux"}, MaxRunners: 10, Enabled: true},
+		{Name: "on-gitea", Provider: "gitea", Labels: []string{"linux"}, MaxRunners: 10, Enabled: true},
+	}, s, log)
+	f := &fakeCreator{store: s}
+	d := New(100, f, poolMgr, log)
+
+	demand := map[string]Demand{
+		"github": {Assigned: 1, Running: 1},
+		"gitea":  {Assigned: 5, Running: 2},
+	}
+	groups := poolMgr.Groups()
+	if len(groups) != 2 {
+		t.Fatalf("Expected 2 groups, got %+v", groups)
+	}
+	for _, g := range groups {
+		converge(t, d, g, demand[g.Provider])
+	}
+	slices.Sort(f.created)
+	expectCreated(t, f, "on-gitea", "on-gitea", "on-gitea", "on-gitea", "on-gitea", "on-github")
+	if running, queued := d.GetActiveJobs(), d.GetQueueSize(); running != 3 || queued != 3 {
+		t.Errorf("Expected 3 running and 3 queued jobs, got %d and %d", running, queued)
+	}
+}
+
 func TestConvergeReplacesFailedAndTerminatingRunners(t *testing.T) {
 	d, f, _, g := setup(t, 100, config.PoolConfig{Name: "a", MaxRunners: 10})
 	addRunner(t, f, "r1", "a", "failed")
