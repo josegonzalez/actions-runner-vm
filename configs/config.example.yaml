@@ -29,7 +29,7 @@ backends:
     # Runners are isolated by default, which needs Orbstack 2.1.2 or later
     # settings:
     #   isolated: false         # allow access to the Mac and its files
-    #   isolate_network: false  # only allow access to other machines
+    #   isolate_network: false  # allow access to servers on the Mac and other machines
     #   user_data: /etc/arvm/user-data.yaml  # cloud-init file, to install packages
 
   # - name: incus-vms

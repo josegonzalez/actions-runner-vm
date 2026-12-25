@@ -81,8 +81,8 @@ backends:
 
 | Setting | Default | Effect when `true` |
 |---------|---------|--------------------|
-| `isolated` | `true` | Runners cannot access files on your Mac, run commands on it or connect to it. |
-| `isolate_network` | Same as `isolated` | Runners also cannot connect to other Orbstack machines or host IPs. They keep internet access. Needs `isolated`. |
+| `isolated` | `true` | Runners cannot access files on your Mac or run commands on it. |
+| `isolate_network` | Same as `isolated` | Runners also cannot connect to servers on your Mac or to other Orbstack machines. They keep internet access. Needs `isolated`. |
 
 Backend settings are strings, so TOML and JSON configuration files need quotes around the value: `"false"`. YAML does not.
 
