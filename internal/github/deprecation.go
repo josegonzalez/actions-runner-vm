@@ -1,0 +1,112 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/google/go-github/v60/github"
+)
+
+const (
+	// versionCheckInterval is how often GitHub is asked about the runner version.
+	versionCheckInterval = 24 * time.Hour
+	// versionWarningPeriod is how long before the end of a version arvm warns.
+	versionWarningPeriod = 14 * 24 * time.Hour
+)
+
+// errNoVersionDates means that GitHub does not offer the dates of a version, such
+// as GitHub Enterprise Server.
+var errNoVersionDates = errors.New("GitHub has no dates for this version of the Actions runner")
+
+// runnerVersionEnd returns when GitHub stops accepting a version of the Actions
+// runner, for registration or for jobs, whichever is first. It is zero if no end
+// is known. With an error, the time can still be set, from the other date.
+func (c *Client) runnerVersionEnd(ctx context.Context, version string) (time.Time, error) {
+	var scope string
+	if org := c.GetOrg(); org != "" {
+		scope = "orgs/" + org
+	} else if owner, repo := c.GetRepo(); owner != "" {
+		scope = "repos/" + owner + "/" + repo
+	} else {
+		return time.Time{}, errors.New("invalid scope configuration")
+	}
+
+	req, err := c.client.NewRequest(http.MethodGet, scope+"/actions/runners/deprecations/"+version, nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var dates struct {
+		Registration *string `json:"registration_deprecates_at"`
+		Runtime      *string `json:"runtime_deprecates_at"`
+	}
+	if _, err := c.client.Do(ctx, req, &dates); err != nil {
+		var refused *github.ErrorResponse
+		if errors.As(err, &refused) && refused.Response.StatusCode == http.StatusNotFound {
+			return time.Time{}, errNoVersionDates
+		}
+		return time.Time{}, err
+	}
+
+	var end time.Time
+	var errs []error
+	for _, d := range []struct {
+		name  string
+		value *string
+	}{
+		{"registration_deprecates_at", dates.Registration},
+		{"runtime_deprecates_at", dates.Runtime},
+	} {
+		if d.value == nil {
+			continue
+		}
+		date, err := time.Parse(time.RFC3339, *d.value)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("unexpected answer from GitHub: %s is not a date", d.name))
+			continue
+		}
+		if !date.IsZero() && (end.IsZero() || date.Before(end)) {
+			end = date
+		}
+	}
+	return end, errors.Join(errs...)
+}
+
+// WatchRunnerVersion logs when GitHub stops accepting a version of the Actions
+// runner, now and once a day, from two weeks before. It returns when ctx is done,
+// or if GitHub does not offer this information.
+func (c *Client) WatchRunnerVersion(ctx context.Context, version string) {
+	ticker := time.NewTicker(versionCheckInterval)
+	defer ticker.Stop()
+	for {
+		end, err := c.runnerVersionEnd(ctx, version)
+		if ctx.Err() != nil || errors.Is(err, errNoVersionDates) {
+			return
+		}
+		if err != nil {
+			c.log.Warn().Err(err).Str("version", version).
+				Msg("Failed to ask GitHub how long it accepts this version of the Actions runner")
+		}
+		c.logVersionEnd(version, end)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *Client) logVersionEnd(version string, end time.Time) {
+	const advice = "Update arvm, or global.runner_version if you set it"
+	now, date := time.Now(), end.UTC().Format(time.DateOnly)
+	switch {
+	case end.IsZero() || end.After(now.Add(versionWarningPeriod)):
+	case end.After(now):
+		c.log.Warn().Msgf("GitHub stops accepting Actions runner %s on %s. %s", version, date, advice)
+	default:
+		c.log.Error().Msgf("GitHub no longer accepts Actions runner %s since %s. %s", version, date, advice)
+	}
+}

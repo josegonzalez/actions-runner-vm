@@ -38,6 +38,7 @@ The alternative is for GitHub to send a webhook for each job, but that needs a s
 
 - arvm creates one scale set for each distinct set of pool labels, in the default runner group. Pools with the same labels share one.
 - Its name is the [`scale_set_prefix`](configuration.md#github) followed by a hash of the labels, such as `arvm-1f2e3d4c5b6a`. New labels therefore lead to a new scale set.
+- arvm turns off the [runner's own updates](configuration.md#old-runner-versions) in its scale sets. For an existing one without this setting, it tries that once when it connects. If GitHub refuses or ignores the change, arvm logs `Failed to turn off the updates of the Actions runner`. Everything else works as before, but runners may still update themselves before a job. To fix that, stop arvm while the scale set has no jobs, delete the scale set on GitHub, and start arvm, which creates it again.
 - Scale sets stay on GitHub when arvm stops, so that jobs queue until it returns.
 - arvm does not delete scale sets that no pool uses anymore. GitHub may still assign jobs to them, which then never run. arvm logs a warning with their names at startup, so that you can delete them.
 

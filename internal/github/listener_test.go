@@ -75,6 +75,8 @@ type fakeAPI struct {
 	mu       sync.Mutex
 	sets     []scaleset.RunnerScaleSet
 	creates  int
+	updates  []scaleset.RunnerScaleSet
+	update   func(set scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
 	sessions int
 	openErrs []error
 	opened   []time.Time
@@ -103,6 +105,13 @@ func (f *fakeAPI) CreateRunnerScaleSet(ctx context.Context, set *scaleset.Runner
 	set.ID = f.creates
 	f.sets = append(f.sets, *set)
 	return set, nil
+}
+
+func (f *fakeAPI) UpdateRunnerScaleSet(ctx context.Context, id int, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updates = append(f.updates, *set)
+	return f.update(*set)
 }
 
 func (f *fakeAPI) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.RunnerScaleSetJitRunnerSetting, id int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {

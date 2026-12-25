@@ -55,7 +55,7 @@ func (a limitedAPI) client(t *testing.T) (*Client, *logging.Logger, *syncBuffer)
 	}
 	const scaleSets = "/tenant/_apis/runtime/runnerscalesets"
 	reply("POST /api/v3/app/installations/2/access_tokens", answer{status: 201, body: `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`}, a.token)
-	reply("GET "+scaleSets, answer{status: 200, body: `{"count":1,"value":[{"id":1,"name":"other"}]}`}, nil)
+	reply("GET "+scaleSets, answer{status: 200, body: `{"count":1,"value":[{"id":1,"name":"other","runnerSetting":{"disableUpdate":true}}]}`}, nil)
 	reply("DELETE "+scaleSets+"/1/sessions/{id}", answer{status: 204}, nil)
 	reply("POST "+scaleSets+"/1/generatejitconfig", answer{status: 200, body: `{"runner":{"id":42},"encodedJITConfig":"x"}`}, a.jit)
 	mux.HandleFunc("POST "+scaleSets+"/1/sessions", func(w http.ResponseWriter, r *http.Request) {

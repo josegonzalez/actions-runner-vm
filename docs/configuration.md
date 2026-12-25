@@ -98,7 +98,19 @@ global:
 | `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state. |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools. Jobs above the limit wait on GitHub. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
-| `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to versions that are too old, so prefer updating arvm over pinning this for long. |
+| `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. |
+
+### Old runner versions
+
+Runners do not update themselves, since each one would have to download the update before its only job. The version that arvm installs is therefore the one that runs. According to [GitHub's documentation](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), such a runner must be updated within 63 days after a newer version is available, or it gets no jobs. This can be earlier for critical security updates.
+
+At startup and once a day, arvm asks GitHub when it stops accepting the installed version. It logs a warning in the last two weeks before that date, and an error after it:
+
+```
+GitHub stops accepting Actions runner 2.339.1 on 2026-12-31. Update arvm, or global.runner_version if you set it
+```
+
+GitHub Enterprise Server does not document this request. If the server does not support it, arvm logs nothing.
 
 ### Data directory
 

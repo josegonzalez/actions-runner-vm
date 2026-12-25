@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,10 @@ import (
 
 // defaultRunnerGroupID is the ID of the default runner group in every scope.
 const defaultRunnerGroupID = 1
+
+// scaleSetUpdateTimeout limits the change of an existing scale set, including
+// retries. Its session is opened afterwards, also if the change failed.
+const scaleSetUpdateTimeout = 10 * time.Second
 
 // Dispatcher creates runners to meet demand.
 type Dispatcher interface {
@@ -46,6 +51,7 @@ type scaleSetAPI interface {
 	GetRunnerScaleSet(ctx context.Context, runnerGroupID int, name string) (*scaleset.RunnerScaleSet, error)
 	ListRunnerScaleSets(ctx context.Context, runnerGroupID int) ([]scaleset.RunnerScaleSet, error)
 	CreateRunnerScaleSet(ctx context.Context, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
+	UpdateRunnerScaleSet(ctx context.Context, scaleSetID int, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
 	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
 	OpenSession(ctx context.Context, scaleSetID int, owner string) (session, error)
 }
@@ -69,6 +75,7 @@ type Listener struct {
 	jobs       JobTracker
 	log        *logging.Logger
 	newRunners *rateLimit // For the JIT configs of all scale sets
+	changed    sync.Map   // Names of the scale sets that disableUpdates tried to change
 
 	convergeInterval time.Duration
 	minBackoff       time.Duration
@@ -299,6 +306,7 @@ func (l *Listener) ensureScaleSet(ctx context.Context, g pool.Group) (*scaleset.
 		return nil, fmt.Errorf("failed to look up scale set %s: %w", name, err)
 	}
 	if set != nil {
+		l.disableUpdates(ctx, set)
 		return set, nil
 	}
 
@@ -310,12 +318,47 @@ func (l *Listener) ensureScaleSet(ctx context.Context, g pool.Group) (*scaleset.
 		Name:          name,
 		RunnerGroupID: defaultRunnerGroupID,
 		Labels:        labels,
+		RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create scale set %s: %w", name, err)
 	}
 	l.log.Info().Str("scale_set", name).Strs("labels", g.Labels).Msg("Created scale set")
 	return set, nil
+}
+
+// disableUpdates turns off the runner's own updates for a scale set that was
+// created without this setting. Runners work without it, so an error is only
+// logged, and each scale set is only tried once.
+func (l *Listener) disableUpdates(ctx context.Context, set *scaleset.RunnerScaleSet) {
+	if set.RunnerSetting.DisableUpdate || l.newRunners.active() != nil {
+		return // During a rate limit, the next connection can still do it
+	}
+	if _, tried := l.changed.LoadOrStore(set.Name, true); tried {
+		return
+	}
+
+	// Everything that GitHub returned is sent back, except for its statistics
+	change := *set
+	change.Labels = slices.Clone(set.Labels) // The client can change these
+	change.Statistics = nil
+	change.RunnerSetting.DisableUpdate = true
+
+	updateCtx, cancel := context.WithTimeout(ctx, scaleSetUpdateTimeout)
+	defer cancel()
+	updated, err := l.api.UpdateRunnerScaleSet(updateCtx, set.ID, &change)
+	if ctx.Err() != nil {
+		return
+	}
+	if err == nil && (updated == nil || !updated.RunnerSetting.DisableUpdate) {
+		err = errors.New("GitHub ignored the change")
+	}
+	if err != nil {
+		l.log.Warn().Err(err).Str("scale_set", set.Name).
+			Msg("Failed to turn off the updates of the Actions runner, so runners may still update themselves before a job")
+		return
+	}
+	l.log.Info().Str("scale_set", set.Name).Msg("Turned off the updates of the Actions runner")
 }
 
 // scaler handles the messages of one scale set.
