@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoad_YAML(t *testing.T) {
@@ -907,5 +908,54 @@ func TestLoad_Extensions(t *testing.T) {
 		if _, err := Load(path); !errors.Is(err, ErrUnsupportedFormat) {
 			t.Errorf("%s: expected ErrUnsupportedFormat, got %v", name, err)
 		}
+	}
+}
+
+func TestCloneConfig(t *testing.T) {
+	parse := func(backendType, clone string) (*Config, error) {
+		t.Helper()
+		cfg, err := Parse([]byte(`
+github: {app_id: 1, installation_id: 2, private_key: key, scope: {type: organization, name: o}}
+backends: [{name: b1, type: `+backendType+`, clone: `+clone+`}]
+pools: [{name: p1, backend: b1, labels: [linux]}]
+`), "yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg, cfg.Validate()
+	}
+
+	for _, tt := range []struct {
+		clone string
+		age   time.Duration
+	}{
+		{"{}", 7 * 24 * time.Hour},
+		{"{enabled: true}", 7 * 24 * time.Hour},
+		{"{enabled: true, base_max_age: 1d12h}", 36 * time.Hour},
+		{"{enabled: false, base_max_age: 24h}", 24 * time.Hour},
+	} {
+		cfg, err := parse("orbstack", tt.clone)
+		if err != nil {
+			t.Errorf("Unexpected error for %s: %v", tt.clone, err)
+			continue
+		}
+		if age, err := cfg.Backends[0].Clone.MaxAge(); err != nil || age != tt.age {
+			t.Errorf("Expected %s for %s, got %s and %v", tt.age, tt.clone, age, err)
+		}
+	}
+
+	for _, enabled := range []string{"true", "false"} {
+		for _, age := range []string{"0s", "-1d", "soon"} {
+			clone := "{enabled: " + enabled + ", base_max_age: " + age + "}"
+			if _, err := parse("orbstack", clone); err == nil || !strings.Contains(err.Error(), "clone.base_max_age") {
+				t.Errorf("Expected an error that names the setting for %s, got %v", clone, err)
+			}
+		}
+	}
+	if _, err := parse("incus-vm", "{enabled: true}"); err == nil || !strings.Contains(err.Error(), "clone.enabled") {
+		t.Errorf("Expected an error that names the setting, got %v", err)
+	}
+	if _, err := parse("incus-vm", "{base_max_age: 24h}"); err != nil {
+		t.Errorf("Unexpected error: %v", err)
 	}
 }

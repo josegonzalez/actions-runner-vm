@@ -32,6 +32,10 @@ backends:
     # settings:
     #   isolated: false         # allow access to the Mac and its files
     #   isolate_network: false  # allow access to servers on the Mac and other machines
+    # Clone runners from a prepared machine, so that they start within seconds
+    # clone:
+    #   enabled: true
+    #   base_max_age: 7d        # rebuild the prepared machine after this time
 
   # - name: incus-vms
   #   type: incus-vm

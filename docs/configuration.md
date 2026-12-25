@@ -37,7 +37,7 @@ global:
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn` or `error`. |
 | `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state. |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools. Jobs above the limit wait on GitHub. |
-| `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. |
+| `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
 | `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to versions that are too old, so prefer updating arvm over pinning this for long. |
 
 ### Data directory
@@ -102,6 +102,8 @@ backends:
 | `remote` | Local host | Where to connect to. An Incus or LXD remote, or a Docker host such as `ssh://pi@pi1`. |
 | `project` | None | Incus or LXD project. |
 | `settings` | None | Options that depend on the type. See [Backends](backends.md). |
+| `clone.enabled` | `false` | Clone runners from a prepared base, so that they start faster. Only for `orbstack`. See [Cloning runners from a base](backends.md#cloning-runners-from-a-base). |
+| `clone.base_max_age` | `7d` | Age after which a base is rebuilt, such as `12h` or `7d`. |
 
 ## Pools
 
@@ -132,7 +134,7 @@ pools:
 | `instance.cpus` | Backend default | Number of CPUs. |
 | `instance.memory_mb` | Backend default | Memory in MB. |
 | `instance.disk_gb` | Backend default | Disk size in GB. Docker ignores it. See [Resource limits](backends.md#resource-limits). |
-| `instance.user_data` | None | Path of a cloud-init file that sets up each runner. The image must contain cloud-init. Docker ignores it. See [Installing packages with cloud-init](backends.md#installing-packages-with-cloud-init). |
+| `instance.user_data` | None | Path of a cloud-init file that sets up each runner, or the base it is cloned from. The image must contain cloud-init. Docker ignores it. See [Installing packages with cloud-init](backends.md#installing-packages-with-cloud-init). |
 | `instance.nested` | `false` | Install Docker in the instance. See [Nested containers](nested-containers.md). |
 
 arvm logs a warning at startup for each pool that sets an instance setting its backend ignores.

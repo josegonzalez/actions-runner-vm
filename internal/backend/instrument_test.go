@@ -46,23 +46,67 @@ func (b *stubBackend) GetLogs(context.Context, string, time.Time) (io.ReadCloser
 }
 func (b *stubBackend) CopyFile(context.Context, string, io.Reader, string, int) error { return b.err }
 
-// TestInstrument calls every operation of the interface, so that new ones are
-// not forgotten.
+// stubCloner is a stubBackend that supports cloning.
+type stubCloner struct{ *stubBackend }
+
+func (b stubCloner) BaseKey(types.InstanceSpec) (string, error) { return "key", b.err }
+func (b stubCloner) ListBases(context.Context) ([]string, error) {
+	return []string{"base"}, b.err
+}
+func (b stubCloner) SealBase(context.Context, string, string) error { return b.err }
+func (b stubCloner) Clone(context.Context, string, types.InstanceSpec) (*types.Instance, error) {
+	return b.instance, b.err
+}
+
 func TestInstrument(t *testing.T) {
+	testInstrument(t, reflect.TypeFor[types.Backend](), func(b *stubBackend) types.Backend { return b })
+}
+
+func TestInstrumentCloner(t *testing.T) {
+	testInstrument(t, reflect.TypeFor[types.Cloner](), func(b *stubBackend) types.Backend { return stubCloner{b} })
+
+	m := metrics.New()
+	if _, ok := Instrument(&stubBackend{}, m).(types.Cloner); ok {
+		t.Error("Expected a backend without cloning to stay one")
+	}
+	b, ok := Instrument(stubCloner{&stubBackend{}}, m).(types.Cloner)
+	if !ok {
+		t.Fatal("Expected a backend with cloning to stay one")
+	}
+	ctx := context.Background()
+	key, err := b.BaseKey(types.InstanceSpec{})
+	if key != "key" || err != nil {
+		t.Errorf("Expected the backend's key, got %q and %v", key, err)
+	}
+	_, listErr := b.ListBases(ctx)
+	sealErr := b.SealBase(ctx, "a", "b")
+	_, cloneErr := b.Clone(ctx, "b", types.InstanceSpec{})
+	if err := errors.Join(listErr, sealErr, cloneErr); err != nil {
+		t.Error(err)
+	}
+	metricstest.Gather(t, m).Check(t, "arvm_", metricstest.Series{
+		`arvm_backend_operations_total{backend="b1",operation="list_bases",result="success"}`: 1,
+		`arvm_backend_operations_total{backend="b1",operation="seal_base",result="success"}`:  1,
+		`arvm_backend_operations_total{backend="b1",operation="clone",result="success"}`:      1,
+	})
+}
+
+// testInstrument calls every operation of an interface, so that new ones are
+// not forgotten.
+func testInstrument(t *testing.T, api reflect.Type, newBackend func(b *stubBackend) types.Backend) {
 	contextType := reflect.TypeFor[context.Context]()
 	for _, wantErr := range []error{nil, errors.New("failed")} {
 		m := metrics.New()
-		stub := &stubBackend{
+		stub := newBackend(&stubBackend{
 			instance: &types.Instance{ID: "i"},
 			// Exit codes belong to the command, not to the operation
 			result: &types.ExecResult{ExitCode: 1},
 			logs:   io.NopCloser(strings.NewReader("logs")),
 			err:    wantErr,
-		}
+		})
 		plain, wrapped := reflect.ValueOf(stub), reflect.ValueOf(Instrument(stub, m))
 
 		operations := 0
-		api := reflect.TypeFor[types.Backend]()
 		for i := range api.NumMethod() {
 			method := api.Method(i)
 			if method.Type.NumIn() == 0 || method.Type.In(0) != contextType {
@@ -76,7 +120,7 @@ func TestInstrument(t *testing.T) {
 			}
 			want, got := plain.MethodByName(method.Name).Call(args), wrapped.MethodByName(method.Name).Call(args)
 			for j := range want {
-				if want[j].Interface() != got[j].Interface() {
+				if !reflect.DeepEqual(want[j].Interface(), got[j].Interface()) {
 					t.Errorf("%s: expected the backend's results, got %v", method.Name, got[j])
 				}
 			}

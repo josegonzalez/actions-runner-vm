@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -93,13 +94,11 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Orbstack machine")
 
 	// Create the machine using orb create
-	cmd := exec.CommandContext(ctx, "orb", b.createArgs(spec)...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		if strings.Contains(string(output), "unknown flag") {
-			return nil, fmt.Errorf("failed to create machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later, and isolation needs 2.1.2 or later unless the backend sets isolated to false: %w, output: %s", err, string(output))
+	if _, err := orb(ctx, b.createArgs(spec)...); err != nil {
+		if strings.Contains(err.Error(), "unknown flag") {
+			return nil, fmt.Errorf("failed to create machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later, and isolation needs 2.1.2 or later unless the backend sets isolated to false: %w", err)
 		}
-		return nil, fmt.Errorf("failed to create machine: %w, output: %s", err, string(output))
+		return nil, fmt.Errorf("failed to create machine: %w", err)
 	}
 
 	if spec.UserData != "" {
@@ -117,13 +116,17 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	return instance, nil
 }
 
-// createArgs builds the orb create arguments, defaulting to amd64.
-func (b *Backend) createArgs(spec types.InstanceSpec) []string {
-	arch := spec.Arch
-	if arch == "" {
-		arch = "amd64"
+// machineArch returns the architecture of a machine, which is amd64 by default.
+func machineArch(spec types.InstanceSpec) string {
+	if spec.Arch == "" {
+		return "amd64"
 	}
-	args := []string{"create", "-a", arch}
+	return spec.Arch
+}
+
+// createArgs builds the orb create arguments.
+func (b *Backend) createArgs(spec types.InstanceSpec) []string {
+	args := []string{"create", "-a", machineArch(spec)}
 
 	// Add resource limits, memory is in MiB and disk in GiB
 	if spec.CPUs > 0 {
@@ -155,6 +158,20 @@ func runArgs(id string, cmd ...string) []string {
 	return append([]string{"run", "-m", id, "-u", "root"}, cmd...)
 }
 
+// orb runs an orb command and returns its standard output. If the command fails,
+// the error has all of its output. The command ends with ctx, even if it left a
+// child behind that keeps its output open.
+func orb(ctx context.Context, args ...string) (string, error) {
+	result, err := cli.Run(ctx, exec.CommandContext(ctx, "orb", args...), nil)
+	if err != nil {
+		return "", err
+	}
+	if result.ExitCode != 0 {
+		return "", fmt.Errorf("exit status %d, output: %s%s", result.ExitCode, result.Stdout, result.Stderr)
+	}
+	return result.Stdout, nil
+}
+
 type orbMachine struct {
 	Name    string `json:"name"`
 	State   string `json:"state"`
@@ -163,16 +180,23 @@ type orbMachine struct {
 	Default bool   `json:"default"`
 }
 
-func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
-	cmd := exec.CommandContext(ctx, "orb", "list", "-f", "json")
-	output, err := cmd.Output()
+func listMachines(ctx context.Context) ([]orbMachine, error) {
+	output, err := orb(ctx, "list", "-f", "json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to list machines: %w", err)
 	}
 
 	var machines []orbMachine
-	if err := json.Unmarshal(output, &machines); err != nil {
+	if err := json.Unmarshal([]byte(output), &machines); err != nil {
 		return nil, fmt.Errorf("failed to parse machine list: %w", err)
+	}
+	return machines, nil
+}
+
+func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
+	machines, err := listMachines(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	for _, m := range machines {
@@ -204,29 +228,22 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 		args = append(args, "-f")
 	}
 
-	cmd := exec.CommandContext(ctx, "orb", args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to delete machine: %w, output: %s", err, string(output))
+	if _, err := orb(ctx, args...); err != nil {
+		return fmt.Errorf("failed to delete machine: %w", err)
 	}
 	return nil
 }
 
 func (b *Backend) Start(ctx context.Context, id string) error {
-	cmd := exec.CommandContext(ctx, "orb", "start", id)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to start machine: %w, output: %s", err, string(output))
+	if _, err := orb(ctx, "start", id); err != nil {
+		return fmt.Errorf("failed to start machine: %w", err)
 	}
 	return nil
 }
 
 func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
-	args := []string{"stop", id}
-	cmd := exec.CommandContext(ctx, "orb", args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to stop machine: %w, output: %s", err, string(output))
+	if _, err := orb(ctx, "stop", id); err != nil {
+		return fmt.Errorf("failed to stop machine: %w", err)
 	}
 	return nil
 }
@@ -288,4 +305,93 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
 	}
 	return nil
+}
+
+// BaseKey covers the user data's contents, so that changing the file leads to a
+// new base.
+func (b *Backend) BaseKey(spec types.InstanceSpec) (string, error) {
+	var userData []byte
+	if spec.UserData != "" {
+		var err error
+		if userData, err = os.ReadFile(spec.UserData); err != nil {
+			return "", fmt.Errorf("failed to read user_data: %w", err)
+		}
+	}
+	key, err := json.Marshal(struct {
+		Image          string
+		Arch           string
+		Isolated       bool
+		IsolateNetwork bool
+		HasUserData    bool
+		UserData       []byte
+	}{spec.Image, machineArch(spec), b.isolated, b.isolateNetwork, spec.UserData != "", userData})
+	return string(key), err
+}
+
+// ListBases returns the names of all bases on this Mac, which Orbstack backends
+// share.
+func (b *Backend) ListBases(ctx context.Context) ([]string, error) {
+	machines, err := listMachines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, m := range machines {
+		if strings.HasPrefix(m.Name, types.BasePrefix) || strings.HasPrefix(m.Name, types.BuildPrefix) {
+			names = append(names, m.Name)
+		}
+	}
+	return names, nil
+}
+
+// SealBase empties the machine ID, so that each clone generates its own when it
+// boots.
+func (b *Backend) SealBase(ctx context.Context, name, newName string) error {
+	b.log.Info().Str("name", name).Str("base", newName).Msg("Sealing Orbstack base")
+
+	if _, err := orb(ctx, runArgs(name, "truncate", "-s", "0", "/etc/machine-id")...); err != nil {
+		return fmt.Errorf("failed to empty the machine ID: %w", err)
+	}
+	if err := b.Stop(ctx, name, false); err != nil {
+		return err
+	}
+	if _, err := orb(ctx, "rename", name, newName); err != nil {
+		return fmt.Errorf("failed to rename machine: %w", err)
+	}
+	return nil
+}
+
+// Clone sets the limits before it starts the machine, so that no job runs
+// without them.
+func (b *Backend) Clone(ctx context.Context, base string, spec types.InstanceSpec) (*types.Instance, error) {
+	b.log.Info().Str("name", spec.Name).Str("base", base).Msg("Cloning Orbstack machine")
+
+	if _, err := orb(ctx, "clone", base, spec.Name); err != nil {
+		return nil, fmt.Errorf("failed to clone machine: %w", err)
+	}
+	for _, limit := range []struct {
+		option string
+		value  int64
+	}{
+		{"cpu", int64(spec.CPUs)},
+		{"memory_mib", int64(spec.MemoryMB)},
+		{"disk_bytes", int64(spec.DiskGB) << 30},
+	} {
+		if limit.value <= 0 {
+			continue
+		}
+		option := "machine." + spec.Name + "." + limit.option
+		if _, err := orb(ctx, "config", "set", option, strconv.FormatInt(limit.value, 10)); err != nil {
+			return nil, fmt.Errorf("failed to set %s of the machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later: %w", limit.option, err)
+		}
+	}
+	if err := b.Start(ctx, spec.Name); err != nil {
+		return nil, err
+	}
+	return &types.Instance{
+		ID:         spec.Name,
+		Name:       spec.Name,
+		Status:     types.StatusRunning,
+		BackendRef: spec.Name,
+	}, nil
 }
