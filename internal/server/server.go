@@ -30,12 +30,18 @@ type Server struct {
 	cfg        *config.Config
 	log        *logging.Logger
 	store      *store.Store
-	backends   *backend.Coordinator
+	backends   backends
 	poolMgr    *pool.Manager
 	runnerMgr  runnerManager
 	dispatcher *dispatcher.Dispatcher
 	listener   *github.Listener
 	apiServer  httpServer
+}
+
+// backends is the part of backend.Coordinator that the server controls.
+type backends interface {
+	Initialize(ctx context.Context) error
+	Maintain(ctx context.Context)
 }
 
 // runnerManager is the part of runner.Manager that the server controls.
@@ -167,6 +173,11 @@ func checkUserData(pools []config.PoolConfig) error {
 func (s *Server) Run(ctx context.Context) error {
 	s.log.Info().Msg("Initializing server components")
 
+	// Instances from before a restart may still run, so this does not wait for
+	// the backends to be initialized
+	stopMaintain := s.startMaintain(ctx)
+	defer stopMaintain()
+
 	// Initialize backends
 	if err := s.backends.Initialize(ctx); err != nil {
 		return fmt.Errorf("failed to initialize backends: %w", err)
@@ -212,6 +223,23 @@ func (s *Server) Run(ctx context.Context) error {
 	// Graceful shutdown. The cleanup must end before the store is closed.
 	stopCleanup()
 	return s.shutdown()
+}
+
+// startMaintain does the background work of the backends. The returned function
+// stops this and waits for it to end.
+func (s *Server) startMaintain(ctx context.Context) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.backends.Maintain(ctx)
+	}()
+
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // startCleanup deletes data older than its retention in the background, now and

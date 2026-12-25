@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -236,6 +238,61 @@ func TestCoordinatorInitialize(t *testing.T) {
 	err := c.Initialize(ctx)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
+	}
+}
+
+func TestCoordinatorMaintain(t *testing.T) {
+	dataDir := t.TempDir()
+	consoleLog := filepath.Join(dataDir, "instances", "vm", "console.log")
+	if err := os.MkdirAll(filepath.Dir(consoleLog), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(consoleLog, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(consoleLog, 16<<20+1); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := NewCoordinator([]config.BackendConfig{
+		{Name: "docker", Type: "docker"},
+		{Name: "fc", Type: "firecracker", Settings: map[string]string{"kernel": "/k", "data_dir": dataDir}},
+	}, metrics.New(), logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Maintain(ctx)
+	}()
+
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		fi, err := os.Stat(consoleLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Size() == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Expected the console log to be emptied, got %d bytes", fi.Size())
+		}
+	}
+	select {
+	case <-done:
+		t.Fatal("Expected Maintain to run until its context ends")
+	default:
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Expected Maintain to return")
 	}
 }
 

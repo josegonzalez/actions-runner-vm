@@ -45,6 +45,11 @@ const (
 	sshUser         = "root"
 	blockSize       = 4096
 	gib             = int64(1) << 30
+
+	// consoleLogLimit is the size above which a console log is emptied.
+	consoleLogLimit = int64(16) << 20
+	// consoleLogInterval is how often the size of the console logs is checked.
+	consoleLogInterval = 10 * time.Second
 )
 
 var (
@@ -791,6 +796,55 @@ func (b *Backend) launch(dir string, m *meta) error {
 	m.PID = cmd.Process.Pid
 	m.StartedAt = time.Now()
 	return writeMeta(dir, m)
+}
+
+// Maintain keeps the console logs of all instances from filling the host's
+// disk, until ctx ends. The jobs can write to them without a limit.
+func (b *Backend) Maintain(ctx context.Context) {
+	b.maintain(ctx, consoleLogLimit, consoleLogInterval)
+}
+
+func (b *Backend) maintain(ctx context.Context, limit int64, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		b.limitConsoleLogs(limit)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// limitConsoleLogs empties every console log that is larger than limit. It
+// looks for the instances on disk, since some can be from before a restart.
+func (b *Backend) limitConsoleLogs(limit int64) {
+	entries, err := os.ReadDir(b.instancesDir())
+	if err != nil && !os.IsNotExist(err) {
+		b.log.Error().Err(err).Msg("Failed to list instances to limit their console logs")
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		// An instance has no log before it is launched and once it is removed
+		if err := limitFile(filepath.Join(b.instancesDir(), e.Name(), "console.log"), limit); err != nil && !os.IsNotExist(err) {
+			b.log.Error().Err(err).Str("name", e.Name()).Msg("Failed to limit the console log")
+		}
+	}
+}
+
+// limitFile empties a file that is larger than limit. A process that has it
+// open for appending goes on at its start.
+func limitFile(path string, limit int64) error {
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() <= limit {
+		return err
+	}
+	return os.Truncate(path, 0)
 }
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {

@@ -7,15 +7,19 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -178,9 +182,10 @@ func TestServerStruct(t *testing.T) {
 	}
 }
 
-// TestMetricsAreWired checks that every component records to the metrics that
-// the API serves, and that two servers in one process do not share them.
-func TestMetricsAreWired(t *testing.T) {
+// newTestServer returns a server with a Docker backend and a GitHub that does
+// not answer. Its API listens on the address listen.
+func newTestServer(t *testing.T, listen string) *Server {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -188,37 +193,40 @@ func TestMetricsAreWired(t *testing.T) {
 	unreachable := httptest.NewServer(nil)
 	unreachable.Close()
 
-	newServer := func() *Server {
-		srv, err := New(&config.Config{
-			Global: config.GlobalConfig{MaxConcurrentRunners: 10},
-			GitHub: config.GitHubConfig{
-				AppID:          1,
-				InstallationID: 2,
-				PrivateKey:     string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
-				APIURL:         unreachable.URL,
-				Scope:          config.ScopeConfig{Type: "organization", Name: "o"},
-			},
-			Backends: []config.BackendConfig{{Name: "d1", Type: "docker"}},
-			Pools:    []config.PoolConfig{{Name: "p1", Backend: "d1", Labels: []string{"linux"}, MaxRunners: 5, Ephemeral: true}},
-			API:      config.APIConfig{Auth: config.AuthConfig{Mode: "none"}},
-			Database: config.DatabaseConfig{Path: filepath.Join(t.TempDir(), "test.db")},
-		}, logging.New("fatal"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { srv.store.Close() })
-		return srv
+	srv, err := New(&config.Config{
+		Global: config.GlobalConfig{MaxConcurrentRunners: 10},
+		GitHub: config.GitHubConfig{
+			AppID:          1,
+			InstallationID: 2,
+			PrivateKey:     string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+			APIURL:         unreachable.URL,
+			Scope:          config.ScopeConfig{Type: "organization", Name: "o"},
+		},
+		Backends: []config.BackendConfig{{Name: "d1", Type: "docker"}},
+		Pools:    []config.PoolConfig{{Name: "p1", Backend: "d1", Labels: []string{"linux"}, MaxRunners: 5, Ephemeral: true}},
+		API:      config.APIConfig{Listen: listen, Auth: config.AuthConfig{Mode: "none"}},
+		Database: config.DatabaseConfig{Path: filepath.Join(t.TempDir(), "test.db")},
+	}, logging.New("fatal"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { srv.store.Close() })
+	return srv
+}
+
+// TestMetricsAreWired checks that every component records to the metrics that
+// the API serves, and that two servers in one process do not share them.
+func TestMetricsAreWired(t *testing.T) {
 	scrape := func(srv *Server) metricstest.Series {
 		w := httptest.NewRecorder()
 		srv.apiServer.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/metrics", nil))
 		return metricstest.Parse(t, w.Body)
 	}
 
-	srv, second := newServer(), newServer()
+	srv, second := newTestServer(t, ""), newTestServer(t, "")
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	b, err := srv.backends.Get("d1")
+	b, err := srv.backends.(*backend.Coordinator).Get("d1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,5 +444,100 @@ func TestShutdownGivesAPIServerItsFullTime(t *testing.T) {
 	}
 	if got := apiServer.deadline.Sub(runners.stopped); got < 30*time.Second {
 		t.Errorf("Expected 30 seconds after the runner manager stopped, got %s", got)
+	}
+}
+
+// fakeBackends records when its background work starts and ends.
+type fakeBackends struct {
+	initializeErr error
+	started       chan struct{}
+	ended         atomic.Bool
+}
+
+func (b *fakeBackends) Initialize(ctx context.Context) error {
+	return b.initializeErr
+}
+
+func (b *fakeBackends) Maintain(ctx context.Context) {
+	close(b.started)
+	<-ctx.Done()
+	// Fails the tests if Run does not wait
+	time.Sleep(50 * time.Millisecond)
+	b.ended.Store(true)
+}
+
+// servingServer says when everything before the API server has started.
+type servingServer struct {
+	httpServer
+	serving chan struct{}
+}
+
+func (s *servingServer) ListenAndServe() error {
+	close(s.serving)
+	return s.httpServer.ListenAndServe()
+}
+
+func TestRunMaintainsBackends(t *testing.T) {
+	inUse, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inUse.Close()
+	initializeErr := errors.New("no such host")
+
+	for _, tc := range []struct {
+		name          string
+		listen        string
+		initializeErr error
+		check         func(err error) bool
+	}{
+		{"canceled", "127.0.0.1:0", nil, func(err error) bool { return err == nil }},
+		{"port in use", inUse.Addr().String(), nil, func(err error) bool {
+			return err != nil && strings.Contains(err.Error(), "API server error")
+		}},
+		{"initialize fails", "127.0.0.1:0", initializeErr, func(err error) bool { return errors.Is(err, initializeErr) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTestServer(t, tc.listen)
+			fake := &fakeBackends{initializeErr: tc.initializeErr, started: make(chan struct{})}
+			srv.backends = fake
+			apiServer := &servingServer{httpServer: srv.apiServer, serving: make(chan struct{})}
+			srv.apiServer = apiServer
+			// Run only stops these after a normal shutdown
+			t.Cleanup(srv.runnerMgr.Stop)
+			t.Cleanup(srv.listener.Stop)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- srv.Run(ctx) }()
+
+			select {
+			case <-fake.started:
+			case <-time.After(30 * time.Second):
+				t.Fatal("Expected Maintain to be called")
+			}
+			// Only the first case ends because of its context
+			if tc.name == "canceled" {
+				select {
+				case <-apiServer.serving:
+				case <-time.After(30 * time.Second):
+					t.Fatal("Expected the API server to start")
+				}
+				cancel()
+			}
+
+			select {
+			case err := <-result:
+				if !tc.check(err) {
+					t.Errorf("Unexpected result: %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("Expected Run to return")
+			}
+			if !fake.ended.Load() {
+				t.Error("Expected Maintain to end before Run returns")
+			}
+		})
 	}
 }

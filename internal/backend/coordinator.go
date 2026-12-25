@@ -19,9 +19,16 @@ import (
 
 // Coordinator manages multiple backends.
 type Coordinator struct {
-	backends map[string]types.Backend
-	log      *logging.Logger
-	mu       sync.RWMutex
+	backends    map[string]types.Backend
+	maintainers []maintainer
+	log         *logging.Logger
+	mu          sync.RWMutex
+}
+
+// maintainer is a backend with work to do in the background.
+type maintainer interface {
+	// Maintain works until ctx ends.
+	Maintain(ctx context.Context)
 }
 
 // NewCoordinator creates a new backend coordinator. The operations on its
@@ -45,6 +52,10 @@ func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *log
 		backend, err := c.createBackend(cfg)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create backend %s: %w", cfg.Name, err)
+		}
+		// Instrument hides methods that are not in types.Backend
+		if mt, ok := backend.(maintainer); ok {
+			c.maintainers = append(c.maintainers, mt)
 		}
 		c.backends[cfg.Name] = Instrument(backend, m)
 	}
@@ -83,6 +94,20 @@ func (c *Coordinator) Initialize(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Maintain does the background work of all backends that have any. It returns
+// when all of them have ended, which they do when ctx ends.
+func (c *Coordinator) Maintain(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, mt := range c.maintainers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mt.Maintain(ctx)
+		}()
+	}
+	wg.Wait()
 }
 
 // Get returns a backend by name.
