@@ -20,6 +20,8 @@ import (
 const (
 	// pageSize is lowered by the server if its own limit is smaller
 	pageSize = 100
+	// defaultPageSize is the server's own limit, unless it is configured
+	defaultPageSize = 50
 	// maxLabelsSize is far above the labels of any pool. Without it, the users
 	// of one repository could fill arvm's memory.
 	maxLabelsSize = 1 << 10
@@ -225,13 +227,13 @@ func (l *listing) read(ctx context.Context) (incomplete, err error) {
 	defer cancelFirst()
 
 	l.maxJobs, l.maxRequests = maxListJobs/2, maxListRequests/2
-	pages, limitErr := l.readPass(firstCtx, "asc")
+	onePage, limitErr := l.readPass(firstCtx, "asc")
 	if limitErr != nil {
 		isLimit := errors.Is(limitErr, errListLimit) || errors.Is(limitErr, context.DeadlineExceeded)
 		if !isLimit || ctx.Err() != nil || (l.requests == 1 && len(l.jobs) == 0) {
 			return nil, limitErr
 		}
-	} else if pages == 1 {
+	} else if onePage {
 		return nil, nil
 	}
 
@@ -246,7 +248,7 @@ func (l *listing) read(ctx context.Context) (incomplete, err error) {
 		if pass%2 == 1 {
 			order = "asc"
 		}
-		pages, err := l.readPass(listCtx, order)
+		onePage, err := l.readPass(listCtx, order)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -254,7 +256,7 @@ func (l *listing) read(ctx context.Context) (incomplete, err error) {
 			incomplete = err
 			break
 		}
-		if pages == 1 || !l.missed {
+		if onePage || !l.missed {
 			return nil, nil
 		}
 	}
@@ -264,34 +266,42 @@ func (l *listing) read(ctx context.Context) (incomplete, err error) {
 	return fmt.Errorf("the list of %s Gitea jobs is incomplete: %w", l.status, incomplete), nil
 }
 
-// readPass reads all pages once and returns their number.
+// readPass reads all pages once. It returns whether one page certainly had all
+// jobs, which is not so if it has as many as Gitea puts on a page by default.
 //
 // If a page is larger than the server allows, the server makes it smaller, and
 // then also starts it at another job than expected. Only a full page shows that
 // the server allows its size, so past the first page, which always starts at
 // the first job, a page that is not full only counts if its size is proven.
-func (l *listing) readPass(ctx context.Context, order string) (int, error) {
+func (l *listing) readPass(ctx context.Context, order string) (onePage bool, err error) {
 	tooLarge := 0
 	pages, offset, total := 0, 0, -1
 	limit, largest, proven := pageSize, pageSize, 1
 	for total < 0 || offset < total {
 		if l.requests == l.maxRequests {
-			return 0, fmt.Errorf("%w, stopped after %d requests", errListLimit, l.requests)
+			return false, fmt.Errorf("%w, stopped after %d requests", errListLimit, l.requests)
 		}
 		l.requests++
 		pages++
 		count, newTotal, err := l.readPage(ctx, order, offset/limit+1, limit)
 		if errors.Is(err, errTooLarge) {
-			if limit > 1 {
+			switch {
+			case limit > 1 && count > 0:
+				// That many jobs fit
+				limit = pageLimit(offset, min(count, limit/2))
+			case limit > proven && offset > 0:
+				// The page may have started at another job
 				limit = pageLimit(offset, limit/2)
-				continue
+			default:
+				// The first job is too large on its own
+				tooLarge++
+				offset++
+				limit = pageLimit(offset, limit)
 			}
-			tooLarge++
-			offset++
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return false, err
 		}
 		if count == limit {
 			proven = max(proven, limit)
@@ -315,7 +325,7 @@ func (l *listing) readPass(ctx context.Context, order string) (int, error) {
 	}
 	// Another pass can miss such a job, like any other
 	l.tooLarge = max(l.tooLarge, tooLarge)
-	return pages, nil
+	return pages == 1 && offset < defaultPageSize, nil
 }
 
 // pageLimit returns the largest page size up to limit for which a page starts
@@ -327,7 +337,8 @@ func pageLimit(offset, limit int) int {
 	return limit
 }
 
-// readPage adds the jobs of a page. It returns their number and that of all jobs.
+// readPage adds the jobs of a page. It returns their number and that of all
+// jobs. If the page is too large, count is the number of jobs that were read.
 func (l *listing) readPage(ctx context.Context, order string, page, limit int) (count, total int, err error) {
 	query := url.Values{
 		"status": {l.status},
@@ -368,7 +379,8 @@ func (l *listing) add(answer jobAnswer) error {
 }
 
 // decodeJobs passes the jobs of a page to add one at a time, so that a page
-// that expands to a lot of memory is noticed early.
+// that expands to a lot of memory is noticed early. If a job cannot be decoded,
+// count is the number of jobs before it.
 func decodeJobs(r io.Reader, limit int, add func(jobAnswer) error) (count, total int, err error) {
 	dec := json.NewDecoder(r)
 	isNext := func(want json.Delim) bool {
@@ -397,7 +409,7 @@ func decodeJobs(r io.Reader, limit int, add func(jobAnswer) error) (count, total
 				}
 				var answer jobAnswer
 				if dec.Decode(&answer) != nil {
-					return 0, 0, errInvalidResponse
+					return count, 0, errInvalidResponse
 				}
 				if err := add(answer); err != nil {
 					return 0, 0, err

@@ -37,7 +37,8 @@ const (
 	requestTimeout = 10 * time.Second
 	// maxJobsSize limits an answer with jobs. The users of a repository choose
 	// its steps and labels, which can take many megabytes, but are not kept.
-	maxJobsSize = 64 << 20
+	// A page of 100 usual jobs takes less than one.
+	maxJobsSize = 8 << 20
 	// maxAnswerSize limits all other answers
 	maxAnswerSize = 4 << 20
 	// maxMessageLength limits how much of the server's error message is shown
@@ -281,6 +282,10 @@ func (c *Client) send(ctx context.Context, method, path string, header http.Head
 	}
 	answer := &answerReader{reader: resp.Body}
 	if err := decode(answer); err != nil {
+		// Reading can also fail with another error if the time is up
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if answer.err != nil && !errors.Is(answer.err, errTooLarge) {
 			return redact(answer.err, secrets)
 		}

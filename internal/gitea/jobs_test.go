@@ -225,6 +225,108 @@ func TestListJobsInterrupted(t *testing.T) {
 	}
 }
 
+// TestListJobsSlowBody checks that the jobs of earlier pages are kept if the
+// time is up while a page arrives. Which error the reader then gets is random,
+// so it takes several tries.
+func TestListJobsSlowBody(t *testing.T) {
+	f := newFakeGitea(t, map[string]http.HandlerFunc{
+		listRequest: func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "1" {
+				_, _ = io.WriteString(w, jobsJSON(3, 1, 2))
+				return
+			}
+			_, _ = io.WriteString(w, `{"jobs":[{"steps":"`)
+			for chunk := strings.Repeat("x", 64<<10); r.Context().Err() == nil; time.Sleep(time.Millisecond) {
+				if _, err := io.WriteString(w, chunk); err != nil {
+					return
+				}
+			}
+		},
+	})
+	for range 40 {
+		c := testClient(t, f.URL)
+		c.timeout, c.listTimeout, c.maxJobsSize = time.Hour, time.Hour, 1<<30
+		transport := c.http.Transport
+		c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			// Only applies to the requests after the first one
+			c.timeout = 10 * time.Millisecond
+			return transport.RoundTrip(r)
+		})
+		list, err := c.ListJobs(t.Context(), JobQueued)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkJobs(t, list, 1, 2)
+		if !errors.Is(list.Incomplete, context.DeadlineExceeded) {
+			t.Fatalf("Expected the list to be incomplete because of the time, got %v", list.Incomplete)
+		}
+	}
+}
+
+// TestListJobsFullPage checks that a list is read again if its only page is
+// full, since a job may have moved there from the next one.
+func TestListJobsFullPage(t *testing.T) {
+	for _, tt := range []struct{ jobs, requests, want int }{
+		{defaultPageSize - 1, 1, defaultPageSize - 1},
+		{defaultPageSize, 3, defaultPageSize + 1},
+	} {
+		t.Run(fmt.Sprintf("%d jobs", tt.jobs), func(t *testing.T) {
+			server := &jobServer{maxPage: defaultPageSize}
+			for id := range int64(tt.jobs) {
+				server.jobs = append(server.jobs, jobJSON(id+2, ""))
+			}
+			requests := 0
+			c := testClient(t, "http://gitea.example.com")
+			c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				if requests == 2 {
+					// The first request missed job 1, which is not new
+					server.jobs = append([]string{jobJSON(1, "")}, server.jobs[:tt.jobs-1]...)
+				}
+				return server.roundTrip(r)
+			})
+			list, err := c.ListJobs(t.Context(), JobQueued)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Jobs) != tt.want {
+				t.Errorf("Expected %d jobs, got %d", tt.want, len(list.Jobs))
+			}
+			if requests != tt.requests {
+				t.Errorf("Expected %d requests, got %d", tt.requests, requests)
+			}
+		})
+	}
+}
+
+// TestListJobsLargeJob checks that a job that is too large is skipped after few
+// requests, since each of them reads as much as is allowed.
+func TestListJobsLargeJob(t *testing.T) {
+	const maxSize = 40000
+	for before, want := range []int{2, 4} {
+		sizes := make([]int, before+2)
+		sizes[before] = 2 * maxSize
+		requests := 0
+		server := &jobServer{maxPage: 50}
+		for i, size := range sizes {
+			server.jobs = append(server.jobs, largeJobJSON(int64(i+1), size))
+		}
+		c := testClient(t, "http://gitea.example.com")
+		c.maxJobsSize = maxSize
+		c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			requests++
+			return server.roundTrip(r)
+		})
+		l := listing{client: c, jobs: map[int64]Job{}, maxJobs: maxListJobs, maxRequests: maxListRequests}
+		if _, err := l.readPass(t.Context(), "asc"); err != nil {
+			t.Fatal(err)
+		}
+		if len(l.jobs) != before+1 || l.tooLarge != 1 || requests != want {
+			t.Errorf("Expected %d jobs and one that is too large in %d requests, got %d and %d in %d", before+1, want, len(l.jobs), l.tooLarge, requests)
+		}
+	}
+}
+
 // jobServer lists jobs like Gitea, which uses its own maximum if a page is
 // asked for that is larger, also to find out where the page starts.
 type jobServer struct {
@@ -244,6 +346,10 @@ func (s *jobServer) roundTrip(r *http.Request) (*http.Response, error) {
 	return answerWith(strings.NewReader(pageJSON(len(jobs), jobs[start:min(start+limit, len(jobs))]...))), nil
 }
 
+func largeJobJSON(id int64, size int) string {
+	return strings.Replace(jobJSON(id, ""), `"id"`, `"steps":"`+strings.Repeat("x", size)+`","id"`, 1)
+}
+
 // checkLargeJobs lists jobs with steps of the given sizes, with room for
 // maxSize bytes of steps in an answer, and expects all but those that are larger.
 func checkLargeJobs(t *testing.T, maxPage, maxSize int, sizes []int) {
@@ -252,7 +358,7 @@ func checkLargeJobs(t *testing.T, maxPage, maxSize int, sizes []int) {
 	var want []int64
 	for i, size := range sizes {
 		id := int64(i + 1)
-		server.jobs = append(server.jobs, strings.Replace(jobJSON(id, ""), `"id"`, `"steps":"`+strings.Repeat("x", size)+`","id"`, 1))
+		server.jobs = append(server.jobs, largeJobJSON(id, size))
 		if size < maxSize {
 			want = append(want, id)
 		}
@@ -307,6 +413,8 @@ func TestListJobsLargePages(t *testing.T) {
 		{"first job skipped", 50, 150, map[int]int{0: tooLarge}},
 		{"later pages too large", 30, 60, map[int]int{19: 30000, 20: 30000, 39: tooLarge}},
 		{"last job skipped", 50, 60, map[int]int{59: tooLarge}},
+		// At offset 8, a page of 4 jobs would start at the large job 5 again
+		{"later page starts at a large job", 2, 12, map[int]int{1: tooLarge, 4: tooLarge}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sizes := make([]int, tt.total)
