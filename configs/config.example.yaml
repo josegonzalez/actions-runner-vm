@@ -143,6 +143,8 @@ pools:
 
 api:
   listen: 127.0.0.1:8443
+  # Names besides localhost that requests without a token can use over HTTP
+  # allowed_hosts: [runner-host]
   auth:
     mode: optional  # none | optional | required
   tls:

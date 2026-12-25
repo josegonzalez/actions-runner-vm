@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -403,6 +404,38 @@ func TestValidate_InvalidAuthMode(t *testing.T) {
 
 	if err := cfg.Validate(); err == nil {
 		t.Error("Expected error for invalid auth mode")
+	}
+}
+
+func TestValidate_AllowedHosts(t *testing.T) {
+	content := func(hosts string) string {
+		return strings.Replace(parseSample, "api:\n", "api:\n  allowed_hosts: "+hosts+"\n", 1)
+	}
+	if content("[]") == parseSample {
+		t.Fatal("Expected the sample to have an api section")
+	}
+	for _, hosts := range []string{"", "[]", "[runner-host]", "[Runner_1.example.com, a, 192.0.2.1]"} {
+		if err := mustParse(t, content(hosts), "yaml").Validate(); err != nil {
+			t.Errorf("%s: unexpected error: %v", hosts, err)
+		}
+		if !matchesSchema(t, content(hosts)) {
+			t.Errorf("%s: expected a match with the schema", hosts)
+		}
+	}
+	for _, name := range []string{"http://a", "a:80", "a/b", "*", "*.a", "", "a b", "a.", "[::1]"} {
+		data, err := json.Marshal([]string{"runner-host", name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hosts := string(data)
+		if _, err := Parse([]byte(content(hosts)), "yaml"); err == nil || !strings.Contains(err.Error(), "api.allowed_hosts[1]") {
+			t.Errorf("%s: expected an error that names the setting, got %v", hosts, err)
+		}
+		cfg := mustParse(t, parseSample, "yaml")
+		cfg.API.AllowedHosts = []string{"runner-host", name}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "api.allowed_hosts") {
+			t.Errorf("%s: expected an error of Validate that names the setting, got %v", hosts, err)
+		}
 	}
 }
 

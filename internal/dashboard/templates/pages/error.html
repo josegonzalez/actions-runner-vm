@@ -4,7 +4,7 @@
 <div class="error-code text-secondary">{{.Status}}</div>
 <h1 class="h5 m-0">{{.Title}}</h1>
 <p class="m-0" data-testid="message">{{.Message}}</p>
-<div><a class="btn btn-secondary" href="/">Go to the overview</a></div>
+<div>{{if .SignIn}}<a class="btn btn-primary" href="/signin">Sign in</a>{{else}}<a class="btn btn-secondary" href="/">Go to the overview</a>{{end}}</div>
 </div></div>
 {{- end}}
 {{- end}}

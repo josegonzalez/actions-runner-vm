@@ -211,7 +211,7 @@ func TestMetricsAreWired(t *testing.T) {
 	}
 	scrape := func(srv *Server) metricstest.Series {
 		w := httptest.NewRecorder()
-		srv.apiServer.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil))
+		srv.apiServer.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/metrics", nil))
 		return metricstest.Parse(t, w.Body)
 	}
 

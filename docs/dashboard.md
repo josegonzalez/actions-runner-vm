@@ -38,8 +38,8 @@ The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scope
 
 | Mode | Without signing in | Signed in |
 |------|--------------------|-----------|
-| `none` | Every page except tokens. | Every page. The token pages need the `admin` scope. |
-| `optional` | Every page except tokens. | Limited to the token's scopes. |
+| `none` | Every page except tokens, at an [allowed address](#address). | Every page. The token pages need the `admin` scope. |
+| `optional` | Every page except tokens, at an [allowed address](#address). | Limited to the token's scopes. |
 | `required` | Only the sign-in page. | Limited to the token's scopes. |
 
 - **Tokens:** the token pages need a token with the `admin` scope in every mode, as in the API.
@@ -50,6 +50,12 @@ The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scope
 - **Other sites:** the dashboard rejects forms sent from other sites.
 
 The API itself still only reads the `Authorization` header. Signing in to the dashboard does not let other programs use the API without a token.
+
+### Address
+
+In `none` and `optional` mode, you can use the dashboard without signing in when you open it over plain HTTP at an IP address, `localhost`, a name that ends in `.localhost`, or a name in [`api.allowed_hosts`](configuration.md#api). At another name, such as `http://runner-host:8443/`, it answers `403 Forbidden` until you sign in. With [TLS](configuration.md#api), any name works.
+
+This is the same check as for [API requests without a token](http-api.md#requests-without-a-token), except that signing in is also enough in `none` mode.
 
 ## Pages
 

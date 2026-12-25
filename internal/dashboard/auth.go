@@ -95,6 +95,13 @@ func (d *Dashboard) Authorize(w http.ResponseWriter, r *http.Request, scope stri
 		}
 		d.renderError(w, r, http.StatusForbidden, "Not allowed", message)
 	default:
+		// Browsers only send the session to the name that it was created for
+		if token == nil && scope != ScopePublic {
+			if message := d.deps.CheckHost(r); message != "" {
+				d.hostError(w, r, message)
+				return
+			}
+		}
 		next.ServeHTTP(w, r)
 	}
 }
