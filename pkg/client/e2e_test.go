@@ -241,8 +241,8 @@ func TestEndToEnd(t *testing.T) {
 
 	labels := []string{"linux"}
 	poolMgr := pool.NewManager([]config.PoolConfig{
-		{Name: "linux", Backend: "test-backend", Labels: labels, MaxRunners: 1, Enabled: true},
-		{Name: "broken", Backend: "test-backend", Labels: labels, MaxRunners: 1, Instance: config.InstanceConfig{Image: "missing"}},
+		{Name: "linux", Backend: "test-backend", Labels: labels, MaxRunners: 1},
+		{Name: "broken", Backend: "test-backend", Labels: labels, MaxRunners: 1, Instance: config.InstanceConfig{Image: "missing"}, Enabled: new(false)},
 	}, s, log)
 	fake := &backendtest.Fake{}
 	started := make(chan string, 1)

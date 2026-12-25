@@ -822,7 +822,7 @@
             ]
           },
           "enabled": {
-            "description": "Has no effect. Every pool is enabled when arvm starts, and can be disabled with arvmctl pool disable.",
+            "description": "Whether arvm creates runners in the pool. arvmctl pool enable and disable change that until arvm restarts.",
             "default": true,
             "type": [
               "boolean",

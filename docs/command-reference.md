@@ -71,7 +71,7 @@ The output has the same [fields](http-api.md#runner-fields) as the API, includin
 
 ### Pools
 
-Disable a pool before maintenance on its host. No new runners are created in it, while its existing runners keep going. The setting is not saved, so every pool is enabled again when arvm restarts.
+Disable a pool before maintenance on its host. No new runners are created in it, while its existing runners keep going. `enable` and `disable` are not saved. When arvm restarts, the pool's [`enabled` setting](configuration.md#pools) applies again, which is `true` by default. To keep a pool disabled, set it to `false`.
 
 | Command | Description |
 |---------|-------------|

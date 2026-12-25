@@ -239,6 +239,10 @@ func TestDefaults(t *testing.T) {
 			return
 		}
 		got := value(path)
+		if path == "pools.enabled" {
+			// It stays unset, so that a missing value can be told from false
+			got = cfg.Pools[0].IsEnabled()
+		}
 		if hasDefault {
 			if got != want {
 				t.Errorf("%s: expected the default %v, got %v", path, got, want)

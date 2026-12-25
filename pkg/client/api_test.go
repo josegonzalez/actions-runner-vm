@@ -42,8 +42,8 @@ func serveAPI(t *testing.T, mode string) (string, *store.Store) {
 	t.Cleanup(func() { s.Close() })
 
 	pools := []config.PoolConfig{
-		{Name: "linux", Backend: "test-backend", MaxRunners: 10, Enabled: true},
-		{Name: "big linux", Backend: "test-backend", MaxRunners: 10, Enabled: true},
+		{Name: "linux", Backend: "test-backend", MaxRunners: 10},
+		{Name: "big linux", Backend: "test-backend", MaxRunners: 10},
 	}
 	cfg := config.APIConfig{Auth: config.AuthConfig{Mode: mode}}
 

@@ -77,7 +77,7 @@ func NewManager(pools []config.PoolConfig, s *store.Store, log *logging.Logger) 
 		cfg.Provider = cmp.Or(cfg.Provider, config.ProviderGitHub)
 		m.pools[cfg.Name] = &Pool{
 			Config:  cfg,
-			Enabled: cfg.Enabled,
+			Enabled: cfg.IsEnabled(),
 		}
 	}
 

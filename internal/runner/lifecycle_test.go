@@ -165,7 +165,7 @@ func TestCreateRunnerPassesJITConfigOverStdin(t *testing.T) {
 func TestCreateRunnerStoresProvider(t *testing.T) {
 	for provider, want := range map[string]string{"": "github", "github": "github", "gitea": "gitea"} {
 		m, s, _, _ := setupLifecycle(t)
-		m.poolMgr = pool.NewManager([]config.PoolConfig{{Name: "test-pool", Provider: provider, Backend: "b", Enabled: true}}, s, m.log)
+		m.poolMgr = pool.NewManager([]config.PoolConfig{{Name: "test-pool", Provider: provider, Backend: "b"}}, s, m.log)
 		if r := create(t, m); r.Provider != want {
 			t.Errorf("Expected provider %s for a pool with %q, got %s", want, provider, r.Provider)
 		}

@@ -30,14 +30,13 @@ func setupTest(t *testing.T) (*Manager, *store.Store) {
 			Backend:    "backend-1",
 			Labels:     []string{"self-hosted", "linux", "x64"},
 			MaxRunners: 10,
-			Enabled:    true,
 		},
 		{
 			Name:       "pool-2",
 			Backend:    "backend-2",
 			Labels:     []string{"self-hosted", "macos", "arm64"},
 			MaxRunners: 5,
-			Enabled:    false,
+			Enabled:    new(false),
 		},
 	}
 
@@ -167,9 +166,9 @@ func TestGroups(t *testing.T) {
 	defer s.Close()
 
 	m := NewManager([]config.PoolConfig{
-		{Name: "pi-b", Labels: []string{"self-hosted", "linux", "arm64"}, Enabled: true},
-		{Name: "pi-a", Labels: []string{"ARM64", "Linux", "self-hosted", "linux"}, Enabled: true},
-		{Name: "x64", Labels: []string{"self-hosted", "linux"}, Enabled: true},
+		{Name: "pi-b", Labels: []string{"self-hosted", "linux", "arm64"}},
+		{Name: "pi-a", Labels: []string{"ARM64", "Linux", "self-hosted", "linux"}},
+		{Name: "x64", Labels: []string{"self-hosted", "linux"}},
 	}, s, logging.New("error"))
 
 	groups := m.Groups()
@@ -322,7 +321,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestSnapshot(t *testing.T) {
-	m := NewManager([]config.PoolConfig{{Name: "b", Enabled: true}, {Name: "a"}}, nil, logging.New("error"))
+	m := NewManager([]config.PoolConfig{{Name: "b"}, {Name: "a"}}, nil, logging.New("error"))
 	pools := m.Snapshot()
 	if len(pools) != 2 || pools[0].Config.Name != "a" || pools[1].Config.Name != "b" {
 		t.Fatalf("Expected both pools, sorted by name, got %+v", pools)

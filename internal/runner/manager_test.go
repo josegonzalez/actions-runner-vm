@@ -31,7 +31,6 @@ func setupManagerTest(t *testing.T) (*Manager, *store.Store) {
 			Backend:    "test-backend",
 			Labels:     []string{"self-hosted", "linux"},
 			MaxRunners: 10,
-			Enabled:    true,
 			Instance: config.InstanceConfig{
 				Image:    "ubuntu:22.04",
 				CPUs:     2,
