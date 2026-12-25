@@ -341,8 +341,8 @@ arvm_runners{pool="linux-runners",state="failed"} 0
 curl --max-time 5 http://localhost:8443/ready
 ```
 
-- GitHub answers each request for jobs after about a minute, also if there are none. Only these answers and new sessions count. arvm is therefore also not ready while GitHub refuses its requests for longer than 3 minutes, for example because of a rate limit or a revoked key. A question to `/ready` sends no request to GitHub.
-- After a lost connection, it can take 3 minutes until arvm is not ready.
+- GitHub answers each request for jobs after about a minute, also if there are none. Only these answers count, and the first session after a start or after such an answer. Further sessions do not, so that arvm is also not ready if it can connect again and again but gets no jobs. arvm is therefore also not ready while GitHub refuses its requests for longer than 3 minutes, for example because of a rate limit or a revoked key. A question to `/ready` sends no request to GitHub.
+- After a lost connection, and after the machine slept, it can take 3 minutes until arvm is not ready.
 - After a start, arvm is not ready until GitHub has answered for every scale set. While arvm checks the backends, it does not answer at all, so give each check a time limit of a few seconds.
 - Paused pools and full pools change nothing, and backends are not checked.
 - Do not restart arvm because it is not ready, which does not help against a lost connection. Use `/health` for that.
@@ -416,7 +416,7 @@ To tell the two causes apart, check whether `rate(arvm_runner_provisioning_failu
 
 ### Alert when GitHub does not answer
 
-Without a connection to GitHub, jobs stay queued there and the queue size does not change. This rule fires if GitHub has not answered for more than 3 minutes, but not during a start:
+Without a connection to GitHub, jobs stay queued there and the queue size does not change. This rule fires about 8 minutes after the last answer, so that it does not fire during a start:
 
 ```yaml
 groups:

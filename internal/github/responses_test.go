@@ -119,6 +119,7 @@ func TestLastResponse_Errors(t *testing.T) {
 				first, second := newFakeSession(), newFakeSession()
 				l := startGroups(t, map[int]*fakeSession{1: first, 2: second})
 				defer l.Stop()
+				first.messages <- nil
 				time.Sleep(time.Minute)
 				second.messages <- nil
 				first.errs <- tt.err
@@ -131,4 +132,88 @@ func TestLastResponse_Errors(t *testing.T) {
 			})
 		})
 	}
+}
+
+// lastingFailure opens sessions, but every session fails after a while.
+type lastingFailure struct {
+	*fakeAPI
+	after   time.Duration
+	acquire bool // Whether acquiring a job fails, and not the request for messages
+}
+
+type failingSession struct {
+	*fakeSession
+	api lastingFailure
+}
+
+func (f lastingFailure) OpenSession(ctx context.Context, id int, owner string) (session, error) {
+	s := newFakeSession()
+	s.acquire = errors.New("cannot acquire jobs")
+	return failingSession{s, f}, nil
+}
+
+func (s failingSession) GetMessage(ctx context.Context, last, maxCapacity int) (*scaleset.RunnerScaleSetMessage, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(s.api.after):
+	}
+	if s.api.acquire {
+		return &scaleset.RunnerScaleSetMessage{MessageID: 1, JobAvailableMessages: []*scaleset.JobAvailable{{}}}, nil
+	}
+	return nil, errors.New("no route to host")
+}
+
+// Sessions that open again and again must not hide that arvm gets no jobs.
+func TestLastResponse_LastingFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		after   time.Duration
+		acquire bool
+	}{
+		{"messages after 15 seconds", 15 * time.Second, false},
+		{"messages after 165 seconds", 165 * time.Second, false},
+		{"acquire", time.Second, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				api := &fakeAPI{sets: []scaleset.RunnerScaleSet{existingSet(true)}}
+				l := newListener(lastingFailure{api, tt.after, tt.acquire}, "arvm", []pool.Group{testGroup}, &fakeDispatcher{}, &fakeJobs{}, logging.New("fatal"))
+				if err := l.Start(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				defer l.Stop()
+				checkAge(t, l, 0) // The first session counts
+				started := time.Now()
+				for time.Since(started) < 24*time.Hour {
+					time.Sleep(time.Minute)
+					checkAge(t, l, time.Since(started))
+					if t.Failed() {
+						return
+					}
+				}
+			})
+		})
+	}
+}
+
+// Failures that end do not matter, also if a session gets only one answer.
+func TestLastResponse_Reconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := newFakeSession(), newFakeSession()
+		l := startGroups(t, map[int]*fakeSession{1: first, 2: second})
+		defer l.Stop()
+		for range 20 {
+			first.messages <- nil
+			time.Sleep(time.Minute)
+			first.errs <- errors.New("connection lost")
+			time.Sleep(10 * time.Minute) // Longer than any wait
+			second.messages <- nil
+			synctest.Wait()
+			last, _ := l.LastResponse()
+			if age := time.Since(last); age >= 10*time.Minute || age < 5*time.Minute {
+				t.Fatalf("Expected the new session as the last answer, got %s ago", age)
+			}
+		}
+	})
 }

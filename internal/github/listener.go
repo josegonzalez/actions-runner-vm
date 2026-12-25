@@ -73,9 +73,9 @@ type Listener struct {
 	dispatcher Dispatcher
 	jobs       JobTracker
 	log        *logging.Logger
-	newRunners *rateLimit // For the JIT configs of all scale sets
-	changed    sync.Map   // Names of the scale sets that disableUpdates tried to change
-	responses  *responses
+	newRunners *rateLimit   // For the JIT configs of all scale sets
+	changed    sync.Map     // Names of the scale sets that disableUpdates tried to change
+	responses  []*responses // One for each group
 
 	convergeInterval time.Duration
 	minBackoff       time.Duration
@@ -96,6 +96,10 @@ func newListener(api scaleSetAPI, prefix string, groups []pool.Group, d Dispatch
 	if err != nil {
 		owner = "arvm"
 	}
+	answers := make([]*responses, len(groups))
+	for i := range answers {
+		answers[i] = &responses{}
+	}
 	return &Listener{
 		api:              api,
 		prefix:           prefix,
@@ -105,7 +109,7 @@ func newListener(api scaleSetAPI, prefix string, groups []pool.Group, d Dispatch
 		jobs:             jobs,
 		log:              log,
 		newRunners:       newRateLimit("new runners", log),
-		responses:        newResponses(len(groups)),
+		responses:        answers,
 		convergeInterval: 10 * time.Second,
 		minBackoff:       5 * time.Second,
 		maxBackoff:       5 * time.Minute,
@@ -128,7 +132,7 @@ func (l *Listener) Start(ctx context.Context) error {
 		go func() {
 			defer l.wg.Done()
 			// Runners keep provisioning with ctx when only the listener stops
-			l.run(listenCtx, ctx, g, func() { l.responses.add(i) })
+			l.run(listenCtx, ctx, g, l.responses[i])
 		}()
 	}
 	l.wg.Add(1)
@@ -183,42 +187,55 @@ func (l *Listener) warnUnused(ctx context.Context) {
 // is the longest ago. It is zero until GitHub has answered for all of them, and ok
 // is false if there are none.
 func (l *Listener) LastResponse() (last time.Time, ok bool) {
-	return l.responses.oldest()
-}
-
-// responses has the time of the last answer for each scale set. Only a new
-// session and its messages count, not errors such as a rate limit.
-type responses struct {
-	mu    sync.Mutex
-	times []time.Time
-}
-
-func newResponses(scaleSets int) *responses {
-	return &responses{times: make([]time.Time, scaleSets)}
-}
-
-func (r *responses) add(i int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.times[i] = time.Now()
-}
-
-func (r *responses) oldest() (last time.Time, ok bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.times) == 0 {
-		return time.Time{}, false
+	for i, r := range l.responses {
+		if t := r.time(); i == 0 || t.Before(last) {
+			last = t
+		}
 	}
-	return slices.MinFunc(r.times, time.Time.Compare), true
+	return last, len(l.responses) > 0
 }
 
-// run listens for a group's jobs, reconnecting until ctx is done. It calls
-// answered each time that GitHub answers.
-func (l *Listener) run(ctx, runnerCtx context.Context, g pool.Group, answered func()) {
+// responses has when GitHub last answered for a scale set. Errors, such as a rate
+// limit, do not count.
+type responses struct {
+	mu   sync.Mutex
+	last time.Time
+	// unanswered is whether no request for messages worked since the last session
+	unanswered bool
+}
+
+// opened records a new session. It only counts if it is the first one, or if the
+// one before it could get messages. Otherwise arvm would seem to work if it can
+// open sessions, but gets no jobs in any of them.
+func (r *responses) opened() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.unanswered {
+		r.last = time.Now()
+	}
+	r.unanswered = true
+}
+
+// answered records that a request for messages worked.
+func (r *responses) answered() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.last, r.unanswered = time.Now(), false
+}
+
+func (r *responses) time() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last
+}
+
+// run listens for a group's jobs, reconnecting until ctx is done. It
+// records in answers when GitHub answers.
+func (l *Listener) run(ctx, runnerCtx context.Context, g pool.Group, answers *responses) {
 	backoff := l.minBackoff
 	for {
 		started := time.Now()
-		err := l.listen(ctx, runnerCtx, g, answered)
+		err := l.listen(ctx, runnerCtx, g, answers)
 		if ctx.Err() != nil {
 			return
 		}
@@ -255,7 +272,7 @@ func retryWait(err error, backoff time.Duration) time.Duration {
 
 // listen opens a session for the group's scale set and handles its messages
 // until an error occurs.
-func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answered func()) error {
+func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answers *responses) error {
 	set, err := l.ensureScaleSet(ctx, g)
 	if err != nil {
 		return err
@@ -265,6 +282,7 @@ func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answered
 	if err != nil {
 		return fmt.Errorf("failed to open message session: %w", err)
 	}
+	answers.opened()
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -288,7 +306,7 @@ func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answered
 		dispatcher: l.dispatcher,
 		jobs:       l.jobs,
 		runnerCtx:  runnerCtx,
-		answered:   answered,
+		answered:   answers.answered,
 		setMax:     messages.SetMaxRunners,
 		newRunners: l.newRunners,
 		log:        l.log,
@@ -394,7 +412,7 @@ type scaler struct {
 	jobs       JobTracker
 	jit        types.JITConfigurer
 	runnerCtx  context.Context
-	answered   func() // Called for a new session and each answer to a request for messages
+	answered   func() // Called for each answer to a request for messages
 	setMax     func(int)
 	newRunners *rateLimit
 	log        *logging.Logger
@@ -408,8 +426,8 @@ var _ listener.Scaler = (*scaler)(nil)
 // Scale handles a message. Messages are delivered again after an error, so each
 // step can be repeated.
 func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
-	s.answered()
 	if msg == nil {
+		s.answered()
 		return nil
 	}
 
@@ -424,6 +442,10 @@ func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 			s.mu.Unlock()
 			return fmt.Errorf("failed to acquire jobs: %w", err)
 		}
+	}
+	if msg.MessageID != listener.InitialMessageID {
+		// Not before, since arvm gets no jobs if it cannot acquire them
+		s.answered()
 	}
 
 	if err := s.update(msg); err != nil {
