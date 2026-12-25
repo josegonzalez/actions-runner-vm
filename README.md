@@ -4,7 +4,15 @@ A GitHub Actions runner orchestrator for non-Kubernetes environments. Similar to
 
 ## Installation
 
-Build from source with Go 1.27.5 or later:
+Download the latest [release](https://github.com/josegonzalez/actions-runner-vm/releases) for your platform. Archives are named `linux_amd64`, `linux_arm64`, `darwin_amd64` and `darwin_arm64`:
+
+```bash
+gh release download --repo josegonzalez/actions-runner-vm --pattern '*_linux_amd64.tar.gz'
+tar -xzf actions-runner-vm_*_linux_amd64.tar.gz arvm arvmctl
+sudo install arvm arvmctl /usr/local/bin/
+```
+
+Or build from source, with Go 1.27.5 or later:
 
 ```bash
 git clone https://github.com/josegonzalez/actions-runner-vm.git
@@ -12,9 +20,9 @@ cd actions-runner-vm
 make build
 ```
 
-See the [Getting started](docs/getting-started.md#installation) guide for requirements and ARM hosts.
+See the [Getting started](docs/getting-started.md#installation) guide for requirements and other options.
 
-Once installed, run the server with `./bin/arvm` and manage it with `./bin/arvmctl`.
+Once installed, run the server with `arvm` and manage it with `arvmctl`. A source build puts both in `./bin`.
 
 ## Usage
 
@@ -72,7 +80,7 @@ See the [command reference](docs/command-reference.md) for all flags and options
 - [Running as a service](docs/systemd.md) - keeping arvm running with systemd
 - [HTTP API](docs/http-api.md) - endpoints, authentication and metrics
 - [Architecture](docs/architecture.md) - how a queued job becomes a runner, and how runners are cleaned up
-- [Development](docs/development.md) - building, testing and linting arvm
+- [Development](docs/development.md) - building, testing, linting and releasing arvm
 
 ## License
 

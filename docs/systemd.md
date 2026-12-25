@@ -4,10 +4,10 @@ On a Linux host, run arvm as a systemd service so that it starts at boot and res
 
 ## Install the service
 
-The repository contains a service file. It runs `/usr/local/bin/arvm` as the `arvm` user and reads `/etc/arvm/config.yaml`, so create those first:
+Release archives and the repository both contain a service file, `configs/systemd/arvm.service`. It runs `/usr/local/bin/arvm` as the `arvm` user and reads `/etc/arvm/config.yaml`, so create those first. Run these commands from the directory you extracted the [release archive](getting-started.md#release-archives) to. For a source build, run them from the repository and use `bin/arvm bin/arvmctl` in the first one:
 
 ```bash
-sudo install bin/arvm bin/arvmctl /usr/local/bin/
+sudo install arvm arvmctl /usr/local/bin/
 sudo useradd --system --home-dir /var/lib/arvm --create-home arvm
 sudo mkdir -p /etc/arvm
 sudo cp config.yaml /etc/arvm/config.yaml

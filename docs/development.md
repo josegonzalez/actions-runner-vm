@@ -91,6 +91,27 @@ It starts the dashboard with sample data, which needs no backend or GitHub App, 
 
 arvm installs the version named in `internal/runner/version/Dockerfile`. That file is never built. It exists because Dependabot can update image tags, and checks this one every week.
 
+## Releasing
+
+Releases are cut from `main` by the Release workflow: Actions → Release → Run workflow, choosing a patch, minor or major bump. It:
+
+1. runs the tests
+2. tags the tested commit with the next version, so a failed test run leaves no tag behind
+3. builds the Linux and macOS archives with [GoReleaser](https://goreleaser.com/) and publishes the release
+4. attests the archives
+
+It does not run the integration tests. The integration workflow runs them for every push to `main`, so check that it passed first.
+
+Release notes are grouped by pull request label, which the pr-labels workflow sets from the semantic prefix of each pull request's title.
+
+To try the release build locally without publishing:
+
+```bash
+go run github.com/goreleaser/goreleaser/v2@v2.20.3 release --snapshot --clean
+```
+
+The results are in `dist/`.
+
 ## See also
 
 - [Architecture](architecture.md) - how the parts fit together

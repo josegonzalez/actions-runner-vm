@@ -1,0 +1,44 @@
+version: 2
+
+project_name: actions-runner-vm
+
+before:
+  hooks:
+    # Fails if go.mod or go.sum are not tidy, without changing them.
+    - go mod tidy -diff
+
+builds:
+  - &build
+    id: arvm
+    main: ./cmd/arvm
+    binary: arvm
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/josegonzalez/actions-runner-vm/pkg/version.Version={{.Version}}
+      - -X github.com/josegonzalez/actions-runner-vm/pkg/version.Commit={{.ShortCommit}}
+      - -X github.com/josegonzalez/actions-runner-vm/pkg/version.BuildDate={{.Date}}
+  - <<: *build
+    id: arvmctl
+    main: ./cmd/arvmctl
+    binary: arvmctl
+
+archives:
+  - formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+      - configs/config.example.yaml
+      - configs/systemd/arvm.service
+
+checksum:
+  name_template: checksums.txt
+
+# GitHub writes the notes, one line per merged pull request with its
+# number, grouped by label as .github/release.yml sets out.
+changelog:
+  use: github-native
