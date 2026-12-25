@@ -418,17 +418,30 @@ func TestDashboard_MissingScope(t *testing.T) {
 func TestDashboard_PoolActions(t *testing.T) {
 	srv, _ := setupDashboard(t, "none")
 
+	forms := 0
 	for _, action := range []string{"disable", "enable"} {
 		w := visit(srv, http.MethodPost, "/pools/test-pool/"+action, "", "", asHTMX)
 		checkStatus(t, w, http.StatusOK, "")
 		checkBody(t, w, `<tr data-pool="test-pool">`, action+"d</span>")
 		checkNoBody(t, w, "<html")
 
+		// Without it, htmx looks for the table in the row, and removes the row
+		w = visit(srv, http.MethodGet, "/pools", "", "")
+		for _, form := range regexp.MustCompile(`<form[^>]* hx-post="/pools/[^>]*>`).FindAllString(w.Body.String(), -1) {
+			forms++
+			if !strings.Contains(form, ` hx-select="unset"`) {
+				t.Errorf("After %s: expected hx-select=\"unset\" in %s", action, form)
+			}
+		}
+
 		w = visit(srv, http.MethodPost, "/pools/test-pool/"+action, "", "")
 		checkStatus(t, w, http.StatusSeeOther, "/pools")
 		if setCookie(w, dashboard.FlashCookie) == nil {
 			t.Errorf("%s: expected a flash message", action)
 		}
+	}
+	if forms != 2 {
+		t.Errorf("Expected a form to enable and one to disable, got %d", forms)
 	}
 	if !srv.poolMgr.Get("test-pool").Enabled {
 		t.Error("Expected the pool to be enabled")
