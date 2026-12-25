@@ -201,6 +201,10 @@ func (g *giteaProvider) removeUnlessBusy(ctx context.Context, name string, id in
 	if hasJob {
 		return types.RemovalHasJob, nil
 	}
+	if err != nil && !errors.Is(err, gitea.ErrNotFound) {
+		// arvm knows of a job, so it does not matter how long the runner was not busy
+		return "", fmt.Errorf("cannot tell whether the last known job of Gitea runner %d is completed: %w", id, err)
+	}
 	if unsure == nil {
 		unsure = err
 	}
@@ -241,7 +245,8 @@ func (g *giteaProvider) quietFor(id int64) time.Duration {
 }
 
 // hasStoredJob reports whether a runner has a stored job that Gitea does not say is
-// completed. The lists do not have a job that is being canceled.
+// completed. The lists do not have a job that is being canceled. The error is
+// gitea.ErrNotFound if Gitea answered for all stored jobs, but does not have one.
 func (g *giteaProvider) hasStoredJob(ctx context.Context, name string) (bool, error) {
 	r, err := g.store.GetRunnerByName(name)
 	if err != nil {
@@ -258,7 +263,9 @@ func (g *giteaProvider) hasStoredJob(ctx context.Context, name string) (bool, er
 		}
 		job, err := g.client.GetJob(ctx, stored.Repository.String, stored.GitHubJobID)
 		if err != nil {
-			unsure = err
+			if unsure == nil || !errors.Is(err, gitea.ErrNotFound) {
+				unsure = err
+			}
 		} else if job.Status != gitea.JobCompleted {
 			return true, nil
 		}

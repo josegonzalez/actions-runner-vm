@@ -673,6 +673,52 @@ func TestGitea_ListsStayIncomplete(t *testing.T) {
 	}
 }
 
+// It does not matter for how long a runner was not busy if arvm knows of a job.
+func TestGitea_StoredJobCannotBeChecked(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		stored bool
+		job    error
+		kept   bool
+	}{
+		{"no stored job", false, errTest, false},
+		{"error", true, errTest, true},
+		{"repository not found", true, gitea.ErrRepositoryNotFound, true},
+		{"job not found", true, gitea.ErrNotFound, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gt := newGiteaTest(t)
+			gt.both("r1", 42, StateTerminating, "online", time.Hour)
+			if tt.stored {
+				gt.jobStarted(7, 42, "r1")
+			}
+			gt.g.onList = func(context.Context, int, *gitea.JobList) error { return errTest }
+			gt.g.onGetJob = func(int64) (*gitea.Job, error) { return nil, tt.job }
+			for passed := time.Duration(0); passed < 30*time.Hour; passed += 6 * time.Minute {
+				now := func() time.Time { return time.Now().Add(passed) }
+				gt.m.now, gt.m.gitea.now = now, now
+				gt.check()
+				if passed < 23*time.Hour && gt.m.Get("r1") == nil {
+					t.Fatalf("The runner was already deleted after %s", passed)
+				}
+			}
+			if kept := gt.m.Get("r1") != nil; kept != tt.kept {
+				t.Errorf("Expected kept=%v after 30 hours, got %v", tt.kept, kept)
+			}
+		})
+	}
+}
+
+func TestGitea_BusyRunnerIsNotDisabled(t *testing.T) {
+	gt := newGiteaTest(t)
+	gt.both("r1", 42, StateFailed, "online", time.Hour)
+	gt.g.runners[42].Busy = true
+	gt.check()
+	gt.want("r1", StateFailed, true)
+	gt.wantCalls("disable 42", 0)
+	gt.wantDisabled("r1", false)
+}
+
 func TestGitea_Deregister(t *testing.T) {
 	unavailable := fmt.Errorf("%w: connection refused", types.ErrProviderUnavailable)
 	for _, tt := range []struct {
@@ -761,6 +807,22 @@ func TestDeregisterIsRetried(t *testing.T) {
 			gt.check()
 			gt.wantGone("r1")
 			gt.wantCalls("delete", 1)
+		})
+		// Otherwise it would never be old enough to be forgotten
+		t.Run(provider+" does not answer a second deletion", func(t *testing.T) {
+			gt, answer, _ := setup(t)
+			answer(errUnreachable)
+			_ = gt.m.Delete(context.Background(), "r1")
+			first, err := gt.s.GetRunner("r1")
+			if err != nil || first == nil || !first.CompletedAt.Valid {
+				t.Fatalf("Expected the time at which the instance was gone, got %+v, %v", first, err)
+			}
+			time.Sleep(5 * time.Millisecond)
+			_ = gt.m.Delete(context.Background(), "r1")
+			second, err := gt.s.GetRunner("r1")
+			if err != nil || second == nil || !second.CompletedAt.Time.Equal(first.CompletedAt.Time) {
+				t.Errorf("Expected the time to stay %v, got %+v, %v", first.CompletedAt.Time, second, err)
+			}
 		})
 		t.Run(provider+" never answers", func(t *testing.T) {
 			gt, answer, _ := setup(t)
@@ -989,6 +1051,18 @@ func TestMovedPool(t *testing.T) {
 		gt.m.wg.Wait()
 		gt.wantGone("old")
 		gt.wantUsage(0, 0)
+	})
+	t.Run("GitHub does not know a runner that changed just now", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.store("old", "github", 42, StateIdle, time.Minute)
+		gt.answer(types.RemovalUnknown, nil)
+		gt.m.RemoveMoved(context.Background())
+		gt.check()
+		gt.want("old", StateIdle, true)
+		gt.wantCalls("remove", 2)
+		later(gt.m, 5*time.Minute)
+		gt.check()
+		gt.wantGone("old")
 	})
 	t.Run("GitHub refuses, fails and agrees", func(t *testing.T) {
 		gt := newGiteaTest(t)
