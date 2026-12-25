@@ -69,20 +69,48 @@ func TestMain(m *testing.M) {
 
 func TestCreateArgs(t *testing.T) {
 	cases := []struct {
-		name string
-		spec types.InstanceSpec
-		want string
+		name     string
+		settings map[string]string
+		spec     types.InstanceSpec
+		want     string
 	}{
-		{"defaults", types.InstanceSpec{}, "create -a amd64 ubuntu:22.04 m"},
-		{"arch", types.InstanceSpec{Arch: "arm64"}, "create -a arm64 ubuntu:22.04 m"},
-		{"all limits", types.InstanceSpec{CPUs: 2, MemoryMB: 4096, DiskGB: 50}, "create -a amd64 --cpus 2 --memory 4096 --disk 50 ubuntu:22.04 m"},
-		{"one limit", types.InstanceSpec{MemoryMB: 4096}, "create -a amd64 --memory 4096 ubuntu:22.04 m"},
+		{"defaults", nil, types.InstanceSpec{}, "create -a amd64 --isolated --isolate-network ubuntu:22.04 m"},
+		{"arch", nil, types.InstanceSpec{Arch: "arm64"}, "create -a arm64 --isolated --isolate-network ubuntu:22.04 m"},
+		{"all limits", nil, types.InstanceSpec{CPUs: 2, MemoryMB: 4096, DiskGB: 50}, "create -a amd64 --cpus 2 --memory 4096 --disk 50 --isolated --isolate-network ubuntu:22.04 m"},
+		{"one limit", nil, types.InstanceSpec{MemoryMB: 4096}, "create -a amd64 --memory 4096 --isolated --isolate-network ubuntu:22.04 m"},
+		{"network not isolated", map[string]string{"isolate_network": "false"}, types.InstanceSpec{}, "create -a amd64 --isolated ubuntu:22.04 m"},
+		{"explicitly isolated", map[string]string{"isolated": "true", "isolate_network": "true"}, types.InstanceSpec{}, "create -a amd64 --isolated --isolate-network ubuntu:22.04 m"},
+		{"not isolated", map[string]string{"isolated": "false"}, types.InstanceSpec{}, "create -a amd64 ubuntu:22.04 m"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.spec.Name, c.spec.Image = "m", "ubuntu:22.04"
-			if got := strings.Join(createArgs(c.spec), " "); got != c.want {
+			b, err := New(config.BackendConfig{Name: "test", Settings: c.settings}, logging.New("debug"))
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if got := strings.Join(b.createArgs(c.spec), " "); got != c.want {
 				t.Errorf("Expected %q, got %q", c.want, got)
+			}
+		})
+	}
+}
+
+func TestNewInvalidSettings(t *testing.T) {
+	cases := []struct {
+		name     string
+		settings map[string]string
+		want     string
+	}{
+		{"isolated", map[string]string{"isolated": "yes"}, "setting isolated must be true or false"},
+		{"isolate_network", map[string]string{"isolated": "true", "isolate_network": "on"}, "setting isolate_network must be true or false"},
+		{"network without isolated", map[string]string{"isolated": "false", "isolate_network": "true"}, "needs isolated to be true"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := New(config.BackendConfig{Name: "test", Settings: c.settings}, logging.New("debug"))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("Expected error containing %q, got %v", c.want, err)
 			}
 		})
 	}
