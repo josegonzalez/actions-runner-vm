@@ -1,8 +1,11 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +26,7 @@ type fakeSession struct {
 	errs     chan error
 	mu       sync.Mutex
 	acquired []int64
+	acquire  error
 	deleted  []int
 	capacity int
 	closed   bool
@@ -53,7 +57,7 @@ func (f *fakeSession) AcquireJobs(ctx context.Context, ids []int64) ([]int64, er
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.acquired = append(f.acquired, ids...)
-	return ids, nil
+	return ids, f.acquire
 }
 
 func (f *fakeSession) Session() scaleset.RunnerScaleSetSession {
@@ -73,6 +77,7 @@ type fakeAPI struct {
 	creates  int
 	sessions int
 	openErrs []error
+	opened   []time.Time
 	session  *fakeSession
 }
 
@@ -108,6 +113,7 @@ func (f *fakeAPI) OpenSession(ctx context.Context, id int, owner string) (sessio
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sessions++
+	f.opened = append(f.opened, time.Now())
 	if len(f.openErrs) > 0 {
 		err := f.openErrs[0]
 		f.openErrs = f.openErrs[1:]
@@ -149,20 +155,29 @@ type fakeJobs struct {
 	started   []types.JobEvent
 	completed []types.JobEvent
 	err       error
+	onEvent   func()
+}
+
+// event runs onEvent and returns the error of the event.
+func (f *fakeJobs) event() error {
+	if f.onEvent != nil {
+		f.onEvent()
+	}
+	return f.err
 }
 
 func (f *fakeJobs) JobStarted(e types.JobEvent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.started = append(f.started, e)
-	return f.err
+	return f.event()
 }
 
 func (f *fakeJobs) JobCompleted(ctx context.Context, e types.JobEvent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.completed = append(f.completed, e)
-	return f.err
+	return f.event()
 }
 
 var testGroup = pool.Group{Labels: []string{"linux", "self-hosted"}, Pools: []string{"a"}}
@@ -275,6 +290,195 @@ func TestScaleReturnsTrackerErrors(t *testing.T) {
 	err := s.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{}}})
 	if !errors.Is(err, jobs.err) {
 		t.Errorf("Expected %v, got %v", jobs.err, err)
+	}
+}
+
+// The runner of a job and the number of jobs change together. A converge in
+// between would see one without the other.
+func TestScaleUpdatesRunnersAndDemandTogether(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		msg  *scaleset.RunnerScaleSetMessage
+		want dispatcher.Demand
+	}{
+		{"completed", &scaleset.RunnerScaleSetMessage{
+			Statistics:           &scaleset.RunnerScaleSetStatistic{},
+			JobCompletedMessages: []*scaleset.JobCompleted{{}},
+		}, dispatcher.Demand{}},
+		{"started", &scaleset.RunnerScaleSetMessage{
+			Statistics:         &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 2},
+			JobStartedMessages: []*scaleset.JobStarted{{}},
+		}, dispatcher.Demand{Assigned: 2}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, jobs := &fakeDispatcher{}, &fakeJobs{}
+			s := &scaler{
+				group: testGroup, dispatcher: d, jobs: jobs, setMax: func(int) {}, log: logging.New("error"),
+				demand: &dispatcher.Demand{Assigned: 1},
+			}
+			done := make(chan struct{})
+			jobs.onEvent = func() {
+				running := make(chan struct{})
+				go func() {
+					defer close(done)
+					close(running)
+					s.converge()
+				}()
+				<-running
+				time.Sleep(50 * time.Millisecond)
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				if len(d.demands) != 0 {
+					t.Errorf("Expected no runners to be created during the message, got %+v", d.demands)
+				}
+			}
+
+			if err := s.Scale(context.Background(), tt.msg); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if len(d.demands) == 0 || d.demands[0] != tt.want {
+				t.Errorf("Expected %+v as the first demand, got %+v", tt.want, d.demands)
+			}
+		})
+	}
+}
+
+func TestScaleStopsCreatingRunnersAfterAnError(t *testing.T) {
+	failed := errors.New("failed")
+	for _, tt := range []struct {
+		name string
+		msg  *scaleset.RunnerScaleSetMessage
+	}{
+		{"acquire", &scaleset.RunnerScaleSetMessage{JobAvailableMessages: []*scaleset.JobAvailable{{}}}},
+		{"started", &scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{}}}},
+		{"completed", &scaleset.RunnerScaleSetMessage{JobCompletedMessages: []*scaleset.JobCompleted{{}}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &fakeDispatcher{}
+			s := &scaler{
+				group: testGroup, session: &fakeSession{acquire: failed}, dispatcher: d, jobs: &fakeJobs{err: failed},
+				setMax: func(int) {}, log: logging.New("error"), demand: &dispatcher.Demand{Assigned: 1},
+			}
+			tt.msg.Statistics = &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 2}
+			if err := s.Scale(context.Background(), tt.msg); !errors.Is(err, failed) {
+				t.Fatalf("Expected %v, got %v", failed, err)
+			}
+			s.converge()
+			if len(d.demands) != 0 {
+				t.Errorf("Expected no runners to be created, got %+v", d.demands)
+			}
+		})
+	}
+}
+
+// syncBuffer is a log output that can be read while it is written.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// startFailing starts a listener whose first session fails to open with err,
+// and whose usual wait is 10 ms.
+func startFailing(t *testing.T, err error) (*Listener, *fakeAPI, *syncBuffer) {
+	t.Helper()
+	api := &fakeAPI{
+		openErrs: []error{err},
+		session:  &fakeSession{messages: make(chan *scaleset.RunnerScaleSetMessage), errs: make(chan error)},
+	}
+	logs := &syncBuffer{}
+	l := newListener(api, "arvm", []pool.Group{testGroup}, &fakeDispatcher{}, &fakeJobs{}, logging.NewWithOutput("error", logs))
+	l.minBackoff = 10 * time.Millisecond
+	if err := l.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Stop)
+	return l, api, logs
+}
+
+func TestListenerWaitsForRateLimit(t *testing.T) {
+	forbidden := func(wait time.Duration) error {
+		return fmt.Errorf("failed to open: %w", &scaleset.RateLimitError{
+			Kind: scaleset.RateLimitSecondary, StatusCode: http.StatusForbidden, RetryAfter: wait,
+		})
+	}
+	for _, tt := range []struct {
+		name string
+		err  error
+		want time.Duration
+	}{
+		{"longer than usual", forbidden(100 * time.Millisecond), 100 * time.Millisecond},
+		{"shorter than usual", forbidden(time.Millisecond), 10 * time.Millisecond},
+		{"another error", errors.New("connection lost"), 10 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, api, logs := startFailing(t, tt.err)
+			eventually(t, "a second attempt", func() bool {
+				api.mu.Lock()
+				defer api.mu.Unlock()
+				return len(api.opened) == 2
+			})
+			api.mu.Lock()
+			defer api.mu.Unlock()
+			if got := api.opened[1].Sub(api.opened[0]); got < tt.want {
+				t.Errorf("Expected a wait of at least %s, got %s", tt.want, got)
+			}
+			// A busy machine can make the real wait longer
+			if want := fmt.Sprintf(`"retry_in":%d,`, tt.want.Milliseconds()); !strings.Contains(logs.String(), want) {
+				t.Errorf("Expected %s in the log, got %s", want, logs)
+			}
+		})
+	}
+}
+
+func TestListenerLogsRateLimitWait(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  *scaleset.RateLimitError
+		want time.Duration
+	}{
+		{"too long", &scaleset.RateLimitError{Kind: scaleset.RateLimitPrimary, RetryAfter: 3 * time.Hour}, time.Hour},
+		{"secondary without a time", &scaleset.RateLimitError{Kind: scaleset.RateLimitSecondary}, time.Minute},
+		{"primary without a time", &scaleset.RateLimitError{Kind: scaleset.RateLimitPrimary}, 10 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, logs := startFailing(t, tt.err)
+			eventually(t, "the log", func() bool { return strings.Contains(logs.String(), "retry_in") })
+			if want := fmt.Sprintf(`"retry_in":%d,`, tt.want.Milliseconds()); !strings.Contains(logs.String(), want) {
+				t.Errorf("Expected %s in the log, got %s", want, logs)
+			}
+		})
+	}
+}
+
+func TestStopEndsRateLimitWait(t *testing.T) {
+	l, api, logs := startFailing(t, &scaleset.RateLimitError{Kind: scaleset.RateLimitPrimary, RetryAfter: time.Hour})
+	eventually(t, "the wait", func() bool { return strings.Contains(logs.String(), `"retry_in":3600000,`) })
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		l.Stop()
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Timed out waiting for the listener to stop")
+	}
+	if api.sessions != 1 {
+		t.Errorf("Expected no second attempt, got %d", api.sessions)
 	}
 }
 

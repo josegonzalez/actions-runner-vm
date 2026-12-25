@@ -23,6 +23,15 @@ import (
 // defaultRunnerGroupID is the ID of the default runner group in every scope.
 const defaultRunnerGroupID = 1
 
+const (
+	// maxRateLimitWait limits how long GitHub can make arvm wait before it
+	// connects again.
+	maxRateLimitWait = time.Hour
+	// secondaryRateLimitWait is the shortest wait after a secondary rate limit
+	// for which GitHub gave no time.
+	secondaryRateLimitWait = time.Minute
+)
+
 // Dispatcher creates runners to meet demand.
 type Dispatcher interface {
 	Capacity(g pool.Group) (int, error)
@@ -194,15 +203,30 @@ func (l *Listener) run(ctx, runnerCtx context.Context, g pool.Group) {
 			// The connection worked for a while, so this is a new problem
 			backoff = l.minBackoff
 		}
-		l.log.Error().Err(err).Strs("labels", g.Labels).Dur("retry_in", backoff).Msg("Lost connection to the scale set")
+		wait := retryWait(err, backoff)
+		l.log.Error().Err(err).Strs("labels", g.Labels).Dur("retry_in", wait).Msg("Lost connection to the scale set")
 
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
 		backoff = min(backoff*2, l.maxBackoff)
 	}
+}
+
+// retryWait returns how long to wait before connecting again after err: backoff,
+// or longer if GitHub limits the rate of requests.
+func retryWait(err error, backoff time.Duration) time.Duration {
+	var limit *scaleset.RateLimitError
+	if !errors.As(err, &limit) {
+		return backoff
+	}
+	wait := limit.RetryAfter
+	if wait <= 0 && limit.Kind == scaleset.RateLimitSecondary {
+		wait = secondaryRateLimitWait
+	}
+	return max(backoff, min(wait, maxRateLimitWait))
 }
 
 // listen opens a session for the group's scale set and handles its messages
@@ -309,7 +333,7 @@ type scaler struct {
 	log        *logging.Logger
 
 	mu     sync.Mutex
-	demand *dispatcher.Demand // nil until the first statistics arrive
+	demand *dispatcher.Demand // nil until the first statistics arrive, and after an error
 }
 
 var _ listener.Scaler = (*scaler)(nil)
@@ -327,30 +351,47 @@ func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 			ids = append(ids, job.RunnerRequestID)
 		}
 		if _, err := s.session.AcquireJobs(ctx, ids); err != nil {
+			s.mu.Lock()
+			s.demand = nil
+			s.mu.Unlock()
 			return fmt.Errorf("failed to acquire jobs: %w", err)
 		}
 	}
 
+	if err := s.update(msg); err != nil {
+		return err
+	}
+	s.converge()
+	return nil
+}
+
+// update applies the job events and the demand of a message. It holds the lock
+// throughout, since converge would create a runner too many if it saw that a
+// job's runner is done, but not that the job is. After an error, only some of
+// the events are applied, so converge does nothing until the next connection.
+func (s *scaler) update(msg *scaleset.RunnerScaleSetMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	for _, job := range msg.JobStartedMessages {
 		if err := s.jobs.JobStarted(jobEvent(job.JobMessageBase, job.RunnerID, job.RunnerName, "")); err != nil {
+			s.demand = nil
 			return err
 		}
 	}
 	for _, job := range msg.JobCompletedMessages {
 		if err := s.jobs.JobCompleted(s.runnerCtx, jobEvent(job.JobMessageBase, job.RunnerID, job.RunnerName, job.Result)); err != nil {
+			s.demand = nil
 			return err
 		}
 	}
 
 	if msg.Statistics != nil {
-		s.mu.Lock()
 		s.demand = &dispatcher.Demand{
 			Assigned: msg.Statistics.TotalAssignedJobs,
 			Running:  msg.Statistics.TotalRunningJobs,
 		}
-		s.mu.Unlock()
 	}
-	s.converge()
 	return nil
 }
 
