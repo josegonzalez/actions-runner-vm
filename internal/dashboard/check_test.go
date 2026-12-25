@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -70,6 +72,104 @@ func TestConfigCheck_OneAtATime(t *testing.T) {
 		for _, checks := range []chan *httptest.ResponseRecorder{first, second} {
 			if w := <-checks; w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Configuration is valid") {
 				t.Errorf("Expected the check to succeed, got %d: %s", w.Code, w.Body)
+			}
+		}
+	})
+}
+
+// fillChecks starts a check that runs and as many as can wait. It returns
+// their results, and a function for each one that ends its request.
+func fillChecks(c *configChecks) (results chan error, leave []context.CancelFunc) {
+	results = make(chan error, 1+maxWaitingChecks)
+	for range 1 + maxWaitingChecks {
+		ctx, cancel := context.WithCancel(context.Background())
+		leave = append(leave, cancel)
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					results <- errors.New("panic")
+				}
+			}()
+			results <- c.run(ctx, nil, "toml")
+		}()
+		synctest.Wait()
+	}
+	return results, leave
+}
+
+func TestConfigCheck_TooManyWaiting(t *testing.T) {
+	d, err := New(Deps{TLS: func() bool { return false }, Mode: func() string { return "none" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		d.checks = newConfigChecks()
+		finish := make(chan struct{})
+		d.checks.check = func([]byte, string) error { <-finish; return nil }
+		visit := func() (*httptest.ResponseRecorder, time.Duration) {
+			form := url.Values{"format": {"toml"}, "config": {"a = 1"}}.Encode()
+			r := httptest.NewRequest(http.MethodPost, "/config", strings.NewReader(form))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w := httptest.NewRecorder()
+			start := time.Now()
+			d.handleCheckConfig(w, r)
+			return w, time.Since(start)
+		}
+
+		results, leave := fillChecks(d.checks)
+		if len(leave) != 5 || len(results) != 0 {
+			t.Errorf("Expected 1 check to run and 4 to wait, got %d with %d results", len(leave), len(results))
+		}
+		w, waited := visit()
+		if w.Code != http.StatusServiceUnavailable || waited != 0 {
+			t.Errorf("Expected 503 at once, got %d after %s", w.Code, waited)
+		}
+		for _, text := range []string{errBusy.Error(), "a = 1"} {
+			if !strings.Contains(w.Body.String(), text) {
+				t.Errorf("Expected the page to contain %q, got %s", text, w.Body)
+			}
+		}
+
+		// A user who leaves makes room for another check
+		leave[2]()
+		if err := <-results; !errors.Is(err, errBusy) {
+			t.Errorf("Expected the check to stop waiting, got %v", err)
+		}
+		synctest.Wait()
+		if w, waited := visit(); w.Code != http.StatusServiceUnavailable || waited != maxCheckWait {
+			t.Errorf("Expected 503 after %s, got %d after %s", maxCheckWait, w.Code, waited)
+		}
+
+		close(finish)
+		for range maxWaitingChecks {
+			_ = <-results
+		}
+		for _, cancel := range leave {
+			cancel()
+		}
+	})
+}
+
+func TestConfigCheck_Panic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newConfigChecks()
+		// Every check of the first round panics, so the second one only fits if
+		// they all made room
+		for round := range 2 {
+			finish := make(chan struct{})
+			c.check = func([]byte, string) error { <-finish; panic("check") }
+			results, leave := fillChecks(c)
+			if len(results) != 0 {
+				t.Errorf("Round %d: expected all checks to run or wait, got %d results", round, len(results))
+			}
+			close(finish)
+			for range 1 + maxWaitingChecks {
+				if err := <-results; err == nil || err.Error() != "panic" {
+					t.Errorf("Round %d: expected every check to run, got %v", round, err)
+				}
+			}
+			for _, cancel := range leave {
+				cancel()
 			}
 		}
 	})

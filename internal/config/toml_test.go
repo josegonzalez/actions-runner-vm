@@ -52,6 +52,35 @@ func TestTOML_Depth(t *testing.T) {
 	}
 }
 
+// Text and marks that are easy to read wrongly must not hide what follows.
+func TestTOML_DepthAfterText(t *testing.T) {
+	deep := strings.Repeat("a.", maxTOMLDepth) + "a = 1"
+	for _, start := range []string{
+		`x = 'C:\'` + "\n",
+		`x = """a\"""b"""` + "\n",
+		"\xff\xfe",
+		"\xfe\xff",
+		"\xef\xbb\xbf",
+	} {
+		if err := checkTOML([]byte(start + deep)); err == nil {
+			t.Errorf("%q: expected an error for the name after it", start)
+		}
+	}
+}
+
+func TestTOML_PathsLimit(t *testing.T) {
+	// With 25 bytes for each level and one for each name, the table takes 27
+	// bytes less than 1 MB, and each setting in it takes 1 MB
+	table := "[" + strings.Repeat("a", 1<<20-53) + "]\n"
+	if err := checkTOML([]byte(table + strings.Repeat("a = 1\n", 31))); err != nil {
+		t.Errorf("Expected 32 MB to be accepted, got %v", err)
+	}
+	err := checkTOML([]byte(table + strings.Repeat("a = 1\n", 32)))
+	if want := "line 33: too many settings in nested tables or in tables with long names"; err == nil || err.Error() != want {
+		t.Errorf("Expected %q for more than 32 MB, got %v", want, err)
+	}
+}
+
 func TestTOML_Memory(t *testing.T) {
 	// Without the limits, the parser would need gigabytes for the files below
 	if _, err := Parse([]byte(nestedTOML(maxTOMLDepth + 1)["key"]), "toml"); err == nil || err.Error() != fmt.Sprintf(tooDeep, 1) {
