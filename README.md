@@ -4,7 +4,7 @@ A GitHub Actions runner orchestrator for non-Kubernetes environments. Similar to
 
 ## Installation
 
-Build from source with Go 1.27.3 or later and a C compiler:
+Build from source with Go 1.27.5 or later and a C compiler:
 
 ```bash
 git clone https://github.com/josegonzalez/actions-runner-vm.git

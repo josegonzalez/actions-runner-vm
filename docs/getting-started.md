@@ -14,7 +14,7 @@ arvm creates a fresh VM or container for each job and deletes it afterwards, on 
 
 There are no prebuilt binaries yet, so build arvm from source. You need:
 
-- Go 1.27.3 or later
+- Go 1.27.5 or later
 - A C compiler, since the SQLite driver uses cgo
 - One of the supported [backends](backends.md)
 
