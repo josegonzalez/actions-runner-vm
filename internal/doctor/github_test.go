@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,6 +32,15 @@ func TestGitHubApp_Key(t *testing.T) {
 		{"key as the path", func(s *setup) string {
 			return "  private_key_path: |\n    " + strings.ReplaceAll(strings.TrimSpace(testKey()), "\n", "\n    ") + "\n"
 		}, []string{"has a key instead of a path"}},
+		{"link", func(s *setup) string {
+			notRoot(t)
+			s.chmod(s.key, 0)
+			link := filepath.Join(s.home, "link.pem")
+			if err := os.Symlink(s.key, link); err != nil {
+				t.Fatal(err)
+			}
+			return "  private_key_path: " + link + "\n"
+		}, []string{"may not read the private key", "Run this as the user of the server"}},
 	} {
 		s := newSetup(t)
 		s.app = tt.app(s)
@@ -187,6 +197,17 @@ func TestPublicRepositories_Organization(t *testing.T) {
 		o.expect(tt.want, "public repositories", "default runner group")
 		o.only("public repositories")
 	}
+}
+
+func TestPublicRepositories_NextPage(t *testing.T) {
+	s := newSetup(t)
+	s.organization()
+	s.github.answers[groupsPath] = answer{
+		body:   `{"runner_groups":[{"id":7,"default":false,"allows_public_repositories":false}]}`,
+		header: map[string]string{"Link": "<" + s.github.URL + groupsPath + `?page=2>; rel="next"`},
+	}
+	s.github.answers[groupsPath+"?page=2"] = answer{body: `{"runner_groups":[{"id":1,"default":true,"allows_public_repositories":true}]}`}
+	s.run().expect(Warning, "public repositories", "the default runner group allows public repositories")
 }
 
 func TestRunnerVersion(t *testing.T) {

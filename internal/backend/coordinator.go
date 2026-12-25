@@ -55,7 +55,7 @@ type maintainer interface {
 	Maintain(ctx context.Context)
 }
 
-// checker is a backend whose Initialize changes the host.
+// checker is a backend whose Initialize changes the host or says too little.
 type checker interface {
 	// Check looks for reasons why Initialize would fail, and changes nothing.
 	Check(ctx context.Context) error

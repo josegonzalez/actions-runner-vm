@@ -537,9 +537,12 @@ func renameNew(from, to string) error {
 	return os.Remove(from)
 }
 
-// checkInterruptedRestore returns an error if there is no database at path, but
+// InterruptedRestoreAdvice is the end of the error of CheckInterruptedRestore.
+const InterruptedRestoreAdvice = "Restore a backup with arvm database restore, or move the files of the restore to another directory to start with an empty database"
+
+// CheckInterruptedRestore returns an error if there is no database at path, but
 // files of a restore that did not finish. A new database would hide that.
-func checkInterruptedRestore(path string) error {
+func CheckInterruptedRestore(path string) error {
 	file, err := databaseFile(path)
 	if err != nil || file == "" {
 		return err
@@ -554,8 +557,8 @@ func checkInterruptedRestore(path string) error {
 	base := filepath.Base(file)
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), base+".before-restore-") || strings.HasPrefix(e.Name(), base+".restore-") {
-			return fmt.Errorf("%s is missing, but there is %q, so a restore may not have finished. Restore a backup with arvm database restore, or move the files of the restore to another directory to start with an empty database",
-				file, filepath.Join(filepath.Dir(file), e.Name()))
+			return fmt.Errorf("%s is missing, but there is %q, so a restore may not have finished. %s",
+				file, filepath.Join(filepath.Dir(file), e.Name()), InterruptedRestoreAdvice)
 		}
 	}
 	return nil

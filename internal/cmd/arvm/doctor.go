@@ -17,8 +17,12 @@ var doctorCmd = &cobra.Command{
 	Long: `Check the configuration, the data directory, the GitHub App, the backends and
 the machine for problems and risks, and print how to fix them.
 
-It changes nothing, and can run while the server does. Run it as the user that
-runs the server and with the same PATH, or its answers say little.
+It changes nothing, and can run while the server does. Only the tool of a backend
+can create its own configuration when it runs for the first time. Run it as the
+user that runs the server and with the same PATH, or its answers say little.
+
+The output can have names, paths, IDs and addresses, so check it before you post
+it publicly.
 
 The exit code is 1 if there is a problem, and 0 otherwise, also with warnings.`,
 	Args: cobra.NoArgs,

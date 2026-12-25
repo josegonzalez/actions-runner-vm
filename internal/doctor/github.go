@@ -55,7 +55,7 @@ func (d *doctor) app(ctx context.Context) Result {
 			"Set it to owner/repo for a repository, or to the name of the organization")
 	}
 	if cfg.PrivateKey == "" && holdsKey(cfg.PrivateKeyPath) {
-		return problem("github.private_key_path has a key instead of a path", "Save the key in a file and set the path of that file")
+		return problem("github.private_key_path has a key instead of a path", saveKey)
 	}
 
 	inspector, err := github.NewInspector(cfg, d.quiet)
@@ -86,7 +86,7 @@ func (d *doctor) app(ctx context.Context) Result {
 	}
 	if !strings.EqualFold(installation.Account, owner) {
 		return problem(fmt.Sprintf("installation %d belongs to %s, but the scope is %s", installation.ID, installation.Account, cfg.Scope.Name),
-			"Set github.installation_id to the installation of the app on "+owner+", or correct github.scope")
+			"Set github.installation_id to the installation of the app on "+d.clean(owner)+", or correct github.scope")
 	}
 	if !isRepo && installation.IsUser {
 		return problem(owner+" is a user and not an organization", "Set github.scope.type to repository, and github.scope.name to owner/repo")
@@ -96,10 +96,14 @@ func (d *doctor) app(ctx context.Context) Result {
 	return r
 }
 
+const saveKey = "Save the key in a file and set the path of that file"
+
 func (d *doctor) keyProblem(err error) Result {
 	path := d.cfg.GitHub.PrivateKeyPath
 	inFile := d.cfg.GitHub.PrivateKey == ""
 	switch {
+	case inFile && !d.isPath(path):
+		return problem("github.private_key_path is not the path of a file that can be read", saveKey)
 	case errors.Is(err, github.ErrPrivateKey) && inFile:
 		return problem(path+" is not a private key", "Download a new private key in the settings of the app, and save it there unchanged")
 	case errors.Is(err, github.ErrPrivateKey):
@@ -107,10 +111,10 @@ func (d *doctor) keyProblem(err error) Result {
 	case errors.Is(err, fs.ErrNotExist):
 		return problem("the private key "+path+" does not exist", "Correct github.private_key_path. A relative path starts at the directory that arvm is started in")
 	case errors.Is(err, fs.ErrPermission):
-		text := fmt.Sprintf("%s may not read the private key %s", d.me(), path)
-		if info, err := os.Stat(path); err == nil {
-			if _, uid := ownerOf(info); uid == d.Euid() {
-				return problem(text, "Run: "+shell("chmod", "u+r", path))
+		text := fmt.Sprintf("%s may not read the private key %s", who(d.Euid()), path)
+		if info, err := os.Lstat(path); err == nil && isPlain(info) && uidOf(info) == d.Euid() {
+			if command := d.shell("chmod", "u+r", absolute(path)); command != "" {
+				return problem(text, "Run: "+command)
 			}
 		}
 		return problem(text, d.otherUser(d.path))
@@ -158,7 +162,7 @@ func (d *doctor) permissions(context.Context) Result {
 	}
 	return problem(fmt.Sprintf("%s: %s, needs write", name, cmp.Or(access, "no access")),
 		fmt.Sprintf(`Set %s to "Read and write" in the settings of the app. %s then has to accept the new permission in the settings of the installation`,
-			setting, d.installation.Account))
+			setting, d.clean(d.installation.Account)))
 }
 
 // repository checks whether the app is installed on the repository of the scope.
@@ -262,7 +266,7 @@ func (d *doctor) scaleSets(ctx context.Context) []Result {
 	var results []Result
 	for _, set := range sets {
 		text := fmt.Sprintf("%s with the labels %s: %s", set.Name, strings.Join(set.Labels, ", "), github.UnusedMessage)
-		fix := github.UnusedAdvice + d.command(d.path, "scale-set", "prune")
+		fix := github.UnusedAdvice + cmp.Or(d.command(d.path, "scale-set", "prune"), "arvm scale-set prune")
 		if reason := set.InUse(); reason != "" {
 			fix += ". That works later, since " + reason + " now"
 		}

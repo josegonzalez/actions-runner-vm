@@ -24,13 +24,23 @@ func CheckUserData(pools []config.PoolConfig) error {
 	return checkUserData(pools)
 }
 
-// CheckGitHubServer returns an error if the runners in s belong to another GitHub
-// server than the configured one, or if what New needs to know about an earlier
+// ChangedServerError means that the runners in the database belong to another
+// GitHub server than the configured one.
+type ChangedServerError string
+
+func (e ChangedServerError) Error() string { return string(e) }
+
+// CheckGitHubServer returns a ChangedServerError if the runners in s belong to another GitHub
+// server than the configured one, or another error if what New needs to know about an earlier
 // server cannot be read. s can be open for reading only.
 func CheckGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 	if err := checkGitHubServer(cfg, s); err != nil {
 		return err
 	}
-	_, err := runURLs(cfg, s)
+	lastOld, err := lastOldJob(cfg, s)
+	if err != nil {
+		return err
+	}
+	_, err = runURLs(cfg, lastOld)
 	return err
 }

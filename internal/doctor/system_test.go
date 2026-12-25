@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -21,12 +22,77 @@ func TestBackends(t *testing.T) {
 		t.Errorf("Expected the command of the server, got %q, %v", args, err)
 	}
 	s.tool("incus", "exit 1")
-	s.check().expect(Problem, "backend unused", "exit status 1", "Find the reason with: incus --project p version pi1:")
+	s.check().expect(Problem, "backend unused", "exit status 1", "Find the reason with: incus --project p info pi1:")
 
 	s.tool("docker", `echo '{"runc":{}}'`)
 	s.check().expect(Problem, "backend local", "docker runtime sysbox-runc is not installed", "sysbox-runc")
 	s.tool("docker", "echo 'permission denied: /var/run/docker.sock' >&2; exit 1")
 	s.check().expect(Problem, "backend local", "permission denied: /var/run/docker.sock", "Find the reason with: docker info")
+}
+
+func TestBackends_Unreachable(t *testing.T) {
+	for _, tt := range []struct{ kind, tool, more, reason string }{
+		{"incus-vm", "incus", ", project: p, remote: pi1", "incus --project p info pi1:"},
+		{"incus-container", "incus", "", "incus info"},
+		{"lxd", "lxc", "", "lxc info"},
+	} {
+		s := newSetup(t)
+		s.backends = "  - {name: local, type: " + tt.kind + tt.more + "}\n"
+		s.tool(tt.tool, `case "$*" in *info*) echo "Error: The daemon is not started ($LC_ALL)" >&2; exit 1;; esac
+echo "Client version: 6.0.4"; echo "Server version: unreachable"`)
+		o := s.run()
+		o.expect(Warning, "backend local", "the server cannot be reached: The daemon is not started (C)", "Find the reason with: "+tt.reason+". ")
+		o.only("backend local")
+
+		// It was only away for a moment
+		s.tool(tt.tool, `echo "Server version: unreachable"`)
+		s.check().expect(OK, "backend local")
+	}
+}
+
+// The client of Incus creates its configuration and cache if they are missing.
+func TestBackends_IncusConfiguration(t *testing.T) {
+	s := newSetup(t)
+	t.Setenv("INCUS_CONF", "")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	s.backends = "  - {name: local, type: incus-vm}\n"
+	s.tool("incus", `echo "$HOME ${INCUS_CONF:-none}" >`+filepath.Join(s.bin, "env")+`; /bin/mkdir -p "$HOME/.cache/incus"; echo 6.0`)
+	env := func() string {
+		t.Helper()
+		text, err := os.ReadFile(filepath.Join(s.bin, "env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	s.run().only()
+	if got := env(); !strings.HasPrefix(got, tmp) || strings.Contains(got, "none") {
+		t.Errorf("Expected a temporary directory, got %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.home, ".cache")); !os.IsNotExist(err) {
+		t.Errorf("Expected nothing in the home directory, got %v", err)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("Expected the temporary directory to be deleted, got %v, %v", left, err)
+	}
+
+	// An existing one can have the remote
+	s.write(filepath.Join(s.home, ".config", "incus", "config.yml"), "", 0o600)
+	s.check().only()
+	if got, want := env(), s.home+" none\n"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+func TestBackends_Runtime(t *testing.T) {
+	s := newSetup(t)
+	s.backends = "  - {name: local, type: docker, settings: {runtime: 'my secret: abc'}}\n"
+	o := s.run()
+	o.expect(Problem, "backend local", "settings.runtime is not the name of a runtime")
+	if strings.Contains(o.text, "secret") {
+		t.Errorf("Expected the value not to be printed, got:\n%s", o.text)
+	}
 }
 
 func TestFirecracker(t *testing.T) {
@@ -90,7 +156,14 @@ func TestOrbstackVersion(t *testing.T) {
 		o.only("Orbstack version")
 	}
 
+	// The limits of pools on another backend do not count
 	s := newSetup(t)
+	s.backends = "  - {name: local, type: orbstack}\n  - {name: other, type: docker}\n"
+	s.pools = "  - {name: p1, backend: other, labels: [linux], instance: {image: x, memory_mb: 4096}}\n"
+	s.tool("orb", "echo 'Version: 2.1.2 (2010200)'")
+	s.run().only()
+
+	s = newSetup(t)
 	s.backends = "  - {name: local, type: orbstack}\n"
 	o := s.run()
 	o.expect(Problem, "backend local", "Install orb")
@@ -125,6 +198,7 @@ func TestSleep(t *testing.T) {
 		{"caffeinate for another program", " sleep 1", assertions(system, "make", 7), Warning, ""},
 		{"caffeinate for the display", " sleep 1", assertions("PreventUserIdleDisplaySleep", "arvm", 7), Warning, ""},
 		{"caffeinate for these checks", " sleep 1", assertions(system, "arvm", os.Getpid()), Warning, ""},
+		{"details of another program", " sleep 1", strings.ReplaceAll(assertions(system, "arvm", 7), "(caffeinate)", "(other)"), Warning, ""},
 		{"unknown", "nothing", "", Skipped, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

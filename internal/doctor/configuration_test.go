@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,4 +129,34 @@ func TestConfiguration_NotReadable(t *testing.T) {
 		"sudo -H -u arvm /opt/arvm doctor --config "+s.config)
 	s.config = filepath.Join(s.home, "missing.yaml")
 	s.check().expect(Problem, "configuration", fs.ErrNotExist.Error()[:4], "--config")
+}
+
+// What was set by mistake can be anything, such as the contents of the file.
+func TestConfiguration_ValuesAreNotPrinted(t *testing.T) {
+	for _, tt := range []struct {
+		name, value string // The value is for YAML
+	}{
+		{"contents", `"#cloud-config\npassword: hunter2\n"`},
+		{"one line", `"password: hunter2"`},
+		{"comment", `"#hunter2"`},
+		{"long", "hunter2" + strings.Repeat("a", 500)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for setting, change := range map[string]func(s *setup){
+				"instance.user_data of pool p1": func(s *setup) {
+					s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, user_data: " + tt.value + "}}\n"
+				},
+				"api.listen":              func(s *setup) { s.rest = "api: {listen: " + tt.value + "}\n" },
+				"api.tls.cert_file":       func(s *setup) { s.rest = "api: {tls: {enabled: true, cert_file: " + tt.value + ", key_file: /k}}\n" },
+				"github.private_key_path": func(s *setup) { s.app = "  private_key_path: " + tt.value + "\n" },
+			} {
+				s := newSetup(t)
+				change(s)
+				o := s.run()
+				if o.problems != 1 || !strings.Contains(o.text, setting+" ") || strings.Contains(o.text, "hunter2") {
+					t.Errorf("Expected a problem with %s without its value, got:\n%s", setting, o.text)
+				}
+			}
+		})
+	}
 }

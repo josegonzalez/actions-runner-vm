@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 )
@@ -42,10 +43,45 @@ func (d *doctor) addSecret(secret string) {
 func (d *doctor) addConfigSecrets(cfg *config.Config) {
 	d.addSecret(cfg.GitHub.PrivateKey)
 	d.addSecret(cfg.Gitea.Token)
-	if holdsKey(cfg.GitHub.PrivateKeyPath) {
-		d.addSecret(cfg.GitHub.PrivateKeyPath)
+	// What was set by mistake can be anything
+	for _, value := range []string{cfg.GitHub.PrivateKeyPath, cfg.API.TLS.CertFile, cfg.API.TLS.KeyFile} {
+		if !d.isPath(value) {
+			d.addSecret(value)
+		}
+	}
+	for _, p := range cfg.Pools {
+		if !d.isPath(p.Instance.UserData) {
+			d.addSecret(p.Instance.UserData)
+		}
+	}
+	if !isAddress(cfg.API.Listen) {
+		d.addSecret(cfg.API.Listen)
+	}
+	for _, b := range cfg.Backends {
+		if runtime := b.Settings["runtime"]; !isName(runtime) {
+			d.addSecret(runtime)
+		}
 	}
 }
+
+// maxPath is longer than any path that someone is likely to use.
+const maxPath = 400
+
+// isPath reports whether a value looks like a path, and not like the contents of
+// the file. Only such a value may be printed. An empty one is fine.
+func (d *doctor) isPath(value string) bool {
+	return len(value) <= maxPath && !strings.HasPrefix(value, "#") && !strings.Contains(value, ": ") &&
+		!strings.ContainsFunc(value, func(r rune) bool { return !unicode.IsPrint(r) }) && d.clean(value) == value
+}
+
+var (
+	addressPattern = regexp.MustCompile(`^[A-Za-z0-9_.:%\[\]-]{0,260}$`)
+	namePattern    = regexp.MustCompile(`^[A-Za-z0-9_./-]{0,100}$`)
+)
+
+// isAddress and isName are like isPath, for addresses with a port and for names.
+func isAddress(value string) bool { return addressPattern.MatchString(value) }
+func isName(value string) bool    { return namePattern.MatchString(value) }
 
 // holdsKey reports whether a path is a key that was given instead of its path.
 func holdsKey(path string) bool {
@@ -56,14 +92,13 @@ func holdsKey(path string) bool {
 // terminal.
 func (d *doctor) clean(text string) string { return d.Printable(d.oneLine(text)) }
 
-// cleanFix is like clean, but keeps the whole text, since a command that is cut off
-// can do something else.
-func (d *doctor) cleanFix(text string) string {
-	var fix strings.Builder
-	for part := range slices.Chunk([]rune(d.oneLine(text)), 100) {
-		fix.WriteString(d.Printable(string(part)))
+// whole returns a text that is already clean without shortening it.
+func (d *doctor) whole(text string) string {
+	var whole strings.Builder
+	for part := range slices.Chunk([]rune(text), 100) {
+		whole.WriteString(d.Printable(string(part)))
 	}
-	return fix.String()
+	return whole.String()
 }
 
 func (d *doctor) oneLine(text string) string {

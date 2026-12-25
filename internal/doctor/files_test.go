@@ -2,11 +2,16 @@ package doctor
 
 import (
 	"database/sql"
+	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
@@ -271,15 +276,31 @@ func TestDatabase_Files(t *testing.T) {
 func TestDatabase_LongPath(t *testing.T) {
 	notRoot(t)
 	s := newSetup(t)
-	dir := filepath.Join(s.home, strings.Repeat("a", 200), strings.Repeat("b", 200), strings.Repeat("c", 200))
+	dir := filepath.Join(s.home, strings.Repeat("a", 200))
 	file := s.write(filepath.Join(dir, "state.db"), "", 0o400)
+	s.write(file+"-wal", "", 0o400)
+	s.write(file+"-shm", "", 0o400)
 	s.rest += "database: {path: " + file + "}\n"
-	if got := s.run().expect(Problem, "database").fix; !strings.HasSuffix(got, "chmod u+rw "+file) {
+	if got := s.run().expect(Problem, "database").fix; !strings.HasSuffix(got, "chmod u+rw "+file+" "+file+"-wal "+file+"-shm") {
 		t.Errorf("Expected the whole command, got %s", got)
 	}
 }
 
 func TestDatabase_OtherContents(t *testing.T) {
+	change := func(commands string) func(*testing.T, *setup, string) {
+		return func(t *testing.T, s *setup, file string) {
+			db, err := sql.Open("sqlite", file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(commands); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, tt := range []struct {
 		name   string
 		change func(t *testing.T, s *setup, file string)
@@ -295,7 +316,7 @@ func TestDatabase_OtherContents(t *testing.T) {
 			if err := os.Mkdir(file, 0o700); err != nil {
 				t.Fatal(err)
 			}
-		}, Problem, []string{"not a regular file"}},
+		}, Problem, []string{"state.db is a directory"}},
 		{"lock is a link", func(t *testing.T, s *setup, file string) {
 			if err := os.Remove(file + ".lock"); err != nil {
 				t.Fatal(err)
@@ -304,18 +325,7 @@ func TestDatabase_OtherContents(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, Problem, []string{"state.db.lock is not a regular file"}},
-		{"older version", func(t *testing.T, s *setup, file string) {
-			db, err := sql.Open("sqlite", file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec("DROP TABLE settings"); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Close(); err != nil {
-				t.Fatal(err)
-			}
-		}, Skipped, []string{"cannot tell whether github.api_url still fits", "the next start updates the database"}},
+		{"older version", change("DROP TABLE settings"), Skipped, []string{"cannot tell whether the runners", "the next start updates it"}},
 		{"invalid last job of an earlier server", func(t *testing.T, s *setup, file string) {
 			db, err := store.New(file)
 			if err != nil {
@@ -328,18 +338,13 @@ func TestDatabase_OtherContents(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, Problem, []string{"invalid last job of the earlier GitHub server", "replace the file by a copy"}},
-		{"another journal mode", func(t *testing.T, s *setup, file string) {
-			db, err := sql.Open("sqlite", file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec("PRAGMA journal_mode = DELETE"); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Close(); err != nil {
-				t.Fatal(err)
-			}
-		}, OK, nil},
+		{"another table", change("DROP TABLE api_tokens; CREATE TABLE api_tokens (id TEXT)"), Problem, []string{"its tables are not those of arvm", "api_tokens.", "replace the file by a copy"}},
+		{"table without an indexed column", change("DROP TABLE runners; CREATE TABLE runners (id TEXT)"), Problem, []string{"its tables are not those of arvm", "pool_id"}},
+		{"unknown column", change("ALTER TABLE events RENAME TO x; CREATE TABLE events (id INTEGER PRIMARY KEY, timestamp, event_type, entity_type, entity_id, data, actor, other TEXT NOT NULL)"), Problem, []string{"events has an unknown column other"}},
+		{"view instead of a table", change("DROP TABLE pools; CREATE VIEW pools AS SELECT 1 AS name, 1 AS enabled, 1 AS current_runners, 1 AS updated_at"), Problem, []string{"pools."}},
+		{"view instead of an index", change("DROP INDEX idx_jobs_status; CREATE VIEW idx_jobs_status AS SELECT 1"), Problem, []string{"idx_jobs_status"}},
+		{"table of another program", change("CREATE TABLE other (id TEXT NOT NULL)"), OK, nil},
+		{"another journal mode", change("PRAGMA journal_mode = DELETE"), OK, nil},
 		{"interrupted change", func(t *testing.T, s *setup, file string) { s.write(file+"-journal", "x", 0o600) }, Skipped, []string{"interrupted"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -353,7 +358,10 @@ func TestDatabase_OtherContents(t *testing.T) {
 			before := snapshot(t, s.home)
 			o := s.check()
 			expectSame(t, before, snapshot(t, s.home))
-			o.expect(tt.want, "database", tt.parts...)
+			got := o.expect(tt.want, "database", tt.parts...)
+			if strings.Contains(got.text+got.fix, "api_url") {
+				t.Errorf("Expected nothing about github.api_url, got %+v", got)
+			}
 			o.only("database")
 		})
 	}
@@ -368,9 +376,9 @@ func TestFiles_Root(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.opts.Euid = func() int { return 0 }
-	me := userName(os.Geteuid())
+	me, sudo := testUser()
 	o := s.run()
-	o.expect(Warning, "data directory", "belongs to "+me, "runs as root", "sudo -H -u "+me+" /opt/arvm doctor --config ")
+	o.expect(Warning, "data directory", "belongs to "+me, "runs as root", sudo+" /opt/arvm doctor --config ")
 	o.only("data directory")
 }
 
@@ -384,8 +392,320 @@ func TestDisk(t *testing.T) {
 	}
 }
 
+// testUser returns how the user of the tests is named, and the start of a command
+// for that user.
+func testUser() (name, sudo string) {
+	name, found := userName(os.Geteuid())
+	if !found {
+		return "user " + name, "sudo -H -u '#" + name + "'"
+	}
+	return name, "sudo -H -u " + name
+}
+
 func TestFreeSpace(t *testing.T) {
 	if free, err := freeSpace(t.TempDir()); err != nil || free == 0 {
 		t.Errorf("Expected free space, got %d, %v", free, err)
+	}
+}
+
+// Other programs need these directories, so only a new one may be given to arvm.
+func TestFiles_SharedDirectories(t *testing.T) {
+	notRoot(t)
+	fresh := regexp.MustCompile(`Create a directory that only arvm uses, such as: sudo install -d -m 700 -o \S+ (\S+)\. Then set (\S+) to (\S+)$`)
+	for _, dir := range []string{"/etc", "/usr/local", "/var/lib", "/"} {
+		if err := syscall.Access(dir, writable); err == nil || errors.Is(err, syscall.EROFS) {
+			continue
+		}
+		file := filepath.Join(dir, "arvm-doctor-test.db")
+		for name, change := range map[string]func(s *setup){
+			"global.data_dir": func(s *setup) { s.global = "global: {data_dir: " + dir + "}\n" },
+			"database.path":   func(s *setup) { s.rest += "database: {path: " + file + "}\n" },
+			"link": func(s *setup) {
+				link := filepath.Join(s.home, ".local/share/arvm/state.db")
+				s.write(filepath.Join(filepath.Dir(link), "x"), "", 0o600)
+				if err := os.Symlink(file, link); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			s := newSetup(t)
+			change(s)
+			o := s.run()
+			setting, line := "database.path", "database"
+			if name == "global.data_dir" {
+				setting, line = name, "data directory"
+			}
+			fix := o.expect(Problem, line).fix
+			match := fresh.FindStringSubmatch(fix)
+			if match == nil || match[2] != setting || !strings.HasPrefix(match[3], match[1]) {
+				t.Errorf("Expected a new directory for %s with %s in %s, got %s", setting, name, dir, fix)
+				continue
+			}
+			if _, err := os.Lstat(match[1]); !os.IsNotExist(err) {
+				t.Errorf("Expected a directory that does not exist, got %s, %v", match[1], err)
+			}
+			if strings.Contains(o.text, "chown") || strings.Contains(o.text, "chmod") {
+				t.Errorf("Expected no change of %s, got:\n%s", dir, o.text)
+			}
+		}
+	}
+}
+
+func TestCreate(t *testing.T) {
+	d := &doctor{Options: newSetup(t).opts}
+	d.Euid = os.Geteuid
+	if got := d.create("/srv/arvm-doctor-test", "global.data_dir"); !strings.HasSuffix(got, " /srv/arvm-doctor-test") {
+		t.Errorf("Expected a command for the directory, got %s", got)
+	}
+	// Missing on some systems, but not only for arvm there either
+	for _, dir := range sharedDirs {
+		if got := d.create(dir, "global.data_dir"); !strings.HasPrefix(got, "Create a directory that only arvm uses") || strings.Contains(got, " "+dir+".") {
+			t.Errorf("Expected another directory than %s, got %s", dir, got)
+		}
+	}
+}
+
+func TestFiles_LinkedDirectory(t *testing.T) {
+	notRoot(t)
+	s := newSetup(t)
+	target := filepath.Join(s.home, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(s.home, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	s.global = "global: {data_dir: " + link + "}\n"
+	s.run().only()
+
+	s.write(filepath.Join(target, "state.db"), "", 0o400)
+	if fix := s.check().expect(Problem, "database").fix; strings.Contains(fix, "chmod") {
+		t.Errorf("Expected no command through a link, got %s", fix)
+	}
+	s.chmod(target, 0o500)
+	if fix := s.check().expect(Problem, "data directory", "which is a link").fix; strings.Contains(fix, "chmod") {
+		t.Errorf("Expected no command through a link, got %s", fix)
+	}
+}
+
+func TestDatabase_LinkedSideFiles(t *testing.T) {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		for _, kind := range []string{"link", "broken link", "hard link"} {
+			s := newSetup(t)
+			db, dir := s.database(s.server(), 0)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			other := filepath.Join(s.home, "other")
+			if kind != "broken link" {
+				s.write(other, "", 0o400)
+			}
+			create := os.Symlink
+			want := "state.db" + suffix + " is a link"
+			if kind == "hard link" {
+				create, want = os.Link, "has more than one name"
+			}
+			if err := create(other, filepath.Join(dir, "state.db"+suffix)); err != nil {
+				t.Fatal(err)
+			}
+			if fix := s.run().expect(Problem, "database", want).fix; strings.Contains(fix, "chmod") || strings.Contains(fix, "chown") {
+				t.Errorf("Expected no command for a %s, got %s", kind, fix)
+			}
+		}
+	}
+}
+
+func TestDatabase_IsDirectory(t *testing.T) {
+	s := newSetup(t)
+	dir := filepath.Join(s.home, "db")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rest := s.rest
+	for _, path := range []string{dir, dir + "/", dir + "/.", s.home + "/missing/", "/usr/lib", "file:" + dir + "/"} {
+		s.rest = rest + "database: {path: '" + path + "'}\n"
+		s.run().expect(Problem, "database", " is a directory", "database.path")
+	}
+}
+
+// The parent of a link is not the directory that has it.
+func TestDatabase_ParentOfLink(t *testing.T) {
+	s := newSetup(t)
+	s.write(filepath.Join(s.home, "a", "b", "x"), "", 0o600)
+	if err := os.Symlink(filepath.Join(s.home, "a", "b"), filepath.Join(s.home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	s.write(filepath.Join(s.home, "a", "state.db"), "no database, but a text", 0o600)
+	s.rest += "database: {path: '" + s.home + "/link/../state.db'}\n"
+	s.run().expect(Problem, "database", "not a database")
+}
+
+func TestDatabase_RelativeDataDirectory(t *testing.T) {
+	notRoot(t)
+	s := newSetup(t)
+	t.Chdir(s.home)
+	s.global = "global: {data_dir: data}\n"
+	o := s.run()
+	o.expect(Problem, "data directory")
+	o.expect(Skipped, "database", `"data directory"`)
+}
+
+// doctor has the same result as opening the database with the same options.
+func TestDatabase_Options(t *testing.T) {
+	for _, tt := range []struct {
+		path string // DB is the path of the file
+		want Status
+	}{
+		{"DB?x=y", OK},
+		{"DB?_pragma=foreign_keys(1)", Problem},
+		{"DB?_pragma=foreign_keys(1)&x=", OK},
+		{"DB?_pragma=no such pragma(", Problem},
+		{"DB?_txlock=nope", Problem},
+		{"file:DB", OK},
+		{"file:DB?mode=rwc&x=", OK},
+		{"file:DB?mode=rwc", Problem},
+		{"file:DB?mode=ro&x=", Problem},
+		{"file:DB?mode=rw&x=", Problem},
+		{"file:DB?immutable=1&x=", Problem},
+		{"file:DB?vfs=nope&x=", Problem},
+		{"file://hostDB", Problem},
+		{"file://localhostDB", OK},
+		{":memory:", OK},
+		{":memory:?_txlock=nope", Problem},
+		{"file::memory:?cache=shared", Problem},
+		{"file::memory:?cache=shared&x=", OK},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			s := newSetup(t)
+			s.write(filepath.Join(s.home, "db", "x"), "", 0o600)
+			path := strings.ReplaceAll(tt.path, "DB", filepath.Join(s.home, "db", "state.db"))
+			s.rest += "database: {path: '" + path + "'}\n"
+			s.run()
+			before := snapshot(t, s.home)
+			s.check().expect(tt.want, "database")
+			expectSame(t, before, snapshot(t, s.home))
+
+			db, err := store.New(path)
+			if err == nil {
+				err = db.Close()
+			}
+			if (err == nil) != (tt.want == OK) {
+				t.Errorf("Expected %s to fit what the server does, which is %v", tt.want, err)
+			}
+		})
+	}
+}
+
+// A new database would hide that a restore did not finish. arvm serve then exits.
+func TestDatabase_InterruptedRestore(t *testing.T) {
+	for _, name := range []string{"state.db.before-restore-20261225T100000Z", "state.db.restore-123"} {
+		s := newSetup(t)
+		dir := filepath.Join(s.home, ".local/share/arvm")
+		left := s.write(filepath.Join(dir, name), "", 0o600)
+		file := filepath.Join(dir, "state.db")
+		found := s.run().expect(Problem, "database", file+" is missing, but there is "+left, "arvm database restore")
+		if found.fix != store.InterruptedRestoreAdvice || strings.Contains(found.text, found.fix) {
+			t.Errorf("Expected the advice once, got %+v", found)
+		}
+		if _, err := store.NewLocked(file, logging.New("error")); err == nil || err.Error() != found.text+". "+found.fix {
+			t.Errorf("Expected the error of the server, got %v", err)
+		}
+
+		s.write(file, "", 0o600)
+		s.check().only()
+	}
+}
+
+// Another user could change the files while root reads them.
+func TestDatabase_NotOpenedAsRoot(t *testing.T) {
+	notRoot(t)
+	s := newSetup(t)
+	s.opts.Euid = func() int { return 0 }
+	dir := filepath.Join(s.home, "db")
+	file := s.write(filepath.Join(dir, "state.db"), "no database, but a text", 0o600)
+	s.rest += "database: {path: " + file + "}\n"
+	me, sudo := testUser()
+	o := s.run()
+	o.expect(Skipped, "database", "root does not use a database that another user can change, and ", sudo+" /opt/arvm doctor --config ")
+
+	// Without a database, only the directory limits the check
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	s.check().expect(Warning, "database", dir+" belongs to "+me)
+}
+
+func TestUntrusted(t *testing.T) {
+	s := newSetup(t)
+	link := filepath.Join(s.home, "link.db")
+	if err := os.Symlink("/etc/hosts", link); err != nil {
+		t.Fatal(err)
+	}
+	own := s.write(filepath.Join(s.home, "state.db"), "", 0o600)
+	_, sudo := testUser()
+	for path, want := range map[string]string{
+		"/etc/hosts":               "",
+		"/tmp/arvm-doctor-test.db": "/tmp can be changed by other users. If the server runs as root",
+		// The temporary directory itself can be the first one that others can change
+		own:  "Run this as the user of the server, such as: " + sudo,
+		link: errForeign.Error(),
+	} {
+		if want != "" && path != "/tmp/arvm-doctor-test.db" && os.Geteuid() == 0 {
+			continue
+		}
+		cfg := &config.Config{}
+		cfg.Database.Path = path
+		d := &doctor{Options: s.opts, cfg: cfg}
+		file, err := databaseFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := d.untrusted(file)
+		if (got == nil) != (want == "") || got != nil && !strings.Contains(got.Text, want) {
+			t.Errorf("Expected %q for %s, got %+v", want, path, got)
+		}
+	}
+}
+
+func TestUserWithoutName(t *testing.T) {
+	const uid = 54321
+	if _, err := user.LookupId("54321"); err == nil {
+		t.Skip("the user exists")
+	}
+	d := &doctor{Options: newSetup(t).opts}
+	d.Euid = func() int { return uid }
+	if got, want := d.install("/x"), "sudo install -d -m 700 -o 54321 /x"; got != want {
+		t.Errorf("Expected %s, got %s", want, got)
+	}
+	if got, want := d.asUser(sudoName(uid), "/c"), "sudo -H -u '#54321' /opt/arvm doctor --config /c"; got != want {
+		t.Errorf("Expected %s, got %s", want, got)
+	}
+	if got := who(uid); got != "user 54321" {
+		t.Errorf("Expected a number, got %s", got)
+	}
+}
+
+func TestDeniedFiles_OfOthers(t *testing.T) {
+	notRoot(t)
+	s := newSetup(t)
+	d := &doctor{Options: s.opts}
+	d.Euid = os.Geteuid
+	info, err := os.Stat("/etc/hosts") // Belongs to root
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.home, "db")
+	file := s.write(filepath.Join(dir, "state.db"), "", 0o600)
+	change := "sudo chown -h " + d.me() + " " + file
+	if fix := d.deniedFiles(info, true, os.ErrPermission, file).Fix; !strings.HasSuffix(fix, change) {
+		t.Errorf("Expected %s, got %s", change, fix)
+	}
+	if fix := d.deniedFiles(info, false, os.ErrPermission, file).Fix; strings.Contains(fix, "chown") {
+		t.Errorf("Expected no command for a file with several names, got %s", fix)
+	}
+	s.chmod(dir, 0o770)
+	if fix := d.deniedFiles(info, true, os.ErrPermission, file).Fix; strings.Contains(fix, "chown") {
+		t.Errorf("Expected no command in a directory that others can change, got %s", fix)
 	}
 }

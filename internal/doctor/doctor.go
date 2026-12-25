@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +19,9 @@ import (
 const (
 	docs   = "https://github.com/josegonzalez/actions-runner-vm/blob/main/docs/"
 	issues = "https://github.com/josegonzalez/actions-runner-vm/issues"
+
+	// privacy is printed before the last line.
+	privacy = "This output can have names, paths, IDs and addresses. Check it before you post it publicly."
 
 	// checkLimit is how long each check may take.
 	checkLimit = 10 * time.Second
@@ -42,7 +44,9 @@ const (
 type Result struct {
 	Status Status
 	Text   string
-	Fix    string // Only for Warning and Problem
+	// Fix is only for Warning and Problem. It is printed as it is, since it can have
+	// a command, so every part of it that is not from arvm must be clean.
+	Fix string
 
 	// learned keeps what later checks need. A check that takes too long goes on in
 	// the background, so it must not do that itself.
@@ -122,7 +126,7 @@ func Run(ctx context.Context, opts Options) (problems int, err error) {
 			return d.problems, err
 		}
 	}
-	_, err = fmt.Fprintf(d.Out, "\n%s, %s\n", count(d.problems, "problem"), count(d.warned, "warning"))
+	_, err = fmt.Fprintf(d.Out, "\n%s\n%s, %s\n", privacy, count(d.problems, "problem"), count(d.warned, "warning"))
 	return d.problems, err
 }
 
@@ -182,7 +186,7 @@ func (d *doctor) report(c check, results []Result) error {
 		}
 		_, err := fmt.Fprintf(d.Out, "%-8s %-*s  %s\n", r.Status, d.width, d.clean(c.name), d.clean(r.Text))
 		if err == nil && r.Fix != "" {
-			_, err = fmt.Fprintf(d.Out, "%-8s Fix: %s\n", "", d.cleanFix(r.Fix))
+			_, err = fmt.Fprintf(d.Out, "%-8s Fix: %s\n", "", d.whole(r.Fix))
 		}
 		if err != nil {
 			return err
@@ -231,20 +235,23 @@ func (d *doctor) setDefaults() {
 // command returns a shell command that runs arvm with a configuration file, or
 // lets it look for one if the path is empty.
 func (d *doctor) command(config string, args ...string) string {
+	return d.shell(d.arguments(config, args...)...)
+}
+
+func (d *doctor) arguments(config string, args ...string) []string {
 	words := append([]string{d.Program}, args...)
 	if config != "" {
-		if path, err := filepath.Abs(config); err == nil {
-			config = path
-		}
-		words = append(words, "--config", config)
+		words = append(words, "--config", absolute(config))
 	}
-	return shell(words...)
+	return words
 }
 
 // asUser returns a shell command that runs the checks as another user.
 func (d *doctor) asUser(name, config string) string {
-	return "sudo -H -u " + shell(name) + " " + d.command(config, "doctor")
+	return d.shell(append([]string{"sudo", "-H", "-u", name}, d.arguments(config, "doctor")...)...)
 }
+
+const runAsServer = "Run this as the user of the server"
 
 // otherUser returns what to do if this user may not read a file that the server
 // needs.
@@ -252,16 +259,27 @@ func (d *doctor) otherUser(config string) string {
 	if d.me() == serviceUser {
 		return "Let " + serviceUser + " read the file"
 	}
-	return "Run this as the user that runs the server, such as: " + d.asUser(serviceUser, config) +
-		". If that is " + d.me() + ", let it read the file"
+	return suchAs(runAsServer, d.asUser(serviceUser, config)) + ". If that is " + who(d.Euid()) + ", let it read the file"
 }
 
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,=-]+$`)
+// suchAs adds a command to an advice, if there is one.
+func suchAs(advice, command string) string {
+	if command == "" {
+		return advice
+	}
+	return advice + ", such as: " + command
+}
 
-// shell quotes words for a shell.
-func shell(words ...string) string {
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,-]+$`)
+
+// shell quotes words for a shell. The result is empty if a word cannot be printed
+// as it is, since the command would then do something else.
+func (d *doctor) shell(words ...string) string {
 	quoted := make([]string, len(words))
 	for i, word := range words {
+		if d.clean(word) != word {
+			return ""
+		}
 		if !plainWord.MatchString(word) {
 			word = "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 		}

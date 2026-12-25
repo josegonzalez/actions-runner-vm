@@ -95,6 +95,9 @@ func newGitHub(t *testing.T) *fakeGitHub {
 		defer f.mu.Unlock()
 		f.got = append(f.got, r.Method+" "+r.URL.Path)
 		a, found := f.answers[r.URL.Path]
+		if page := r.URL.Query().Get("page"); page != "" {
+			a, found = f.answers[r.URL.Path+"?page="+page]
+		}
 		switch {
 		case f.all != nil:
 			a = *f.all
@@ -174,6 +177,10 @@ func newSetup(t *testing.T) *setup {
 			return string(clean[:min(len(clean), 500)])
 		},
 	}
+	if os.Geteuid() == 0 {
+		// Root does not open a database below a directory such as /tmp
+		s.opts.Euid = func() int { return 1 }
+	}
 	return s
 }
 
@@ -250,7 +257,11 @@ func (s *setup) check() *output {
 		}
 	}
 	checks, counts, _ := strings.Cut(o.text, "\n\n")
-	o.counts = strings.TrimSpace(counts)
+	note, counts, _ := strings.Cut(strings.TrimSpace(counts), "\n")
+	if note != privacy {
+		s.t.Errorf("Expected a note about the contents, got %q", note)
+	}
+	o.counts = counts
 	width := 0
 	for text := range strings.Lines(checks + "\n") {
 		text = strings.TrimSuffix(text, "\n")
@@ -495,7 +506,7 @@ func TestClean(t *testing.T) {
 func TestClean_LongFix(t *testing.T) {
 	d := &doctor{Options: Options{Printable: func(s string) string { return s[:min(len(s), 500)] }}}
 	long := strings.Repeat("0123456789 ", 100) + "end"
-	if got := d.cleanFix(long); got != long {
+	if got := d.whole(long); got != long {
 		t.Errorf("Expected the whole text, got %s", got)
 	}
 	if got := d.clean(long); len(got) != 500 {
@@ -504,7 +515,14 @@ func TestClean_LongFix(t *testing.T) {
 }
 
 func TestShell(t *testing.T) {
-	if got, want := shell("a", "b c", "it's", ""), `a 'b c' 'it'\''s' ''`; got != want {
+	d := &doctor{Options: Options{Printable: func(s string) string { return strings.ReplaceAll(s[:min(len(s), 500)], "\x1b", "?") }}}
+	if got, want := d.shell("a", "b c", "it's", "", "x=y", "~", "#5"), `a 'b c' 'it'\''s' '' 'x=y' '~' '#5'`; got != want {
 		t.Errorf("Expected %s, got %s", want, got)
+	}
+	// A command with a changed value would do something else
+	for _, word := range []string{"a\x1bb", "a\nb", "a\tb", "a ", strings.Repeat("a", 501), "https://bob:hunter2@host", "ghp_0123456789abcdef"} {
+		if got := d.shell("rm", word); got != "" {
+			t.Errorf("Expected no command for %q, got %s", word, got)
+		}
 	}
 }

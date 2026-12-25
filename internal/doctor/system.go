@@ -15,6 +15,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/lxc"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/orbstack"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
@@ -54,19 +55,25 @@ func (d *doctor) backend(ctx context.Context, b config.BackendConfig) Result {
 	}
 
 	text, fix := err.Error(), d.backendFix(b)
+	if errors.Is(err, lxc.ErrUnreachable) {
+		return warning("no runners can be created: "+text, fix)
+	}
+	if !isName(b.Settings["runtime"]) {
+		text = "settings.runtime is not the name of a runtime"
+	}
 	var failed *exec.ExitError
 	if errors.As(err, &failed) && len(failed.Stderr) > 0 {
 		text += ": " + string(failed.Stderr)
 	}
 	var missing *exec.Error
 	if errors.As(err, &missing) {
-		fix = fmt.Sprintf("Install %s, or add its directory to the PATH of this command and of the server", missing.Name)
+		fix = fmt.Sprintf("Install %s, or add its directory to the PATH of this command and of the server", d.clean(missing.Name))
 	}
 	return problem(text, fix)
 }
 
-// backendFix returns what to do if a backend cannot be used, with the command that
-// arvm runs at startup.
+// backendFix returns what to do if a backend cannot be used, with a command that
+// says why.
 func (d *doctor) backendFix(b config.BackendConfig) string {
 	var project []string
 	if b.Project != "" {
@@ -89,16 +96,23 @@ func (d *doctor) backendFix(b config.BackendConfig) string {
 		if runtime == "" {
 			runtime = docker.DefaultRuntime
 		}
+		if !isName(runtime) {
+			runtime = "the one in settings.runtime"
+		}
 		needs = fmt.Sprintf("Its runtimes must include %s. %s", runtime, needs)
 	case types.BackendLXD:
-		command = slices.Concat([]string{"lxc"}, project, []string{"version"})
+		command = slices.Concat([]string{"lxc"}, project, []string{"info"})
 	default:
-		command = slices.Concat([]string{"incus"}, project, []string{"version"})
+		command = slices.Concat([]string{"incus"}, project, []string{"info"})
 		if b.Remote != "" {
 			command = append(command, b.Remote+":")
 		}
 	}
-	return "Find the reason with: " + shell(command...) + ". " + needs
+	line := d.shell(command...)
+	if line == "" {
+		return "Correct the settings of the backend. " + needs
+	}
+	return "Find the reason with: " + line + ". " + needs
 }
 
 // orbstackVersion checks whether Orbstack is new enough for the backends and their

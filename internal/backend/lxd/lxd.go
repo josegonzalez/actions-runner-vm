@@ -89,6 +89,12 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	return nil
 }
 
+// Check returns an error if Initialize would fail, and one that wraps
+// lxc.ErrUnreachable if only the server cannot be reached.
+func (b *Backend) Check(ctx context.Context) error {
+	return lxc.Check(ctx, b.lxcCmd(ctx, "version"), b.lxcCmd(ctx, "info"))
+}
+
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating LXD instance")
 

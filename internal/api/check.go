@@ -12,8 +12,12 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 )
 
-// firstUnprivilegedPort is the first port that every user can listen on.
-const firstUnprivilegedPort = 1024
+// These can be replaced in tests.
+var (
+	// firstUnprivilegedPort is the first port that every user can listen on.
+	firstUnprivilegedPort = 1024
+	mayBind               = canBind
+)
 
 // CheckListen returns an error if Listen would fail for another reason than that
 // the port is in use, which is normal while a server runs. It does not listen on
@@ -49,7 +53,7 @@ func CheckListen(ctx context.Context, cfg config.APIConfig) error {
 	}
 
 	addr.Port = port
-	if port == 0 || port >= firstUnprivilegedPort || canBind(addr) || isListening(ctx, addr) {
+	if port == 0 || port >= firstUnprivilegedPort || mayBind(addr) || isListening(ctx, addr) {
 		return nil
 	}
 	return listenError(cfg.Listen, os.ErrPermission)

@@ -9,7 +9,7 @@ Run `arvm` on the machine that has access to your backends.
 | Command | Description |
 |---------|-------------|
 | `arvm serve` | Start the server. It runs in the foreground until it receives `SIGINT` or `SIGTERM`. |
-| `arvm doctor` | [Check the setup](#check-the-setup) and print how to fix what is wrong. It changes nothing. |
+| `arvm doctor` | [Check the setup](#check-the-setup) and print how to fix what is wrong. |
 | `arvm token create` | Create an API token directly in the server's database. Use it for the [first token](http-api.md#create-the-first-token), as the user that runs the server. Run as root, it gives the database files it creates to the owner of the directory that holds the database, which must already exist. |
 | `arvm token list` | List the API tokens in the server's database as JSON, with the same [fields](http-api.md#token-fields) as the API. The server can be running. It never shows the tokens themselves. Run as root, it handles the files it creates like `token create`. |
 | `arvm scale-set prune` | Delete the [scale sets](#unused-scale-sets) on GitHub that no pool uses, after a question. |
@@ -59,12 +59,17 @@ warning  sleep                this Mac sleeps after 10 minutes
          Fix: Start arvm with "caffeinate -i arvm serve", which keeps the Mac awake while it runs
 skipped  scale sets           needs the check "permissions" above
 
+This output can have names, paths, IDs and addresses. Check it before you post it publicly.
 1 problem, 1 warning
 ```
+
+It changes nothing itself. The command line tool of a backend can create its own configuration when it runs for the first time, such as `~/.orbstack/run` for Orbstack.
 
 Run it as the user that runs the server and with the same `PATH`, since the checks depend on what that user can read, write and run. For the service, see [how to run it as the `arvm` user](systemd.md#install-the-service).
 
 - A `problem` keeps arvm from starting or from getting jobs. A `warning` is a risk. A `skipped` check needs another one that failed, or something that could not be found out.
+- The output can have the names of users, accounts, repositories, backends and scale sets, paths, the IDs of the app and its installation, and the addresses of servers. arvm hides keys and tokens, but check the output before you post it publicly.
+- As root, it does not open a database that another user can change. The line then says which user to run it as.
 - Each check takes at most 10 seconds, and is a problem after that.
 - A port for the API that is in use is not reported, since that is normal while the server runs. Neither is a database that a running server has locked.
 
