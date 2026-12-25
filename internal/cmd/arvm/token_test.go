@@ -79,6 +79,32 @@ func TestTokenCreate_WhileServerRuns(t *testing.T) {
 	checkToken(t, s, out, "ci", "read")
 }
 
+// A new database would let the server start, and hide an unfinished restore.
+func TestTokenCreate_InterruptedRestore(t *testing.T) {
+	t.Cleanup(func() { tokenCreateCmd.SilenceUsage = false })
+	for _, name := range []string{"state.db.before-restore-20260101T000000Z", "state.db.restore-123"} {
+		tokenCreateCmd.SilenceUsage = false
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "state.db")
+		writeFile(t, "", dir, name)
+		_, serveErr := store.NewLocked(dbPath, logging.New("fatal"))
+		if err := os.Remove(dbPath + ".lock"); err != nil {
+			t.Fatal(err)
+		}
+		out, err := createToken(t, dbPath, "ci", []string{"admin"})
+		if err == nil || serveErr == nil || !strings.HasSuffix(err.Error(), serveErr.Error()) || !strings.Contains(err.Error(), name) || out != "" {
+			t.Errorf("%s: expected the error %v, got %v, %q", name, serveErr, err, out)
+		}
+		if !tokenCreateCmd.SilenceUsage {
+			t.Error("Expected the error without the usage")
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 {
+			t.Errorf("%s: expected no new files, got %v, %v", name, entries, err)
+		}
+	}
+}
+
 func TestTokenCreate_Errors(t *testing.T) {
 	isolate(t)
 	out, err := createToken(t, filepath.Join(t.TempDir(), "state.db"), "ci", []string{"root"})

@@ -50,6 +50,9 @@ type RestoreResult struct {
 	Restored bool
 	// Copy is the copy of the previous database, if there is one.
 	Copy string
+	// CopyRefused says why Copy cannot be restored as it is, for example because
+	// someone added an index to the previous database.
+	CopyRefused error
 	// Moved are the new names of the files of a damaged or lost database.
 	Moved []string
 }
@@ -161,10 +164,7 @@ func checkBackup(ctx context.Context, file string) (contents *Contents, err erro
 		}
 		defer c.close()
 		// Views and virtual tables could run anything, so this comes first
-		if err := c.requireTables(ctx); err != nil {
-			return err
-		}
-		if err := c.requireKnownSchema(ctx); err != nil {
+		if err := c.requireArvm(ctx); err != nil {
 			return err
 		}
 		if err := c.checkIntegrity(ctx); err != nil {
@@ -280,7 +280,10 @@ func (r *restore) keep(old *conn, name string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	_, err = old.copyTo(r.ctx, name, nil)
+	_, err = old.copyTo(r.ctx, name, func(copied *conn) error {
+		_, r.result.CopyRefused = copied.restorable(r.ctx)
+		return nil
+	})
 	return version, err
 }
 
@@ -521,7 +524,7 @@ func (r *restore) moveBack(name string, moved []string, err error) error {
 
 // renameNew renames a file, but does not replace another one.
 func renameNew(from, to string) error {
-	err := os.Link(from, to)
+	err := hardLink(from, to)
 	if noLinks(err) {
 		if err := missing(to); err != nil {
 			return err
@@ -551,7 +554,7 @@ func checkInterruptedRestore(path string) error {
 	base := filepath.Base(file)
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), base+".before-restore-") || strings.HasPrefix(e.Name(), base+".restore-") {
-			return fmt.Errorf("%s is missing, but there is %s, so a restore may not have finished. Restore a backup with arvm database restore, or move the files of the restore to another directory to start with an empty database",
+			return fmt.Errorf("%s is missing, but there is %q, so a restore may not have finished. Restore a backup with arvm database restore, or move the files of the restore to another directory to start with an empty database",
 				file, filepath.Join(filepath.Dir(file), e.Name()))
 		}
 	}

@@ -7,14 +7,18 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
+	"github.com/google/uuid"
 	"modernc.org/sqlite"
 	sqlitelib "modernc.org/sqlite/lib"
 )
@@ -162,11 +166,10 @@ func Backup(ctx context.Context, path, target string) (contents *Contents, size 
 	defer c.close()
 
 	size, err = c.copyTo(ctx, target, func(copied *conn) (err error) {
-		if err := copied.requireTables(ctx); err != nil {
-			return fmt.Errorf("%s is not a database of arvm: %w", path, err)
+		if contents, err = copied.restorable(ctx); err != nil {
+			return fmt.Errorf("a backup of %s could not be restored: %w", path, err)
 		}
-		contents, err = copied.contents(ctx)
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, 0, readError(path, err)
@@ -413,7 +416,7 @@ func (t *tempFile) link(target string) error {
 	if now, err := os.Lstat(t.Name()); err != nil || !os.SameFile(info, now) {
 		return fmt.Errorf("another program replaced %s", t.Name())
 	}
-	err = os.Link(t.Name(), target)
+	err = hardLink(t.Name(), target)
 	if noLinks(err) {
 		if err := missing(target); err != nil {
 			return err
@@ -422,6 +425,9 @@ func (t *tempFile) link(target string) error {
 	}
 	return err
 }
+
+// hardLink can be replaced in tests.
+var hardLink = os.Link
 
 // noLinks reports whether an error means that a file system has no hard links.
 func noLinks(err error) bool {
@@ -497,11 +503,14 @@ func (c *conn) checkIntegrity(ctx context.Context) error {
 	return nil
 }
 
-// table describes a table, or something else that has a name like one.
 type table struct {
-	real    bool     // Neither a view, a virtual table nor a trigger
-	columns []string // In lower case, since SQLite ignores the case
+	columns []column
 	indexes map[string]index
+}
+
+type column struct {
+	name     string // In lower case, since SQLite ignores the case
+	computed bool
 }
 
 type index struct {
@@ -509,31 +518,31 @@ type index struct {
 	constraint bool // Belongs to a primary key or UNIQUE, and was not created alone
 }
 
-// schema returns the tables, views and triggers by their name in lower case. It
-// runs nothing that a view or virtual table defines.
+// isTable is the condition for rows of sqlite_master that are tables, and neither
+// virtual tables nor something else that only has their type.
+const isTable = "(type = 'table' AND rootpage > 0 AND sql LIKE 'CREATE TABLE%')"
+
+// schema returns the tables by their name in lower case, without those of SQLite
+// itself. It runs nothing that a view or virtual table defines.
 func (c *conn) schema(ctx context.Context) (map[string]*table, error) {
 	schema := map[string]*table{}
 	err := c.each(ctx, `
-		SELECT lower(name), type = 'table' AND rootpage > 0 AND sql LIKE 'CREATE TABLE%' FROM sqlite_master
-		WHERE type != 'index' AND lower(substr(name, 1, 7)) != 'sqlite_'
+		SELECT lower(name) FROM sqlite_master
+		WHERE `+isTable+` AND lower(substr(name, 1, 7)) != 'sqlite_'
 	`, nil, func(rows *sql.Rows) error {
 		var name string
-		t := &table{indexes: map[string]index{}}
-		err := rows.Scan(&name, &t.real)
-		schema[name] = t
+		err := rows.Scan(&name)
+		schema[name] = &table{indexes: map[string]index{}}
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	for name, t := range schema {
-		if !t.real {
-			continue
-		}
-		err := c.each(ctx, `SELECT lower(name) || iif(hidden, ' (generated)', '') FROM pragma_table_xinfo(?)`, []any{name}, func(rows *sql.Rows) error {
-			var column string
-			err := rows.Scan(&column)
-			t.columns = append(t.columns, column)
+		err := c.each(ctx, `SELECT lower(name), hidden != 0 FROM pragma_table_xinfo(?)`, []any{name}, func(rows *sql.Rows) error {
+			var c column
+			err := rows.Scan(&c.name, &c.computed)
+			t.columns = append(t.columns, c)
 			return err
 		})
 		if err != nil {
@@ -573,48 +582,62 @@ func (c *conn) each(ctx context.Context, query string, args []any, scan func(row
 	return rows.Err()
 }
 
-func (c *conn) requireTables(ctx context.Context) error {
+// restorable returns what is in the database, or an error if a restore would refuse
+// it. It does not include SQLite's check.
+func (c *conn) restorable(ctx context.Context) (*Contents, error) {
+	if err := c.requireArvm(ctx); err != nil {
+		return nil, err
+	}
+	return c.contents(ctx)
+}
+
+// requireArvm returns an error if the database is not one that a restore accepts:
+// it needs the tables of arvm, and nothing that this version of arvm does not know.
+// Tables, columns and indexes of older versions can be missing, since the next
+// start adds them.
+func (c *conn) requireArvm(ctx context.Context) error {
 	schema, err := c.schema(ctx)
 	if err != nil {
 		return err
 	}
 	for _, name := range requiredTables {
-		if t := schema[name]; t == nil || !t.real {
-			return fmt.Errorf("it has no table %q", name)
+		if schema[name] == nil {
+			return fmt.Errorf("it is not a database of arvm, since it has no table %q", name)
 		}
 	}
-	return nil
-}
-
-// requireKnownSchema returns an error if the database has something that this
-// version of arvm does not know. Tables, columns and indexes of older versions can
-// be missing, since the next start adds them.
-func (c *conn) requireKnownSchema(ctx context.Context) error {
+	if err := c.requireOnlyTables(ctx); err != nil {
+		return err
+	}
 	known, err := currentSchema(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to find out the tables of this version: %w", err)
 	}
-	schema, err := c.schema(ctx)
-	if err != nil {
-		return err
-	}
-	const newer = "it is from a newer version of arvm or another program, since this version does not know"
-	for name, t := range schema {
-		want := known[name]
+
+	// The order is always the same, so that the error is too
+	for _, name := range slices.Sorted(maps.Keys(schema)) {
+		t, want := schema[name], known[name]
 		if want == nil {
-			return fmt.Errorf("%s its table %q", newer, name)
+			return unknownError(fmt.Sprintf("its table %q", name), "DROP TABLE %s", name)
 		}
-		if !t.real {
-			return fmt.Errorf("it is from another program, since its %q is not a table", name)
+		for _, i := range slices.Sorted(maps.Keys(t.indexes)) {
+			got := t.indexes[i]
+			if got == want.indexes[i] {
+				continue
+			}
+			what := fmt.Sprintf("the index %q of its table %q", i, name)
+			if got.constraint {
+				return unknownError(what, "") // It is a part of the table
+			}
+			return unknownError(what, "DROP INDEX %s", i)
 		}
 		for _, column := range t.columns {
 			if !slices.Contains(want.columns, column) {
-				return fmt.Errorf("%s the column %q of its table %q", newer, column, name)
-			}
-		}
-		for i, got := range t.indexes {
-			if got != want.indexes[i] {
-				return fmt.Errorf("%s the index %q of its table %q", newer, i, name)
+				kind := "column"
+				if column.computed {
+					kind = "computed column"
+				}
+				return unknownError(fmt.Sprintf("the %s %q of its table %q", kind, column.name, name),
+					"ALTER TABLE %s DROP COLUMN %s", name, column.name)
 			}
 		}
 		for i, index := range want.indexes {
@@ -625,6 +648,63 @@ func (c *conn) requireKnownSchema(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// requireOnlyTables returns an error if the database has something that is neither
+// a table nor an index, such as a trigger or a virtual table. No version of arvm
+// creates that, so the name does not matter, also not one that SQLite reserves for
+// itself.
+func (c *conn) requireOnlyTables(ctx context.Context) error {
+	var kind, name string
+	err := c.QueryRowContext(ctx, `
+		SELECT COALESCE(iif(type = 'table', 'virtual table', type), ''), COALESCE(name, '') FROM sqlite_master
+		WHERE (type = 'index' OR `+isTable+`) IS NOT TRUE LIMIT 1
+	`).Scan(&kind, &name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	statement := map[string]string{"virtual table": "DROP TABLE %s", "view": "DROP VIEW %s", "trigger": "DROP TRIGGER %s"}[kind]
+	if statement == "" {
+		kind = "entry" // The type can be any text
+	}
+	return unknownError(fmt.Sprintf("its %s %q", kind, name), statement, name)
+}
+
+// unknownError says that this version of arvm does not know something in a
+// database, and how to remove it with an SQL statement for the names. The
+// statement is empty if there is none.
+func unknownError(what, statement string, names ...string) error {
+	err := fmt.Errorf("it is from a newer version of arvm or another program, since this version does not know %s", what)
+	if statement == "" {
+		return err
+	}
+	quoted := make([]any, len(names))
+	for i, name := range names {
+		if !harmless(name) {
+			return fmt.Errorf("%w. If it is not from a newer version, %s", err, removeAdvice)
+		}
+		quoted[i] = `"` + name + `"`
+	}
+	return fmt.Errorf("%w. If it is not from a newer version, %s: %s", err, statementAdvice, fmt.Sprintf(statement, quoted...))
+}
+
+const (
+	// removeAdvice is for something whose name should not be in a statement.
+	removeAdvice = "stop the server and remove it with sqlite3, in the file itself or in a copy of it"
+	// statementAdvice comes before an SQL statement.
+	statementAdvice = "stop the server, open the file or a copy of it with sqlite3, and enter this at its prompt"
+)
+
+// harmless reports whether a text from a database can be in a statement that people
+// copy. It is shown as it is, and does nothing in a shell, even if the quotes around
+// the statement end at those in it.
+func harmless(text string) bool {
+	return text != "" && !strings.ContainsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-. ", r)
+	})
 }
 
 // currentSchema returns the schema of a new database.
@@ -684,17 +764,39 @@ func (c *conn) contents(ctx context.Context) (*Contents, error) {
 }
 
 // validTokens returns the IDs of the tokens that are neither revoked nor expired,
-// and the number of all tokens.
+// and the number of all tokens. It returns an error if an ID is not a UUID as arvm
+// writes it, since such a token could not be found by its ID, for example to
+// revoke it.
 func (c *conn) validTokens(ctx context.Context) (valid map[string]bool, all int, err error) {
 	valid = map[string]bool{}
-	err = c.each(ctx, `SELECT id, revoked, expires_at FROM api_tokens`, nil, func(rows *sql.Rows) error {
+	err = c.each(ctx, `
+		SELECT iif(typeof(id) = 'text', id, ''), quote(id), revoked, expires_at FROM api_tokens
+	`, nil, func(rows *sql.Rows) error {
 		var t Token
-		err := rows.Scan(&t.ID, &t.Revoked, &t.ExpiresAt)
+		var literal string
+		if err := rows.Scan(&t.ID, &literal, &t.Revoked, &t.ExpiresAt); err != nil {
+			return err
+		}
+		if id, err := uuid.Parse(t.ID); err != nil || id.String() != t.ID {
+			// A literal of text ends at a NUL character, so it can be that of another token
+			isText := strings.HasPrefix(literal, "'")
+			if isText {
+				literal = strconv.Quote(t.ID)
+			}
+			err := fmt.Errorf("the ID %s of one of its API tokens is not a UUID", literal)
+			if isText && !harmless(t.ID) {
+				return fmt.Errorf("%w. To delete the token, %s", err, removeAdvice)
+			}
+			if isText {
+				literal = "'" + t.ID + "'"
+			}
+			return fmt.Errorf("%w. To delete the token, %s: DELETE FROM api_tokens WHERE id IS %s", err, statementAdvice, literal)
+		}
 		all++
 		if !t.Revoked && !t.Expired() {
 			valid[t.ID] = true
 		}
-		return err
+		return nil
 	})
 	return valid, all, err
 }
