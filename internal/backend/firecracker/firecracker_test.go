@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -774,6 +776,96 @@ func TestMaintain(t *testing.T) {
 		}
 		waitForSize(t, path, 0)
 	})
+}
+
+// running reports whether a process exists.
+func running(pid int) bool {
+	return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+// launchStandIn launches a VM whose process runs until it gets SIGKILL. If
+// writable is false, its process ID cannot be saved. runs is whether the process
+// exists as soon as launch returns.
+func launchStandIn(t *testing.T, b *Backend, writable bool) (m *meta, runs bool, err error) {
+	t.Helper()
+	b.binary = filepath.Join(t.TempDir(), "firecracker")
+	if err := os.WriteFile(b.binary, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestMeta(t, b, "vm", 0)
+	writeConsoleLog(t, b, "vm", 0)
+	dir := b.instanceDir("vm")
+	if !writable {
+		if os.Geteuid() == 0 {
+			t.Skip("root can write to every directory")
+		}
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(dir, 0o700) }()
+	}
+
+	// The process inherits this
+	signal.Ignore(syscall.SIGTERM)
+	defer signal.Reset(syscall.SIGTERM)
+
+	if m, err = readMeta(dir); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err = b.launch(dir, m)
+		runs = m.PID > 0 && running(m.PID)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Expected launch to return")
+	}
+	if runs {
+		t.Cleanup(func() { _ = syscall.Kill(m.PID, syscall.SIGKILL) })
+	}
+	return m, runs, err
+}
+
+func TestLaunch_CannotSave(t *testing.T) {
+	b := newTestBackend(t)
+	m, runs, err := launchStandIn(t, b, false)
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "failed to write meta") {
+		t.Errorf("Expected the error of saving, got %v", err)
+	}
+	if m.PID <= 0 || runs {
+		t.Errorf("Expected process %d to have been started and stopped", m.PID)
+	}
+
+	// Deleting the instance also deletes its network device
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ip"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := b.Delete(context.Background(), "vm", true); err != nil {
+		t.Errorf("Unexpected error: %v", err)
+	}
+	if _, err := os.Stat(b.instanceDir("vm")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Expected the directory to be gone, got %v", err)
+	}
+}
+
+func TestLaunch_Saves(t *testing.T) {
+	b := newTestBackend(t)
+	m, runs, err := launchStandIn(t, b, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !runs {
+		t.Errorf("Expected process %d to run", m.PID)
+	}
+	stored, err := readMeta(b.instanceDir("vm"))
+	if err != nil || stored.PID != m.PID || stored.StartedAt.IsZero() {
+		t.Errorf("Expected process %d to be saved, got %+v and %v", m.PID, stored, err)
+	}
 }
 
 func TestMain(m *testing.M) {
