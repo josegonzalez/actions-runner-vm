@@ -16,6 +16,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
@@ -150,6 +151,9 @@ func main() {
 	cfg := config.APIConfig{Listen: listen, Auth: config.AuthConfig{Mode: "optional"}}
 	cfg.Dashboard.Enabled = true
 	srv := api.NewServer(cfg, s, runnerMgr, poolMgr, disp, metrics.New(), log)
+	runURL, err := github.RunURLs(config.GitHubConfig{})
+	must(err)
+	srv.LinkRuns(runURL)
 	l, err := srv.Listen()
 	must(err)
 	fmt.Printf("listening on http://%s/\n", listen)

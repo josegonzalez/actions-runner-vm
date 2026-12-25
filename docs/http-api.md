@@ -203,6 +203,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
   "provider": "github",
   "github_job_id": 1001,
   "github_run_id": 2002,
+  "run_url": "https://github.com/my-org/my-repo/actions/runs/2002",
   "runner_id": "1f0c6f5e-7a53-4c0e-9b2e-3d1f4a5b6c7d",
   "pool_id": "linux-runners",
   "repository": "my-org/my-repo",
@@ -224,6 +225,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | `provider` | Where the job comes from: `github` or `gitea`. |
 | `github_job_id` | ID that the provider gave the job. On GitHub, it is given when the job is assigned to arvm. |
 | `github_run_id` | ID that the provider gave the workflow run. |
+| `run_url` | Address of the workflow run on GitHub. Left out if the run or the repository is not known, for jobs of other providers, and for jobs from before the [GitHub server was changed](configuration.md#changing-the-server). |
 | `runner_id` | The `id` of the runner that ran the job. |
 | `pool_id` | Name of the runner's pool. |
 | `repository` | Repository of the workflow, as `owner/name`. |

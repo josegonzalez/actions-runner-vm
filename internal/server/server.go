@@ -158,9 +158,15 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		watchRunnerVersion = func(ctx context.Context) { ghClient.WatchRunnerVersion(ctx, installed) }
 	}
 
+	runURL, err := runURLs(cfg.GitHub, s)
+	if err != nil {
+		return nil, err
+	}
+
 	// Initialize API server
 	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, m, log.WithComponent("api"))
 	apiServer.WatchGitHub(listener.LastResponse)
+	apiServer.LinkRuns(runURL)
 
 	return &Server{
 		cfg:        cfg,
@@ -248,6 +254,11 @@ func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 	}
 	if found && stored == server {
 		return nil
+	}
+	if found {
+		if err := saveLastOldJob(cfg, s); err != nil {
+			return err
+		}
 	}
 	if err := s.SetSetting(store.SettingGitHubServer, server); err != nil {
 		return fmt.Errorf("failed to save the GitHub server in the database: %w", err)

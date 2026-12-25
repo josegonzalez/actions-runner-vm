@@ -18,7 +18,7 @@
 <dt class="col-sm-3">Provider</dt><dd class="col-sm-9">{{.Provider}}</dd>
 <dt class="col-sm-3">Registered ID</dt><dd class="col-sm-9">{{if .GitHubRunnerID}}{{.GitHubRunnerID}}{{end}}</dd>
 <dt class="col-sm-3">State</dt><dd class="col-sm-9">{{template "state" (print .State)}}</dd>
-<dt class="col-sm-3">Current job</dt><dd class="col-sm-9">{{if .CurrentJobID}}{{.CurrentJobID}}{{end}}</dd>
+<dt class="col-sm-3">Current job</dt><dd class="col-sm-9">{{if .Job}}{{template "job" .Job}}{{else if .CurrentJobID}}{{.CurrentJobID}}{{end}}</dd>
 <dt class="col-sm-3">Created</dt><dd class="col-sm-9">{{time .CreatedAt}}</dd>
 <dt class="col-sm-3">Updated</dt><dd class="col-sm-9">{{time .UpdatedAt}}</dd>
 </dl>
