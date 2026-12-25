@@ -19,6 +19,8 @@ const (
 	// go on if the command is canceled, so that no session stays open.
 	openTimeout  = 30 * time.Second
 	closeTimeout = 10 * time.Second
+	// maxNumber is the highest number of jobs or runners that arvm believes.
+	maxNumber = 1_000_000
 )
 
 // ScaleSetLister lists the scale sets of a runner group.
@@ -104,7 +106,7 @@ type ScaleSet struct {
 	Name       string
 	Labels     []string
 	Created    time.Time
-	Statistics *scaleset.RunnerScaleSetStatistic // nil if GitHub gives none
+	Statistics *scaleset.RunnerScaleSetStatistic // nil if GitHub gives none, or invalid ones
 }
 
 // InUse returns why the scale set must not be deleted, or an empty string.
@@ -119,7 +121,7 @@ func (s ScaleSet) WaitingJobs() int {
 }
 
 func inUse(n *scaleset.RunnerScaleSetStatistic) string {
-	if n == nil {
+	if n == nil || !validNumbers(n) {
 		return "GitHub does not say whether it has runners or jobs"
 	}
 	if n.TotalRunningJobs > 0 || n.TotalBusyRunners > 0 {
@@ -129,6 +131,20 @@ func inUse(n *scaleset.RunnerScaleSetStatistic) string {
 		return "it has registered runners"
 	}
 	return ""
+}
+
+// validNumbers reports whether numbers can be right. Others could make a sum too
+// low, or hide that a scale set is in use.
+func validNumbers(n *scaleset.RunnerScaleSetStatistic) bool {
+	for _, number := range []int{
+		n.TotalAvailableJobs, n.TotalAcquiredJobs, n.TotalAssignedJobs, n.TotalRunningJobs,
+		n.TotalRegisteredRunners, n.TotalBusyRunners, n.TotalIdleRunners,
+	} {
+		if number < 0 || number > maxNumber {
+			return false
+		}
+	}
+	return true
 }
 
 func waitingJobs(n *scaleset.RunnerScaleSetStatistic) int {
@@ -159,6 +175,9 @@ func UnusedScaleSets(ctx context.Context, api ScaleSetAPI, prefix string, groups
 				return nil, fmt.Errorf("failed to read scale set %s: %w", set.Name, err)
 			}
 			set.Statistics = current.Statistics
+		}
+		if set.Statistics != nil && !validNumbers(set.Statistics) {
+			set.Statistics = nil
 		}
 		unused = append(unused, ScaleSet{
 			ID: set.ID, Name: set.Name, Labels: labelNames(set), Created: set.CreatedOn, Statistics: set.Statistics,

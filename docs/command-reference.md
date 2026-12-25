@@ -41,7 +41,7 @@ Run it as a user that can read the configuration and the private key, such as `s
 
 - It only looks for the prefix in the configuration. After a change to `scale_set_prefix`, run it with a copy of the configuration that has the old prefix and a single pool with a label that you never used, since the scale sets for the labels in the copy count as used. Do this only once no server has the old prefix.
 - Scale sets of disabled pools are in use.
-- A scale set with registered runners or running jobs is listed, but kept. So is one for which GitHub gives no numbers.
+- A scale set with registered runners or running jobs is listed, but kept. So is one for which GitHub gives no numbers, or impossible ones.
 - If jobs wait for a scale set, the question says how many. The number can be too high. You may have to run them again.
 - Just before each deletion, arvm reads the scale set again and opens a session for a moment, which GitHub should refuse if a server is connected. The scale set is kept if that happens, if it has runners by now, or if more jobs wait for it than the question said.
 - If the command says that a server is connected, but there is none, try again later. A session can stay open for a while if the connection to GitHub broke.
