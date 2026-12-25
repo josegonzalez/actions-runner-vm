@@ -15,6 +15,7 @@ These docs assume you are comfortable with GitHub Actions workflows and the Linu
 ## Guides
 
 - [Configuration](configuration.md) - every setting in the configuration file, with defaults
+- [Workflows](workflows.md) - switching to GitHub's runners when arvm is off, and public repositories
 - [Backends](backends.md) - choosing where runners run, and setting up Orbstack, Incus and LXD
 - [Multiple hosts](multiple-hosts.md) - spreading runners over several machines
 - [Nested containers](nested-containers.md) - running Docker inside runners with Incus, Sysbox or Kata Containers

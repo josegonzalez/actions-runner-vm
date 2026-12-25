@@ -4,7 +4,7 @@ A backend creates the VMs and containers that runners run in. arvm drives each o
 
 ## Choosing a backend
 
-The main question is how far apart jobs must be kept. Containers start faster and use less memory, but share the host's kernel, so a kernel exploit in a job can reach the host. VMs have their own kernel. Prefer one for code you do not trust, such as pull requests from forks.
+The main question is how far apart jobs must be kept. Containers start faster and use less memory, but share the host's kernel, so a kernel exploit in a job can reach the host. VMs have their own kernel. Prefer one for code you do not trust, such as pull requests from forks. See [Public repositories](workflows.md#public-repositories) for what else to set.
 
 | Type | Isolation | Host | Needs |
 |------|-----------|------|-------|
