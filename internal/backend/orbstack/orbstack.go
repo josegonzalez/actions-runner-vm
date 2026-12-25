@@ -20,18 +20,47 @@ import (
 
 // Backend implements the Orbstack backend using the orb CLI.
 type Backend struct {
-	name string
-	cfg  config.BackendConfig
-	log  *logging.Logger
+	name           string
+	isolated       bool
+	isolateNetwork bool
+	cfg            config.BackendConfig
+	log            *logging.Logger
 }
 
 // New creates a new Orbstack backend.
 func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
+	isolated, err := boolSetting(cfg.Settings, "isolated")
+	if err != nil {
+		return nil, err
+	}
+	isolateNetwork, err := boolSetting(cfg.Settings, "isolate_network")
+	if err != nil {
+		return nil, err
+	}
+	if isolateNetwork && !isolated {
+		return nil, fmt.Errorf("setting isolate_network needs isolated to be true")
+	}
+
 	return &Backend{
-		name: cfg.Name,
-		cfg:  cfg,
-		log:  log,
+		name:           cfg.Name,
+		isolated:       isolated,
+		isolateNetwork: isolateNetwork,
+		cfg:            cfg,
+		log:            log,
 	}, nil
+}
+
+// boolSetting parses a backend setting that is false when it is not set.
+func boolSetting(settings map[string]string, key string) (bool, error) {
+	v := settings[key]
+	if v == "" {
+		return false, nil
+	}
+	enabled, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("setting %s must be true or false, got %q", key, v)
+	}
+	return enabled, nil
 }
 
 func (b *Backend) Type() types.BackendType {
@@ -62,11 +91,11 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Orbstack machine")
 
 	// Create the machine using orb create
-	cmd := exec.CommandContext(ctx, "orb", createArgs(spec)...)
+	cmd := exec.CommandContext(ctx, "orb", b.createArgs(spec)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(output), "unknown flag") {
-			return nil, fmt.Errorf("failed to create machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later: %w, output: %s", err, string(output))
+			return nil, fmt.Errorf("failed to create machine, resource limits and isolation need a newer Orbstack version: %w, output: %s", err, string(output))
 		}
 		return nil, fmt.Errorf("failed to create machine: %w, output: %s", err, string(output))
 	}
@@ -81,7 +110,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 }
 
 // createArgs builds the orb create arguments, defaulting to amd64.
-func createArgs(spec types.InstanceSpec) []string {
+func (b *Backend) createArgs(spec types.InstanceSpec) []string {
 	arch := spec.Arch
 	if arch == "" {
 		arch = "amd64"
@@ -97,6 +126,14 @@ func createArgs(spec types.InstanceSpec) []string {
 	}
 	if spec.DiskGB > 0 {
 		args = append(args, "--disk", strconv.Itoa(spec.DiskGB))
+	}
+
+	// Keep the machine away from the Mac, and from other machines
+	if b.isolated {
+		args = append(args, "--isolated")
+	}
+	if b.isolateNetwork {
+		args = append(args, "--isolate-network")
 	}
 
 	return append(args, spec.Image, spec.Name)
