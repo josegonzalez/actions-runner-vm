@@ -60,13 +60,13 @@ func (c *Client) ScaleSets() ScaleSetAPI {
 	return scaleSetAdmin{c.scaleSets}
 }
 
-// scaleSetAdmin adapts scaleset.Client to ScaleSetAPI.
+// scaleSetAdmin adapts scaleSetCalls to ScaleSetAPI.
 type scaleSetAdmin struct {
-	*scaleset.Client
+	scaleSetCalls
 }
 
 func (c scaleSetAdmin) GetRunnerScaleSetByID(ctx context.Context, id int) (*scaleset.RunnerScaleSet, error) {
-	set, err := c.Client.GetRunnerScaleSetByID(ctx, id)
+	set, err := c.scaleSetCalls.GetRunnerScaleSetByID(ctx, id)
 	if err != nil {
 		return nil, markGone(err)
 	}
@@ -77,11 +77,11 @@ func (c scaleSetAdmin) GetRunnerScaleSetByID(ctx context.Context, id int) (*scal
 }
 
 func (c scaleSetAdmin) DeleteRunnerScaleSet(ctx context.Context, id int) error {
-	return markGone(c.Client.DeleteRunnerScaleSet(ctx, id))
+	return markGone(c.scaleSetCalls.DeleteRunnerScaleSet(ctx, id))
 }
 
 func (c scaleSetAdmin) OpenSession(ctx context.Context, id int) (ScaleSetSession, error) {
-	sess, err := c.MessageSessionClient(ctx, id, pruneOwner)
+	sess, err := c.openSession(ctx, id, pruneOwner)
 	if errors.Is(err, scaleset.ConflictError) {
 		return nil, ErrScaleSetConnected
 	}

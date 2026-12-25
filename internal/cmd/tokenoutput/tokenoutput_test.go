@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestCheck(t *testing.T) {
+func TestPrepare(t *testing.T) {
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -21,14 +21,14 @@ func TestCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Check(null); err == nil {
+	if err := Prepare(null); err == nil {
 		t.Error("Expected an error for the null device")
 	}
-	if err := errors.Join(Check(file), Check(&bytes.Buffer{})); err != nil {
+	if err := errors.Join(Prepare(file), Prepare(&bytes.Buffer{})); err != nil {
 		t.Errorf("Expected no error for a file and a buffer, got %v", err)
 	}
 	_ = file.Close()
-	if err := Check(file); err == nil {
+	if err := Prepare(file); err == nil {
 		t.Error("Expected an error for a closed file")
 	}
 }

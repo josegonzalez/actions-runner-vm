@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 	"github.com/spf13/cobra"
 )
@@ -59,5 +60,6 @@ func loadConfig(cmd *cobra.Command) (*config.Config, string, error) {
 
 // Execute runs the root command.
 func Execute() error {
+	logging.FilterStandardLogger()
 	return rootCmd.Execute()
 }

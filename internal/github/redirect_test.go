@@ -278,17 +278,19 @@ func TestRedirects_ErrorWithoutSecrets(t *testing.T) {
 	for _, tt := range []struct{ name, to, want string }{
 		{"another server", "https://user:secret@other.example.org/secret?sig=secret#secret", `another server: \"https://other.example.org\"`},
 		{"only a user", "https://secret@other.example.org:8443/", `another server: \"https://other.example.org:8443\"`},
-		{"invalid", "https://secret@other example/?sig=secret", "with an invalid address"},
+		{"invalid", "https://secret@other example/?sig=secret", "refused a redirect to an invalid address"},
+		{"password on the same server", "https://user:secret@HOST/moved?sig=secret#secret", `an address with a user or password: \"https://HOST\"`},
+		{"user on the same server", "https://secret@HOST/moved", `an address with a user or password: \"https://HOST\"`},
 		{"control characters", "https://other.example.org%1B[2J/?sig=secret", "refused a redirect"},
 		{"other scheme", "secret:secret?secret", "refused a redirect"},
 	} {
 		for _, api := range []string{"REST", "scale sets"} {
 			t.Run(tt.name+" "+api, func(t *testing.T) {
-				from := "GET " + testAPI + "/orgs/o/actions/runners/42"
+				from, host := "GET "+testAPI+"/orgs/o/actions/runners/42", "api.github.com"
 				if api == "scale sets" {
-					from = "GET " + testQueue
+					from, host = "GET "+testQueue, "queue.example.com"
 				}
-				a := &redirectedAPI{from: from, to: tt.to}
+				a := &redirectedAPI{from: from, to: strings.ReplaceAll(tt.to, "HOST", host)}
 				c := a.client(t)
 				var err error
 				if api == "REST" {
@@ -300,11 +302,57 @@ func TestRedirects_ErrorWithoutSecrets(t *testing.T) {
 					t.Fatalf("Expected a refused redirect, got %v", err)
 				}
 				text := err.Error()
-				if want := strings.ReplaceAll(tt.want, `\"`, `"`); !strings.Contains(text, want) {
+				if strings.Contains(strings.Join(a.asked, "\n"), "/moved") {
+					t.Error("Expected no request to the new address")
+				}
+				if want := strings.NewReplacer(`\"`, `"`, "HOST", host).Replace(tt.want); !strings.Contains(text, want) {
 					t.Errorf("Expected %q, got %s", want, text)
 				}
 				if tt.name != "other scheme" && strings.Contains(text, "secret") || strings.Contains(text, "\x1b") {
 					t.Errorf("Expected no part of the address besides the server, got %s", text)
+				}
+			})
+		}
+	}
+}
+
+// closedBody records whether it was closed.
+type closedBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closedBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestRedirects_EveryStatus(t *testing.T) {
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		for name, call := range map[string]func(c *Client) error{
+			"REST":       func(c *Client) error { _, err := c.GetRunner(t.Context(), 42); return err },
+			"scale sets": func(c *Client) error { return useScaleSet(t.Context(), c) },
+		} {
+			t.Run(fmt.Sprintf("%s, status %d", name, status), func(t *testing.T) {
+				body, requests := &closedBody{Reader: strings.NewReader("text")}, 0
+				c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
+					if r.URL.Host == "other.example.org" {
+						t.Error("Expected no request to the other server")
+					}
+					if !strings.HasSuffix(r.URL.Path, "/runners/42") && !strings.HasSuffix(r.URL.Path, "/messages") {
+						return nil, nil
+					}
+					requests++
+					resp := textAnswer(r, status, "")
+					resp.Header.Set("Location", "https://other.example.org/")
+					resp.Body = body
+					return resp, nil
+				})
+				if err := call(c); !errors.Is(err, errRefusedRedirect) || requests != 1 {
+					t.Errorf("Expected a refused redirect after one request, got %v after %d", err, requests)
+				}
+				if !body.closed {
+					t.Error("Expected the body of the answer to be closed")
 				}
 			})
 		}

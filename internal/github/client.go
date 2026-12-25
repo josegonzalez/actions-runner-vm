@@ -29,8 +29,8 @@ const restTimeout = time.Minute
 
 // Client wraps the GitHub API client.
 type Client struct {
-	client         *github.Client
-	scaleSets      *scaleset.Client
+	client         *github.Client // Use rest for requests
+	scaleSets      scaleSetCalls
 	cfg            config.GitHubConfig
 	log            *logging.Logger
 	installationID int64
@@ -140,7 +140,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 
 	return &Client{
 		client:         ghClient,
-		scaleSets:      scaleSets,
+		scaleSets:      scaleSetCalls{scaleSets},
 		cfg:            cfg,
 		log:            log,
 		installationID: cfg.InstallationID,
@@ -153,7 +153,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 const maxRESTAnswer = 1 << 20
 
 // limitedTransport cuts off answers after maxRESTAnswer, for requests that the
-// limit applies to.
+// limit applies to and for every answer without success.
 type limitedTransport struct {
 	next    http.RoundTripper
 	applies func(*http.Request) bool
@@ -162,7 +162,7 @@ type limitedTransport struct {
 func (t *limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	applies := t.applies(r)
 	resp, err := t.next.RoundTrip(r)
-	if applies && resp != nil && resp.Body != nil {
+	if resp != nil && resp.Body != nil && (applies || resp.StatusCode/100 != 2) {
 		resp.Body = struct {
 			io.Reader
 			io.Closer
@@ -186,11 +186,12 @@ func asksForToken(r *http.Request) bool {
 	return false
 }
 
-var errRefusedRedirect = errors.New("refused a redirect to another server")
+var errRefusedRedirect = errors.New("refused a redirect")
 
 // redirectTransport refuses redirects to another server, since requests have
 // tokens. http.Client itself only removes them for some servers. The errors of
-// its own check would contain the whole address, which can have secrets.
+// its own check would contain the whole address, which can have secrets. It also
+// refuses addresses with a user or a password, which GitHub has no reason to use.
 type redirectTransport struct {
 	next   http.RoundTripper
 	apiURL *url.URL // Can be nil
@@ -211,14 +212,23 @@ func (t *redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return resp, nil // http.Client does not follow it
 	}
 	to, err := r.URL.Parse(location)
-	if err == nil && t.sameServer(r.URL, to) {
+	if err == nil && to.User == nil && t.sameServer(r.URL, to) {
+		if strings.ContainsAny(to.RawQuery, ` "`) {
+			// An error could not tell where the address ends
+			to.RawQuery = strings.NewReplacer(" ", "%20", `"`, "%22").Replace(to.RawQuery)
+			resp.Header.Set("Location", to.String())
+		}
 		return resp, nil
 	}
 	_ = resp.Body.Close()
 	if err != nil {
-		return nil, fmt.Errorf("%w with an invalid address", errRefusedRedirect)
+		return nil, fmt.Errorf("%w to an invalid address", errRefusedRedirect)
 	}
-	return nil, fmt.Errorf("%w: %q", errRefusedRedirect, to.Scheme+"://"+to.Host)
+	server := to.Scheme + "://" + to.Host
+	if t.sameServer(r.URL, to) {
+		return nil, fmt.Errorf("%w to an address with a user or password: %q", errRefusedRedirect, server)
+	}
+	return nil, fmt.Errorf("%w to another server: %q", errRefusedRedirect, server)
 }
 
 // sameServer reports whether a redirect stays on the same server. From http to
@@ -279,8 +289,11 @@ func (c *Client) GetRepo() (owner, repo string) {
 // CreateRunnerRegistrationToken creates a registration token for runners.
 func (c *Client) CreateRunnerRegistrationToken(ctx context.Context) (string, error) {
 	if org := c.GetOrg(); org != "" {
-		token, _, err := c.client.Actions.CreateOrganizationRegistrationToken(ctx, org)
-		if err != nil {
+		var token *github.RegistrationToken
+		if err := c.rest(func(api *github.Client) (err error) {
+			token, _, err = api.Actions.CreateOrganizationRegistrationToken(ctx, org)
+			return err
+		}); err != nil {
 			return "", fmt.Errorf("failed to create org registration token: %w", err)
 		}
 		return token.GetToken(), nil
@@ -288,8 +301,11 @@ func (c *Client) CreateRunnerRegistrationToken(ctx context.Context) (string, err
 
 	owner, repo := c.GetRepo()
 	if owner != "" {
-		token, _, err := c.client.Actions.CreateRegistrationToken(ctx, owner, repo)
-		if err != nil {
+		var token *github.RegistrationToken
+		if err := c.rest(func(api *github.Client) (err error) {
+			token, _, err = api.Actions.CreateRegistrationToken(ctx, owner, repo)
+			return err
+		}); err != nil {
 			return "", fmt.Errorf("failed to create repo registration token: %w", err)
 		}
 		return token.GetToken(), nil
@@ -303,14 +319,18 @@ func (c *Client) CreateRunnerRegistrationToken(ctx context.Context) (string, err
 // that may have one.
 func (c *Client) RemoveRunner(ctx context.Context, runnerID int64) error {
 	if org := c.GetOrg(); org != "" {
-		_, err := c.client.Actions.RemoveOrganizationRunner(ctx, org, runnerID)
-		return err
+		return c.rest(func(api *github.Client) error {
+			_, err := api.Actions.RemoveOrganizationRunner(ctx, org, runnerID)
+			return err
+		})
 	}
 
 	owner, repo := c.GetRepo()
 	if owner != "" {
-		_, err := c.client.Actions.RemoveRunner(ctx, owner, repo, runnerID)
-		return err
+		return c.rest(func(api *github.Client) error {
+			_, err := api.Actions.RemoveRunner(ctx, owner, repo, runnerID)
+			return err
+		})
 	}
 
 	return fmt.Errorf("invalid scope configuration")
@@ -325,16 +345,15 @@ func (c *Client) ListRunners(ctx context.Context) ([]*github.Runner, error) {
 	for {
 		var runners *github.Runners
 		var resp *github.Response
-		var err error
-
-		if org := c.GetOrg(); org != "" {
-			runners, resp, err = c.client.Actions.ListOrganizationRunners(ctx, org, opts)
-		} else {
-			owner, repo := c.GetRepo()
-			runners, resp, err = c.client.Actions.ListRunners(ctx, owner, repo, opts)
-		}
-
-		if err != nil {
+		if err := c.rest(func(api *github.Client) (err error) {
+			if org := c.GetOrg(); org != "" {
+				runners, resp, err = api.Actions.ListOrganizationRunners(ctx, org, opts)
+			} else {
+				owner, repo := c.GetRepo()
+				runners, resp, err = api.Actions.ListRunners(ctx, owner, repo, opts)
+			}
+			return err
+		}); err != nil {
 			return nil, err
 		}
 
@@ -350,25 +369,21 @@ func (c *Client) ListRunners(ctx context.Context) ([]*github.Runner, error) {
 }
 
 // GetRunner gets a runner by ID.
-func (c *Client) GetRunner(ctx context.Context, runnerID int64) (*github.Runner, error) {
-	if org := c.GetOrg(); org != "" {
-		runner, _, err := c.client.Actions.GetOrganizationRunner(ctx, org, runnerID)
-		return runner, err
-	}
-
-	owner, repo := c.GetRepo()
-	runner, _, err := c.client.Actions.GetRunner(ctx, owner, repo, runnerID)
+func (c *Client) GetRunner(ctx context.Context, runnerID int64) (runner *github.Runner, err error) {
+	err = c.rest(func(api *github.Client) (err error) {
+		if org := c.GetOrg(); org != "" {
+			runner, _, err = api.Actions.GetOrganizationRunner(ctx, org, runnerID)
+			return err
+		}
+		owner, repo := c.GetRepo()
+		runner, _, err = api.Actions.GetRunner(ctx, owner, repo, runnerID)
+		return err
+	})
 	return runner, err
 }
 
-// findRunner returns the runner with a name, or nil if there is none. The scale
-// set client panics if an answer has fewer runners than it says.
+// findRunner returns the runner with a name, or nil if there is none.
 func (c *Client) findRunner(ctx context.Context, name string) (runner *scaleset.RunnerReference, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			runner, err = nil, fmt.Errorf("unexpected answer from GitHub: %v", p)
-		}
-	}()
 	err = c.runnerRequests.do(func() (err error) {
 		runner, err = c.scaleSets.GetRunnerByName(ctx, name)
 		return err

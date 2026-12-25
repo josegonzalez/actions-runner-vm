@@ -44,6 +44,14 @@ func mustSubnet(t *testing.T, cidr string) *net.IPNet {
 	return subnet
 }
 
+// arvm looks for instances that appear after a creation was stopped, unless the
+// backend says that none can.
+func TestCreatesLocally(t *testing.T) {
+	if b, ok := types.Backend(newTestBackend(t)).(types.LocalCreator); !ok || !b.CreatesLocally() {
+		t.Error("Expected instances to be created locally")
+	}
+}
+
 func TestNewDefaults(t *testing.T) {
 	b, err := New(config.BackendConfig{Name: "fc", Settings: map[string]string{"kernel": "/k"}}, logging.New("debug"))
 	if err != nil {

@@ -191,7 +191,7 @@ arvmctl token create --name monitoring --scope read
 arvmctl token create --name release-test --scope read --expires-in 7d
 ```
 
-If `token create` fails after it reached the server, for example because the connection broke, a token may exist that you never saw. The error then says so: look for the token with `arvmctl token list`, and revoke it. Without a standard output that someone can see, such as with `> /dev/null`, neither `arvmctl` nor `arvm` creates a token.
+If `token create` fails after it reached the server, for example because the connection broke, a token may exist that you never saw. The error then says so: look for the token with `arvmctl token list`, and revoke it. Without a standard output that someone can see, such as with `> /dev/null`, neither `arvmctl` nor `arvm` creates a token. If the new token cannot be printed, for example because the program that reads it from a pipe has ended, the error names its ID, so that you can revoke it.
 
 `token list` prints the same [fields](http-api.md#token-fields) as the API. Use it to find the ID that `token revoke` needs.
 

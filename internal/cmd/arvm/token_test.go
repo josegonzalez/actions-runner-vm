@@ -2,8 +2,10 @@ package arvm
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -226,3 +228,44 @@ func TestTokenCreate_CannotPrint(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// The command runs in a process of its own, since Go ends a program that writes to
+// a closed pipe on its standard output.
+func TestTokenCreate_ClosedPipe(t *testing.T) {
+	if path := os.Getenv("ARVM_TEST_CLOSED_PIPE"); path != "" {
+		rootCmd.SetArgs([]string{"token", "create", "--config", path})
+		if Execute() != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	path := writeFile(t, databaseConfig(dbPath), t.TempDir(), "config.yaml")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	defer func() { _ = w.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTokenCreate_ClosedPipe$")
+	cmd.Env = append(os.Environ(), "ARVM_TEST_CLOSED_PIPE="+path)
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = w, &stderr
+	_ = cmd.Run()
+
+	s, err := store.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	tokens, err := s.ListTokens()
+	if err != nil || len(tokens) != 1 {
+		t.Fatalf("Expected one token, got %v, %v", tokens, err)
+	}
+	if text := stderr.String(); cmd.ProcessState.ExitCode() != 1 || !strings.Contains(text, "revoke it by its ID "+tokens[0].ID+" ") || strings.Contains(text, "arvm_") {
+		t.Errorf("Expected exit code 1 and the ID, but not the token, got %s and %s", cmd.ProcessState, text)
+	}
+}

@@ -413,3 +413,96 @@ func TestTokenCreate_Interrupted(t *testing.T) {
 		})
 	}
 }
+
+// The reader of the pipe ends before the answer arrives.
+func TestTokenCreate_ClosedPipe(t *testing.T) {
+	if url := os.Getenv("ARVM_TEST_CLOSED_PIPE"); url != "" {
+		rootCmd.SetArgs([]string{"token", "create", "--server", url})
+		if Execute() != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		_ = r.Close()
+		rw.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(rw, `{"id":"t1","token":"arvm_secret"}`)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTokenCreate_ClosedPipe$")
+	cmd.Env = append(os.Environ(), "ARVM_TEST_CLOSED_PIPE="+server.URL)
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = w, &stderr
+	_ = cmd.Run()
+	if text := stderr.String(); cmd.ProcessState.ExitCode() != 1 || !strings.Contains(text, "revoke it by its ID t1 ") || strings.Contains(text, "arvm_secret") {
+		t.Errorf("Expected exit code 1 and the ID, but not the token, got %s and %s", cmd.ProcessState, text)
+	}
+}
+
+// hangingWriter says on the standard error that it was called, and never returns.
+type hangingWriter struct{}
+
+func (hangingWriter) Write([]byte) (int, error) {
+	_, _ = io.WriteString(os.Stderr, "writing")
+	time.Sleep(time.Hour)
+	return 0, nil
+}
+
+// The first signal only ends the request, so a command that still waits, here for
+// its output, needs a second one.
+func TestTokenCreate_InterruptedTwice(t *testing.T) {
+	if url := os.Getenv("ARVM_TEST_INTERRUPT_TWICE"); url != "" {
+		rootCmd.SetArgs([]string{"token", "create", "--server", url})
+		rootCmd.SetOut(hangingWriter{})
+		_ = Execute()
+		os.Exit(0)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"t1","token":"arvm_secret"}`)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTokenCreate_InterruptedTwice$")
+	cmd.Env = append(os.Environ(), "ARVM_TEST_INTERRUPT_TWICE="+server.URL)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready := make([]byte, len("writing"))
+	if _, err := io.ReadFull(stderr, ready); err != nil || string(ready) != "writing" {
+		t.Errorf("Expected the command to write the token, got %q, %v", ready, err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	// More than two, since the first one takes effect a moment later
+	for signals := 0; ; signals++ {
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Error(err)
+		}
+		select {
+		case <-exited:
+			if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGINT || signals == 0 {
+				t.Errorf("Expected the second signal to end the program, got %s after %d more", cmd.ProcessState, signals)
+			}
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}

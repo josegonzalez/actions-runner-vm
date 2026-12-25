@@ -696,6 +696,74 @@ func TestGiteaStartScript(t *testing.T) {
 	}
 }
 
+// A part of a JIT config can come without its start, so its format does not show.
+func TestCleanOutput_LongBase64(t *testing.T) {
+	part := strings.Repeat("c2VjcmV0", 25)
+	stars := strings.Repeat("*", len(part))
+	for _, tt := range []struct{ name, text, want string }{
+		{"alone", part, stars},
+		{"in a text", "a \"" + part + "\", b\n" + part + "==\n", "a \"" + stars + "\", b\n" + stars + "==\n"},
+		{"with all characters", "+/-_" + part, "****" + stars},
+		{"shorter", part[1:], part[1:]},
+		{"line", strings.Repeat("-", 300) + "\n" + strings.Repeat("_x", 300), strings.Repeat("-", 300) + "\n" + strings.Repeat("_x", 300)},
+		{"hexadecimal", strings.Repeat("3f78", 100), strings.Repeat("3f78", 100)},
+		{"normal error", "failed to run /var/lib/arvm/x at 3f786850e387550fdab836ed7e6dc881de23001b: see https://a.example/x?y=1#z", "failed to run /var/lib/arvm/x at 3f786850e387550fdab836ed7e6dc881de23001b: see https://a.example/x?y=1#z"},
+	} {
+		if got := cleanOutput(tt.text); got != tt.want {
+			t.Errorf("%s: expected %q, got %q", tt.name, tt.want, got)
+		}
+	}
+}
+
+// The start step can reach its limit with the JIT config in its error, also if the
+// runner was deleted meanwhile, which makes arvm forget the config.
+func TestJITConfigIsNotInLimitLogs(t *testing.T) {
+	real := fakeEncodedJITConfig()
+	const other = "some-other-format-of-the-config"
+	for _, tc := range []struct{ name, config, shown string }{
+		{"real", real, real},
+		{"other format", other, other},
+		{"without its first part", real, real[40:]},
+	} {
+		for _, deleted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, deleted=%t", tc.name, deleted), func(t *testing.T) {
+				tt := newTracked(t)
+				tt.m.limits.install = 100 * time.Millisecond
+				tt.answer(types.RemovalDone, nil)
+				tt.b.onExec = func(ctx context.Context, script string) error {
+					if script != startScript {
+						return nil
+					}
+					if deleted {
+						runners, err := tt.s.ListRunners("", "")
+						if err != nil || len(runners) != 1 {
+							return errTest
+						}
+						tt.m.jitConfigs.Delete(runners[0].ID)
+					}
+					<-ctx.Done()
+					return errors.New("killed: " + tc.shown)
+				}
+				id, err := tt.m.CreateRunner(context.Background(), "test-pool", func(context.Context, string) (*types.JITConfig, error) {
+					return &types.JITConfig{RunnerID: 42, Encoded: tc.config}, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tt.m.wg.Wait()
+				for where, text := range map[string]string{"log": tt.log.String(), "message": tt.m.Get(id).ErrorMessage} {
+					if !strings.Contains(text, "killed: ***") || strings.Contains(text, tc.shown[:24]) || strings.Contains(text, tc.shown[len(tc.shown)-24:]) {
+						t.Errorf("Expected the %s to have the error without the JIT config, got %.300s", where, text)
+					}
+				}
+				if !strings.Contains(tt.log.String(), "Stopped a step at its time limit") {
+					t.Error("Expected a message about the limit")
+				}
+			})
+		}
+	}
+}
+
 func TestCleanOutput_Gitea(t *testing.T) {
 	const commit = "3f786850e387550fdab836ed7e6dc881de23001b"
 	stars := strings.Repeat("*", 40)
