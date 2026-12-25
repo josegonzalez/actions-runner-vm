@@ -23,15 +23,6 @@ import (
 // defaultRunnerGroupID is the ID of the default runner group in every scope.
 const defaultRunnerGroupID = 1
 
-const (
-	// maxRateLimitWait limits how long GitHub can make arvm wait before it
-	// connects again.
-	maxRateLimitWait = time.Hour
-	// secondaryRateLimitWait is the shortest wait after a secondary rate limit
-	// for which GitHub gave no time.
-	secondaryRateLimitWait = time.Minute
-)
-
 // Dispatcher creates runners to meet demand.
 type Dispatcher interface {
 	Capacity(g pool.Group) (int, error)
@@ -77,6 +68,7 @@ type Listener struct {
 	dispatcher Dispatcher
 	jobs       JobTracker
 	log        *logging.Logger
+	newRunners *rateLimit // For the JIT configs of all scale sets
 
 	convergeInterval time.Duration
 	minBackoff       time.Duration
@@ -105,6 +97,7 @@ func newListener(api scaleSetAPI, prefix string, groups []pool.Group, d Dispatch
 		dispatcher:       d,
 		jobs:             jobs,
 		log:              log,
+		newRunners:       newRateLimit("new runners", log),
 		convergeInterval: 10 * time.Second,
 		minBackoff:       5 * time.Second,
 		maxBackoff:       5 * time.Minute,
@@ -265,10 +258,14 @@ func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group) error {
 		jobs:       l.jobs,
 		runnerCtx:  runnerCtx,
 		setMax:     messages.SetMaxRunners,
+		newRunners: l.newRunners,
 		log:        l.log,
 		jit: func(ctx context.Context, name string) (*types.JITConfig, error) {
-			jit, err := l.api.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, set.ID)
-			if err != nil {
+			var jit *scaleset.RunnerScaleSetJitRunnerConfig
+			if err := l.newRunners.do(func() (err error) {
+				jit, err = l.api.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, set.ID)
+				return err
+			}); err != nil {
 				return nil, err
 			}
 			if jit == nil || jit.Runner == nil {
@@ -330,6 +327,7 @@ type scaler struct {
 	jit        types.JITConfigurer
 	runnerCtx  context.Context
 	setMax     func(int)
+	newRunners *rateLimit
 	log        *logging.Logger
 
 	mu     sync.Mutex
@@ -419,7 +417,13 @@ func (s *scaler) converge() {
 		return
 	}
 
-	if err := s.dispatcher.Converge(s.runnerCtx, s.group, *s.demand, s.jit); err != nil {
+	g := s.group
+	if s.newRunners.active() != nil {
+		// GitHub would refuse to register a new runner. Without pools, this only
+		// records the demand.
+		g.Pools = nil
+	}
+	if err := s.dispatcher.Converge(s.runnerCtx, g, *s.demand, s.jit); err != nil {
 		s.log.Error().Err(err).Strs("labels", s.group.Labels).Msg("Failed to create runners")
 	}
 	capacity, err := s.dispatcher.Capacity(s.group)
