@@ -205,7 +205,7 @@ To change the server without losing jobs:
 3. Check in GitHub's list of runners that the idle ones have no job, and delete each with `arvmctl runner delete <runner-id>`. Deleting a runner stops its job.
 4. When `arvmctl runner list` shows no runners, stop arvm. Change `api_url`, the credentials and the scope, and start it again. That also enables the pools, except those with `enabled: false`.
 
-Jobs from before the change stay in the job list, but no longer link to their run. That stays so if you change the address back.
+Jobs from before the change stay in the job list, but no longer link to their run. Those without an end get the status [`unknown`](architecture.md#jobs-without-an-end). That stays so if you change the address back.
 
 If arvm restarts before the last step, the pools are enabled again. Set `enabled: false` for them to prevent that, and remove it in the last step.
 

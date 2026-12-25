@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -101,6 +102,149 @@ func TestJobStartsOnAnotherRunner(t *testing.T) {
 			start("r3")
 			tt.wantJob("completed", "succeeded", true)
 		})
+	}
+}
+
+// Jobs of an earlier GitHub server are never touched, whatever happens to a job of the
+// present one with the same ID.
+func TestJobIDOfEarlierServer(t *testing.T) {
+	for _, status := range []string{"completed", "unknown"} {
+		t.Run(status, func(t *testing.T) {
+			tt := newTracked(t)
+			old := &store.Job{GitHubJobID: 5, PoolID: "test-pool", Status: status, QueuedAt: time.Now().Add(-time.Hour)}
+			if err := tt.s.CreateJob(old); err != nil {
+				t.Fatal(err)
+			}
+			tt.m.lastOldJob = old.ID
+			event := types.JobEvent{RequestID: 5, RunnerName: "gone", Result: "succeeded"}
+			if err := tt.m.JobCompleted(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			tt.wantJob(status, "", false)
+
+			tt.add("r1", StateIdle, true, 0)
+			event.RunnerName = "r1"
+			for range 2 {
+				if err := tt.m.JobStarted(event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tt.want("r1", StateBusy, true)
+			if err := tt.m.JobCompleted(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			tt.m.wg.Wait()
+			jobs, err := tt.s.ListJobs(time.Now().Add(-24*time.Hour), "")
+			if err != nil || len(jobs) != 2 {
+				t.Fatalf("Expected two jobs, got %+v, %v", jobs, err)
+			}
+			for _, j := range jobs {
+				isOld := j.ID == old.ID
+				if j.CompletedAt.Valid == isOld || (j.Result.String == "succeeded") == isOld || (isOld && j.Status != status) {
+					t.Errorf("Expected only the new job to get a result, got %+v", j)
+				}
+			}
+		})
+	}
+}
+
+// A server that was installed again under its old address can use an ID again.
+func TestJobIDOfOtherJob(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		repository string // Of the second start
+		runID      int64
+		same       bool
+	}{
+		{"same", "o/a", 1, true},
+		{"another repository", "o/b", 1, false},
+		{"another run", "o/a", 2, false},
+		{"no repository", "", 1, true},
+		{"no run", "o/a", 0, true},
+		{"neither", "", 0, true},
+		{"another repository without a run", "o/b", 0, false},
+	} {
+		for _, status := range []string{"in_progress", "unknown", "completed"} {
+			t.Run(tc.name+" "+status, func(t *testing.T) {
+				tt := newTracked(t)
+				tt.add("r1", StateIdle, true, 0)
+				tt.add("r2", StateIdle, true, 0)
+				if err := tt.m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: "r1", Repository: "o/a", RunID: 1}); err != nil {
+					t.Fatal(err)
+				}
+				query := map[string]string{
+					"unknown":   "UPDATE jobs SET status = 'unknown'",
+					"completed": "UPDATE jobs SET status = 'completed', completed_at = CURRENT_TIMESTAMP",
+				}[status]
+				if query != "" {
+					if _, err := tt.s.DB().Exec(query); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				event := types.JobEvent{RequestID: 5, RunnerName: "r2", Repository: tc.repository, RunID: tc.runID, Result: "succeeded"}
+				for range 2 {
+					if err := tt.m.JobStarted(event); err != nil {
+						t.Fatal(err)
+					}
+				}
+				jobs, err := tt.s.ListJobs(time.Now().Add(-time.Hour), "")
+				if err != nil || (len(jobs) == 1) != tc.same || len(jobs) > 2 {
+					t.Fatalf("Expected one job: %v, got %+v, %v", tc.same, jobs, err)
+				}
+				if tc.same {
+					if onSecond := jobs[0].RunnerID.String == "r2"; onSecond != (status != "completed") {
+						t.Errorf("Expected a job without an end to start again, got %+v", jobs[0])
+					}
+					return
+				}
+				tt.want("r2", StateBusy, true)
+				if err := tt.m.JobCompleted(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+				tt.m.wg.Wait()
+				if jobs, err = tt.s.ListJobs(time.Now().Add(-time.Hour), ""); err != nil {
+					t.Fatal(err)
+				}
+				for _, j := range jobs {
+					if isNew := j.RunnerID.String == "r2"; (j.Result.String == "succeeded") != isNew || (!isNew && (j.Status != status || j.Repository.String != "o/a")) {
+						t.Errorf("Expected only the new job to change, got %+v", j)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A repository can get another name during a job. The end of the job then looks like
+// that of another job, but still belongs to its runner.
+func TestJobOfRenamedRepository(t *testing.T) {
+	tt := newTracked(t)
+	tt.add("r1", StateIdle, true, 0)
+	event := types.JobEvent{RequestID: 5, RunnerName: "r1", Repository: "o/a", RunID: 1}
+	if err := tt.m.JobStarted(event); err != nil {
+		t.Fatal(err)
+	}
+	tt.want("r1", StateBusy, true)
+
+	event.Repository, event.Result = "o/b", "succeeded"
+	if err := tt.m.JobCompleted(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	tt.m.wg.Wait()
+	tt.wantCalls("delete", 1)
+	tt.wantGone("r1")
+
+	jobs, err := tt.s.ListJobs(time.Now().Add(-time.Hour), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := make(map[string]string)
+	for _, j := range jobs {
+		status[j.Repository.String] = j.Status
+	}
+	if want := map[string]string{"o/a": "unknown", "o/b": "completed"}; len(jobs) != 2 || !maps.Equal(status, want) {
+		t.Errorf("Expected %v, got %v", want, status)
 	}
 }
 

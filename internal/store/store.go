@@ -419,10 +419,22 @@ func (s *Store) CreateJob(j *Job) error {
 	return nil
 }
 
-// GetJobByProviderID retrieves the latest job with the given ID at its
-// provider. IDs can repeat, for example after the provider was reinstalled.
-func (s *Store) GetJobByProviderID(provider string, id int64) (*Job, error) {
-	return s.getJob("provider = ? AND github_job_id = ?", cmp.Or(provider, config.ProviderGitHub), id)
+// JobMatch says which of several jobs with the same ID is meant. IDs can repeat, for
+// example after the provider was reinstalled.
+type JobMatch struct {
+	LastOld    int64  // Only jobs after the one with this ID in the database count
+	Repository string // Empty if it is not known
+	RunID      int64  // 0 if it is not known
+}
+
+// GetJobByProviderID retrieves the latest job with the given ID at its provider that
+// matches. A job whose repository or run is not known matches any.
+func (s *Store) GetJobByProviderID(provider string, id int64, match JobMatch) (*Job, error) {
+	return s.getJob(`provider = ? AND github_job_id = ? AND id > ?
+		AND (? = '' OR COALESCE(repository, '') IN ('', ?))
+		AND (? = 0 OR COALESCE(github_run_id, 0) IN (0, ?))`,
+		cmp.Or(provider, config.ProviderGitHub), id, match.LastOld,
+		match.Repository, match.Repository, match.RunID, match.RunID)
 }
 
 // GetJobOfRunner retrieves the job that has the given ID at its provider and ran
@@ -623,6 +635,13 @@ func (s *Store) CountRunnersOf(provider string) (int, error) {
 // SettingGitHubServer is the key of the GitHub server that the runners in the
 // database are registered with, as config.GitHubConfig.Server returns it.
 const SettingGitHubServer = "github_server"
+
+// EndOldJobs gives the jobs of a provider that have not completed the status
+// JobUnknown, since it is another server now and sends no messages about them.
+func (s *Store) EndOldJobs(provider string) error {
+	_, err := s.db.Exec("UPDATE jobs SET status = ? WHERE provider = ? AND completed_at IS NULL", JobUnknown, provider)
+	return err
+}
 
 // GetSetting returns a value that arvm remembers across restarts, and whether
 // there is one.
