@@ -3,11 +3,18 @@
 package lxc
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cloudinit"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -108,6 +115,45 @@ func RootDiskArgs(spec types.InstanceSpec) []string {
 		return nil
 	}
 	return []string{"-d", fmt.Sprintf("root,size=%dGiB", spec.DiskGB)}
+}
+
+// LaunchConfig returns the instance config that launch reads from stdin, or nil
+// if there is none. It has the user data, which can be too large for an
+// argument and which other users of the host could read there. Both CLIs let
+// config given as arguments override it.
+func LaunchConfig(spec types.InstanceSpec) (io.Reader, error) {
+	if spec.UserData == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(spec.UserData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read user_data: %w", err)
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("user_data must be a text file: %s", spec.UserData)
+	}
+
+	// The CLIs expect YAML, which JSON is a subset of
+	launchConfig, err := json.Marshal(map[string]any{
+		"config": map[string]string{"cloud-init.user-data": string(data)},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode user_data: %w", err)
+	}
+	return bytes.NewReader(launchConfig), nil
+}
+
+// WaitForUserData waits for cloud-init to apply the user data of a new
+// instance, if it has any.
+func WaitForUserData(ctx context.Context, exec cloudinit.Exec, spec types.InstanceSpec) error {
+	if spec.UserData == "" {
+		return nil
+	}
+	err := cloudinit.WaitFromBoot(ctx, exec, spec.Name)
+	if errors.Is(err, cloudinit.ErrNotInstalled) {
+		return fmt.Errorf("%w: %s, on the images: server only variants that end in /cloud do", err, spec.Image)
+	}
+	return err
 }
 
 // LaunchError describes a failed launch, and points at disk_gb when that is

@@ -35,6 +35,8 @@ Each backend's tests are skipped unless its variables are set, so you only need 
 ```bash
 ARVM_IT_INCUS_IMAGE=images:ubuntu/24.04 \
 ARVM_IT_INCUS_VM_IMAGE=images:ubuntu/24.04 \
+ARVM_IT_INCUS_CLOUD_IMAGE=images:ubuntu/24.04/cloud \
+ARVM_IT_INCUS_VM_CLOUD_IMAGE=images:ubuntu/24.04/cloud \
 ARVM_IT_LXD_IMAGE=ubuntu:24.04 \
 ARVM_IT_DOCKER_IMAGE=nestybox/ubuntu-jammy-systemd-docker \
 make test-integration
@@ -44,11 +46,12 @@ make test-integration
 
 ### Firecracker
 
-Download Firecracker, a kernel and a root filesystem, and build a test image first:
+Download Firecracker, a kernel and a root filesystem, and build the test images first:
 
 ```bash
 sudo scripts/firecracker-test-assets.sh tmp/firecracker
 docker build -t arvm-fc-test internal/backend/firecracker/testdata
+docker build -t arvm-fc-cloud-init-test --target cloud-init internal/backend/firecracker/testdata
 ```
 
 Then run the tests:
@@ -58,6 +61,7 @@ ARVM_FC_KERNEL=$PWD/tmp/firecracker/vmlinux \
 ARVM_FC_ROOTFS=$PWD/tmp/firecracker/rootfs.ext4 \
 ARVM_FC_BINARY=$PWD/tmp/firecracker/firecracker \
 ARVM_FC_OCI_IMAGE=arvm-fc-test \
+ARVM_FC_CLOUD_INIT_IMAGE=arvm-fc-cloud-init-test \
 make test-integration INTEGRATION_BACKENDS=firecracker
 ```
 

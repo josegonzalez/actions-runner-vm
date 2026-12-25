@@ -117,15 +117,6 @@ func TestNewInvalidSettings(t *testing.T) {
 	}
 }
 
-func TestCloudInitError(t *testing.T) {
-	for code, wantErr := range map[int]bool{0: false, 1: true, 2: false} {
-		err := cloudInitError(&types.ExecResult{ExitCode: code, Stdout: "status: error"})
-		if (err != nil) != wantErr {
-			t.Errorf("Exit code %d: expected error=%v, got %v", code, wantErr, err)
-		}
-	}
-}
-
 func TestRunArgs(t *testing.T) {
 	got := strings.Join(runArgs("machine", "echo", "ready"), " ")
 	if want := "run -m machine -u root echo ready"; got != want {

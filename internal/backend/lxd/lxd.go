@@ -47,7 +47,7 @@ func (b *Backend) Name() string {
 
 // InstanceSettings returns the instance settings that the backend applies.
 func (b *Backend) InstanceSettings() []types.InstanceSetting {
-	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB}
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
 }
 
 func (b *Backend) lxcCmd(ctx context.Context, args ...string) *exec.Cmd {
@@ -85,10 +85,19 @@ func (b *Backend) Initialize(ctx context.Context) error {
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating LXD instance")
 
+	launchConfig, err := lxc.LaunchConfig(spec)
+	if err != nil {
+		return nil, err
+	}
+
 	cmd := b.lxcCmd(ctx, b.launchArgs(spec)...)
+	cmd.Stdin = launchConfig
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, lxc.LaunchError(err, output, spec)
+	}
+	if err := lxc.WaitForUserData(ctx, b.Exec, spec); err != nil {
+		return nil, err
 	}
 
 	return b.Get(ctx, spec.Name)

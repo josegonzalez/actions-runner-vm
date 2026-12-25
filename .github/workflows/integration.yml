@@ -37,7 +37,9 @@ jobs:
         run: sudo bash scripts/firecracker-test-assets.sh "$ASSETS"
 
       - name: Build OCI test image
-        run: docker build -t arvm-fc-test:latest internal/backend/firecracker/testdata
+        run: |
+          docker build -t arvm-fc-test:latest internal/backend/firecracker/testdata
+          docker build -t arvm-fc-cloud-init-test:latest --target cloud-init internal/backend/firecracker/testdata
 
       - name: Build integration tests
         run: go test -c -tags integration -o it.test ./internal/backend/firecracker/
@@ -49,6 +51,7 @@ jobs:
             ARVM_FC_ROOTFS="$ASSETS/rootfs.ext4" \
             ARVM_FC_BINARY="$ASSETS/firecracker" \
             ARVM_FC_OCI_IMAGE=arvm-fc-test:latest \
+            ARVM_FC_CLOUD_INIT_IMAGE=arvm-fc-cloud-init-test:latest \
             ARVM_FC_DATA_DIR="$ASSETS" \
             ARVM_FC_LOG_DIR="$LOGS" \
             PATH="$PATH" \
@@ -128,8 +131,10 @@ jobs:
           sudo \
             ARVM_IT_INCUS_IMAGE=images:ubuntu/24.04 \
             ARVM_IT_INCUS_VM_IMAGE=images:ubuntu/24.04 \
+            ARVM_IT_INCUS_CLOUD_IMAGE=images:ubuntu/24.04/cloud \
+            ARVM_IT_INCUS_VM_CLOUD_IMAGE=images:ubuntu/24.04/cloud \
             PATH="$PATH" \
-            ./it.test -test.v -test.run 'Integration${{ matrix.kind }}$' -test.timeout 30m
+            ./it.test -test.v -test.run 'Integration.*${{ matrix.kind }}$' -test.timeout 30m
 
   lxd:
     runs-on: ubuntu-latest
