@@ -383,7 +383,8 @@ func TestKilledRestore(t *testing.T) {
 	step = func(string) error {
 		if n++; n > at {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
-			select {}
+			// The signal can take a moment. Go would end a process that waits forever
+			time.Sleep(time.Minute)
 		}
 		return nil
 	}
