@@ -29,8 +29,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The errors from here on are not about how the command is used
+	cmd.SilenceUsage = true
 	if err := cfg.Validate(); err != nil {
-		cmd.SilenceUsage = true
 		return fmt.Errorf("invalid config: %w", err)
 	}
 

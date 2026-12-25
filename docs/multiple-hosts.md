@@ -2,7 +2,7 @@
 
 A single arvm server can create runners on several machines, such as a group of Raspberry Pis. Use this when one host cannot run enough jobs at once.
 
-Running one arvm server per host also works, but each then needs its own [`scale_set_prefix`](configuration.md#github), and GitHub decides which one gets a job without knowing how busy the hosts are. A single server sees every host and sends each job to the one with the most room.
+Running one arvm server per host also works, but each then needs its own [`scale_set_prefix`](configuration.md#github), and GitHub decides which one gets a job without knowing how busy the hosts are. A single server sees every host and sends each job to the one with the most room. Each server needs its own database: arvm does not start while another server on the same machine uses its [`database.path`](configuration.md#storage).
 
 If you run one server per host in the same repository or organization:
 

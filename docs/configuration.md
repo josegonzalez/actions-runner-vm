@@ -263,6 +263,9 @@ logging:
 arvm deletes older data when it starts, and then every hour. `0` means the default, and negative values are rejected.
 
 - A job whose completion arvm missed is deleted once its runner is gone and it started longer ago than the job history retention, but at least five days ago. That is how long GitHub lets a job run.
+- Only one server can use a database. `arvm serve` locks a file next to it, such as `state.db.lock`, and exits if another server has the lock. The lock ends with the server, also after a crash. The file stays, and you should not delete it while arvm runs. Commands such as `arvm token create` work while the server runs.
+- If the file system does not support locks, as some network file systems do not, arvm logs a warning and starts. Make sure yourself that no other server uses the database.
+- Any local user who can read the lock file can lock it too, and so keep arvm from starting. Keep the directory of the database private. arvm creates the default one of a user with mode 0700, but not `/var/lib/arvm`, so [set its mode](systemd.md#install-the-service) when you create it.
 - The database file does not shrink when data is deleted, but SQLite reuses the space. To shrink it, stop arvm and run `sqlite3 /var/lib/arvm/state.db VACUUM`, with the path of your database.
 
 ## See also

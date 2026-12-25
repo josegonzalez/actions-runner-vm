@@ -150,6 +150,8 @@ func main() {
 	cfg := config.APIConfig{Listen: listen, Auth: config.AuthConfig{Mode: "optional"}}
 	cfg.Dashboard.Enabled = true
 	srv := api.NewServer(cfg, s, runnerMgr, poolMgr, disp, metrics.New(), log)
+	l, err := srv.Listen()
+	must(err)
 	fmt.Printf("listening on http://%s/\n", listen)
-	must(srv.ListenAndServe())
+	must(srv.Serve(l))
 }
