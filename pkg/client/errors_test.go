@@ -63,6 +63,9 @@ func TestErrors_EveryMethod(t *testing.T) {
 			if name == "DeleteRunner" && tt.status == http.StatusAccepted {
 				want = ErrDeleting.Error()
 			}
+			if name == "CreateToken" && tt.status == http.StatusAccepted {
+				want += ": " + ErrTokenMayExist.Error()
+			}
 			if err := call(context.Background(), New(server.URL, "")); err == nil || err.Error() != want {
 				t.Errorf("%s, %d, %q: expected %q, got %v", name, tt.status, tt.body, want, err)
 			}

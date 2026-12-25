@@ -73,6 +73,10 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 
 	c := client.New(serverURL, apiToken)
 	token, err := c.CreateToken(cmd.Context(), tokenName, tokenScopes, expiresIn)
+	if errors.Is(err, client.ErrTokenMayExist) {
+		cmd.SilenceUsage = true // It would hide the hint
+		return fmt.Errorf("failed to create token: %w; if arvmctl token list shows it, revoke it", err)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to create token: %w", err)
 	}

@@ -262,3 +262,60 @@ func TestTokenCreate_UnprintableAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenCreate_Hint(t *testing.T) {
+	const hint = ": a token may have been created; if arvmctl token list shows it, revoke it"
+	closed := func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) }
+	for _, tt := range []struct {
+		name     string
+		status   int
+		body     string
+		handler  http.HandlerFunc // Instead of an answer
+		mayExist bool
+	}{
+		{"cut off", 201, `{"id":"t1","token":"arvm_se`, nil, true},
+		{"closed", 0, "", closed, true},
+		{"broken end", 201, `{"id":"t1","token":"arvm_secret","expires_at":"soon"}`, nil, true},
+		{"nothing", 201, `{}`, nil, true},
+		{"no token", 201, `{"id":"t1"}`, nil, true},
+		{"proxy", 504, "", nil, true},
+		{"bad request", 400, `{"error":"x"}`, nil, false},
+		{"no valid token", 401, `{"error":"x"}`, nil, false},
+		{"scope", 403, `{"error":"x"}`, nil, false},
+		{"server error", 500, `{"error":"x"}`, nil, false},
+		{"connection refused", 0, "", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := tt.handler
+			if handler == nil {
+				handler = func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tt.status)
+					io.WriteString(w, tt.body)
+				}
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			if tt.name == "connection refused" {
+				server.Close()
+			}
+			oldURL := serverURL
+			serverURL = server.URL
+			defer func() { serverURL = oldURL }()
+
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			cmd.SetOut(&out)
+			err := runTokenCreate(cmd, nil)
+			if err == nil || !strings.HasPrefix(err.Error(), "failed to create token: ") || strings.HasSuffix(err.Error(), hint) != tt.mayExist {
+				t.Errorf("Expected an error with the hint: %t, got %v", tt.mayExist, err)
+			}
+			if out.Len() > 0 {
+				t.Errorf("Expected no output, got %q", out.String())
+			}
+			if cmd.SilenceUsage != tt.mayExist {
+				t.Errorf("Expected the usage to hide no hint, got %t", cmd.SilenceUsage)
+			}
+		})
+	}
+}
