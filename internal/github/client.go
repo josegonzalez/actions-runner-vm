@@ -76,20 +76,31 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		return nil, fmt.Errorf("private key is required")
 	}
 
-	transport, err := ghinstallation.New(&instrumentedTransport{next: rest.Transport, metrics: m}, cfg.AppID, cfg.InstallationID, privateKey)
+	var apiURL *url.URL
+	if cfg.APIURL != "" {
+		apiURL, err = cfg.ParseAPIURL()
+		if err != nil {
+			return nil, err
+		}
+	}
+	checkRedirect := redirectCheck(apiURL)
+
+	// Below the transport that adds the token, so that the limit covers the request
+	// for the token too. That one does not follow redirects.
+	restTransport := &limitedTransport{
+		next:    &instrumentedTransport{next: rest.Transport, metrics: m},
+		applies: func(*http.Request) bool { return true },
+	}
+	transport, err := ghinstallation.New(restTransport, cfg.AppID, cfg.InstallationID, privateKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitHub transport: %w", err)
 	}
 
-	httpClient := &http.Client{Transport: &limitedTransport{next: transport}, Timeout: rest.Timeout, CheckRedirect: checkRedirect}
+	httpClient := &http.Client{Transport: transport, Timeout: rest.Timeout, CheckRedirect: checkRedirect}
 
 	var ghClient *github.Client
-	if cfg.APIURL != "" {
-		// The client only recognizes api.github.com in lowercase
-		apiURL, err := cfg.ParseAPIURL()
-		if err != nil {
-			return nil, err
-		}
+	if apiURL != nil {
+		// The client only recognizes api.github.com in lowercase, as it is here
 		ghClient, err = github.NewClient(httpClient).WithEnterpriseURLs(apiURL.String(), apiURL.String())
 		if err != nil {
 			return nil, fmt.Errorf("failed to create enterprise GitHub client: %w", err)
@@ -117,8 +128,9 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 			CommitSHA: version.Commit,
 		},
 	}, scaleset.WithHTTPClient(&http.Client{
-		Transport: &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m},
-		Timeout:   scaleSetHTTP.Timeout,
+		Transport:     &limitedTransport{next: &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m}, applies: asksForToken},
+		Timeout:       scaleSetHTTP.Timeout,
+		CheckRedirect: checkRedirect,
 	}), scaleset.WithRetry(retryConfig()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create scale set client: %w", err)
@@ -138,12 +150,17 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 // maxRESTAnswer limits how much of an answer of the REST API is read.
 const maxRESTAnswer = 1 << 20
 
-// limitedTransport cuts off answers after maxRESTAnswer.
-type limitedTransport struct{ next http.RoundTripper }
+// limitedTransport cuts off answers after maxRESTAnswer, for requests that the
+// limit applies to.
+type limitedTransport struct {
+	next    http.RoundTripper
+	applies func(*http.Request) bool
+}
 
 func (t *limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	applies := t.applies(r)
 	resp, err := t.next.RoundTrip(r)
-	if resp != nil && resp.Body != nil {
+	if applies && resp != nil && resp.Body != nil {
 		resp.Body = struct {
 			io.Reader
 			io.Closer
@@ -152,19 +169,37 @@ func (t *limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// checkRedirect only follows redirects to the same server, since the transport
-// adds the token to every request. http.Client only removes headers of its own.
-func checkRedirect(r *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
+// asksForToken reports whether the scale set client sends a request to the REST
+// API, which it only asks for tokens. Its other answers, such as messages, have
+// no limit, since they can have many jobs.
+func asksForToken(r *http.Request) bool {
+	switch endpointName(r) {
+	case "access_token", "registration_token", "runner_registration":
+		return true
 	}
-	from, to := via[len(via)-1].URL, r.URL
-	upgrade := from.Scheme == "http" && to.Scheme == "https"
-	if !strings.EqualFold(from.Hostname(), to.Hostname()) ||
-		!upgrade && (from.Scheme != to.Scheme || port(from) != port(to)) {
-		return errors.New("refused a redirect to another server")
+	return false
+}
+
+var errRefusedRedirect = errors.New("refused a redirect to another server")
+
+// redirectCheck returns a function for http.Client that only follows redirects to
+// the same server, since requests have tokens. http.Client itself only removes
+// them for some servers. From http to https, the port can change to the default
+// one or the one of apiURL, which can be nil.
+func redirectCheck(apiURL *url.URL) func(r *http.Request, via []*http.Request) error {
+	return func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		from, to := via[len(via)-1].URL, r.URL
+		same := from.Scheme == to.Scheme && port(from) == port(to)
+		upgrade := from.Scheme == "http" && to.Scheme == "https" &&
+			(port(to) == "443" || apiURL != nil && port(to) == port(apiURL))
+		if !strings.EqualFold(from.Hostname(), to.Hostname()) || !same && !upgrade {
+			return errRefusedRedirect
+		}
+		return nil
 	}
-	return nil
 }
 
 // port returns the port of a URL, also if it is the default one.

@@ -79,6 +79,9 @@ func TestRedirects(t *testing.T) {
 		{"another port", github, "https://api.github.com:8443/x", false},
 		{"http", github, "http://api.github.com/x", false},
 		{"to https", "http://github.example.com/api/v3", "https://github.example.com/api/v3/x", true},
+		{"to https from another port", "http://github.example.com:8080/api/v3", "https://github.example.com/api/v3/x", true},
+		{"to https on the configured port", "http://github.example.com:8080/api/v3", "https://github.example.com:8080/api/v3/x", true},
+		{"to https on another port", "http://github.example.com/api/v3", "https://github.example.com:8443/api/v3/x", false},
 		{"to https elsewhere", "http://github.example.com/api/v3", "https://other.example.com/x", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -115,7 +118,8 @@ func TestRedirects(t *testing.T) {
 	}
 }
 
-func TestCheckRedirect_Loop(t *testing.T) {
+func TestRedirectCheck_Loop(t *testing.T) {
+	checkRedirect := redirectCheck(nil)
 	r := &http.Request{URL: &url.URL{Scheme: "https", Host: "api.github.com"}}
 	if err := checkRedirect(r, slices.Repeat([]*http.Request{r}, 9)); err != nil {
 		t.Errorf("Expected no error, got %v", err)

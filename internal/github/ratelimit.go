@@ -26,10 +26,18 @@ const (
 )
 
 // retryConfig returns how the scale set client repeats requests: as usual, but
-// without long waits. Message sessions use the same configuration.
+// without long waits, and not after a refused redirect. Message sessions use the
+// same configuration.
 func retryConfig() scaleset.RetryConfig {
 	retry := scaleset.DefaultRetryConfig()
 	retry.OnRateLimit = onRateLimit
+	// Another attempt would get the same redirect
+	retry.ShouldRetry = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		if errors.Is(err, errRefusedRedirect) {
+			return false, ctx.Err()
+		}
+		return scaleset.DefaultShouldRetry(ctx, resp, err)
+	}
 	// Status 503 can come with a time as well, but is not a rate limit
 	retry.Backoff = func(waitMin, waitMax time.Duration, attempt int, resp *http.Response) time.Duration {
 		return min(scaleset.DefaultBackoff(waitMin, waitMax, attempt, resp), maxClientWait)
