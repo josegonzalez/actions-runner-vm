@@ -307,14 +307,15 @@ func (d *Dashboard) handlePools(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Dashboard) handleEnablePool(w http.ResponseWriter, r *http.Request) {
-	d.setPool(w, r, true)
+	d.setPool(w, r, d.deps.PoolMgr.Enable, "enable")
 }
 
 func (d *Dashboard) handleDisablePool(w http.ResponseWriter, r *http.Request) {
-	d.setPool(w, r, false)
+	d.setPool(w, r, d.deps.PoolMgr.Disable, "disable")
 }
 
-func (d *Dashboard) setPool(w http.ResponseWriter, r *http.Request, enable bool) {
+// setPool enables or disables a pool with change. verb names that in messages.
+func (d *Dashboard) setPool(w http.ResponseWriter, r *http.Request, change func(name string) error, verb string) {
 	name := mux.Vars(r)["name"]
 	notFound := "Pool " + name + " not found"
 	if d.deps.PoolMgr.Get(name) == nil {
@@ -326,10 +327,6 @@ func (d *Dashboard) setPool(w http.ResponseWriter, r *http.Request, enable bool)
 		return
 	}
 
-	change, verb := d.deps.PoolMgr.Disable, "disable"
-	if enable {
-		change, verb = d.deps.PoolMgr.Enable, "enable"
-	}
 	if err := change(name); err != nil {
 		message := "Failed to " + verb + " pool " + name + ": " + err.Error()
 		if isHTMX(r) {

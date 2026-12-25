@@ -99,3 +99,33 @@ func TestDashboard_FailedActionsHaveNames(t *testing.T) {
 	w = visit(srv, http.MethodGet, "/runners", "", "", func(r *http.Request) { r.AddCookie(flash) })
 	checkBody(t, w, want, "alert-danger")
 }
+
+func TestDashboard_DatabaseErrorsHaveNames(t *testing.T) {
+	srv, s := setupDashboard(t, "none")
+	token, admin := createToken(t, s, store.ScopeAdmin)
+	createRunner(t, s, "r1", "test-pool", "idle")
+
+	check := func(path, back, want string) {
+		t.Helper()
+		w := visit(srv, http.MethodPost, path, admin, "", asHTMX)
+		if got := flashOf(t, w); w.Code != http.StatusInternalServerError || !strings.HasPrefix(got, want) {
+			t.Errorf("%s: expected 500 with %q, got %d, %q", path, want, w.Code, got)
+		}
+		if back != "" {
+			checkStatus(t, visit(srv, http.MethodPost, path, admin, ""), http.StatusSeeOther, back)
+		}
+	}
+
+	// The token must still be found, so only saving it fails
+	if _, err := s.DB().Exec("CREATE TRIGGER full BEFORE UPDATE OF revoked ON api_tokens BEGIN SELECT RAISE(FAIL, 'disk full'); END"); err != nil {
+		t.Fatal(err)
+	}
+	check("/tokens/"+token.ID+"/revoke", "/tokens", "Failed to revoke token "+token.ID+": ")
+
+	s.Close()
+	admin = "" // Not needed for the others, and cannot be checked anymore
+	check("/runners/r1/delete", "/runners", "Failed to delete runner r1: failed to load runner r1: ")
+	for _, verb := range []string{"enable", "disable"} {
+		check("/pools/test-pool/"+verb, "", "failed to count the runners of pool test-pool: ")
+	}
+}
