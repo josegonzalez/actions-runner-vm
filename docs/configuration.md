@@ -156,6 +156,8 @@ github:
 
 **Several arvm servers:** give each server in the same scope its own `scale_set_prefix`. With the same prefix and labels they use the same scale set, which only accepts one connection, and all but one server receive no jobs.
 
+**Changing the prefix or a pool's labels:** arvm then creates new scale sets, and jobs that wait for the old ones no longer run. Let queued jobs finish first, and [delete the old scale sets](command-reference.md#unused-scale-sets) afterwards.
+
 **GitHub Enterprise Server:** pools with more than one label need version 3.18 or later. Versions 3.18 to 3.20 also need a [feature flag](https://github.com/actions/scaleset#github-enterprise-server).
 
 ### Changing the server

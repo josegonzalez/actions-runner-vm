@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -165,27 +164,16 @@ func scaleSetName(prefix string, g pool.Group) string {
 // warnUnused logs scale sets that no pool uses anymore. GitHub may still assign
 // jobs to them, which then never run.
 func (l *Listener) warnUnused(ctx context.Context) {
-	sets, err := l.api.ListRunnerScaleSets(ctx, defaultRunnerGroupID)
+	sets, err := unusedScaleSets(ctx, l.api, l.prefix, l.groups)
 	if err != nil {
 		if ctx.Err() == nil {
 			l.log.Warn().Err(err).Msg("Failed to look for unused scale sets")
 		}
 		return
 	}
-
-	used := make(map[string]bool)
-	for _, g := range l.groups {
-		used[scaleSetName(l.prefix, g)] = true
-	}
 	for _, set := range sets {
-		if strings.HasPrefix(set.Name, l.prefix+"-") && !used[set.Name] {
-			labels := make([]string, 0, len(set.Labels))
-			for _, label := range set.Labels {
-				labels = append(labels, label.Name)
-			}
-			l.log.Warn().Str("scale_set", set.Name).Strs("labels", labels).
-				Msg("No pool uses this scale set, delete it on GitHub if no other arvm does")
-		}
+		l.log.Warn().Str("scale_set", set.Name).Strs("labels", labelNames(set)).
+			Msg("No pool uses this scale set. If no other arvm server does, delete it with: arvm scale-set prune")
 	}
 }
 
