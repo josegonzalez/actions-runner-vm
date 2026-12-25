@@ -20,6 +20,8 @@ import (
 var apiRouteScopes = map[string]string{
 	"GET /health":                       scopePublic,
 	"GET /api/v1/health":                scopePublic,
+	"GET /ready":                        scopePublic,
+	"GET /api/v1/ready":                 scopePublic,
 	"GET /api/v1/runners":               store.ScopeRead,
 	"GET /api/v1/runners/{id}":          store.ScopeRead,
 	"DELETE /api/v1/runners/{id}":       store.ScopeWrite,

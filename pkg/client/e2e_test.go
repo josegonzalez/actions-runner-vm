@@ -253,7 +253,9 @@ func TestEndToEnd(t *testing.T) {
 	}, log)
 	disp := dispatcher.New(10, runnerMgr, poolMgr, log)
 	listener := github.NewListener(ghClient, "arvm", poolMgr.Groups(), disp, runnerMgr, log)
-	server := httptest.NewServer(api.NewServer(config.APIConfig{Auth: config.AuthConfig{Mode: "required"}}, s, runnerMgr, poolMgr, disp, m, log).Handler())
+	apiServer := api.NewServer(config.APIConfig{Auth: config.AuthConfig{Mode: "required"}}, s, runnerMgr, poolMgr, disp, m, log)
+	apiServer.WatchGitHub(listener.LastResponse)
+	server := httptest.NewServer(apiServer.Handler())
 	t.Cleanup(server.Close)
 
 	// Create a token for monitoring with the first token of the server
@@ -304,6 +306,9 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// Start a runner for the first of two jobs. The pool has no room for both.
+	if ready, err := reader.Ready(ctx); ready || err != nil {
+		t.Errorf("Expected not to be ready before the start, got %t and %v", ready, err)
+	}
 	if err := listener.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -314,6 +319,12 @@ func TestEndToEnd(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("Timed out waiting for a runner")
 	}
+	eventually(t, "the server to be ready", func() error {
+		if ready, err := reader.Ready(ctx); !ready || err != nil {
+			return fmt.Errorf("got %t and %v", ready, err)
+		}
+		return nil
+	})
 	gh.send(1, []string{"JobAvailable", "JobStarted"}, name, 2, 1)
 
 	var r client.Runner

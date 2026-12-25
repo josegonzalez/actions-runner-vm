@@ -49,7 +49,9 @@ type Deps struct {
 	// CheckHost returns why a request without a session is rejected because of
 	// the name in its Host header, or "" if it is not
 	CheckHost func(*http.Request) string
-	Log       *logging.Logger
+	// Ready reports whether GitHub answers
+	Ready func() bool
+	Log   *logging.Logger
 }
 
 // Dashboard serves the dashboard's pages and assets.

@@ -75,6 +75,7 @@ type Listener struct {
 	log        *logging.Logger
 	newRunners *rateLimit // For the JIT configs of all scale sets
 	changed    sync.Map   // Names of the scale sets that disableUpdates tried to change
+	responses  *responses
 
 	convergeInterval time.Duration
 	minBackoff       time.Duration
@@ -104,6 +105,7 @@ func newListener(api scaleSetAPI, prefix string, groups []pool.Group, d Dispatch
 		jobs:             jobs,
 		log:              log,
 		newRunners:       newRateLimit("new runners", log),
+		responses:        newResponses(len(groups)),
 		convergeInterval: 10 * time.Second,
 		minBackoff:       5 * time.Second,
 		maxBackoff:       5 * time.Minute,
@@ -121,12 +123,12 @@ func (l *Listener) Start(ctx context.Context) error {
 
 	listenCtx, cancel := context.WithCancel(ctx)
 	l.cancel = cancel
-	for _, g := range l.groups {
+	for i, g := range l.groups {
 		l.wg.Add(1)
 		go func() {
 			defer l.wg.Done()
 			// Runners keep provisioning with ctx when only the listener stops
-			l.run(listenCtx, ctx, g)
+			l.run(listenCtx, ctx, g, func() { l.responses.add(i) })
 		}()
 	}
 	l.wg.Add(1)
@@ -177,12 +179,46 @@ func (l *Listener) warnUnused(ctx context.Context) {
 	}
 }
 
-// run listens for a group's jobs, reconnecting until ctx is done.
-func (l *Listener) run(ctx, runnerCtx context.Context, g pool.Group) {
+// LastResponse returns when GitHub last answered for the scale set for which that
+// is the longest ago. It is zero until GitHub has answered for all of them, and ok
+// is false if there are none.
+func (l *Listener) LastResponse() (last time.Time, ok bool) {
+	return l.responses.oldest()
+}
+
+// responses has the time of the last answer for each scale set. Only a new
+// session and its messages count, not errors such as a rate limit.
+type responses struct {
+	mu    sync.Mutex
+	times []time.Time
+}
+
+func newResponses(scaleSets int) *responses {
+	return &responses{times: make([]time.Time, scaleSets)}
+}
+
+func (r *responses) add(i int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.times[i] = time.Now()
+}
+
+func (r *responses) oldest() (last time.Time, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.times) == 0 {
+		return time.Time{}, false
+	}
+	return slices.MinFunc(r.times, time.Time.Compare), true
+}
+
+// run listens for a group's jobs, reconnecting until ctx is done. It calls
+// answered each time that GitHub answers.
+func (l *Listener) run(ctx, runnerCtx context.Context, g pool.Group, answered func()) {
 	backoff := l.minBackoff
 	for {
 		started := time.Now()
-		err := l.listen(ctx, runnerCtx, g)
+		err := l.listen(ctx, runnerCtx, g, answered)
 		if ctx.Err() != nil {
 			return
 		}
@@ -219,7 +255,7 @@ func retryWait(err error, backoff time.Duration) time.Duration {
 
 // listen opens a session for the group's scale set and handles its messages
 // until an error occurs.
-func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group) error {
+func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answered func()) error {
 	set, err := l.ensureScaleSet(ctx, g)
 	if err != nil {
 		return err
@@ -252,6 +288,7 @@ func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group) error {
 		dispatcher: l.dispatcher,
 		jobs:       l.jobs,
 		runnerCtx:  runnerCtx,
+		answered:   answered,
 		setMax:     messages.SetMaxRunners,
 		newRunners: l.newRunners,
 		log:        l.log,
@@ -357,6 +394,7 @@ type scaler struct {
 	jobs       JobTracker
 	jit        types.JITConfigurer
 	runnerCtx  context.Context
+	answered   func() // Called for a new session and each answer to a request for messages
 	setMax     func(int)
 	newRunners *rateLimit
 	log        *logging.Logger
@@ -370,6 +408,7 @@ var _ listener.Scaler = (*scaler)(nil)
 // Scale handles a message. Messages are delivered again after an error, so each
 // step can be repeated.
 func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
+	s.answered()
 	if msg == nil {
 		return nil
 	}

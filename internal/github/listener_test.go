@@ -301,7 +301,7 @@ func TestListenerReconnects(t *testing.T) {
 
 func TestScaleReturnsTrackerErrors(t *testing.T) {
 	jobs := &fakeJobs{err: errors.New("database is locked")}
-	s := &scaler{group: testGroup, dispatcher: &fakeDispatcher{}, jobs: jobs, setMax: func(int) {}, newRunners: newRateLimit("new runners", logging.New("error")), log: logging.New("error")}
+	s := &scaler{group: testGroup, dispatcher: &fakeDispatcher{}, jobs: jobs, setMax: func(int) {}, answered: func() {}, newRunners: newRateLimit("new runners", logging.New("error")), log: logging.New("error")}
 	// The message has to be delivered again
 	err := s.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{}}})
 	if !errors.Is(err, jobs.err) {
@@ -329,7 +329,7 @@ func TestScaleUpdatesRunnersAndDemandTogether(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d, jobs := &fakeDispatcher{}, &fakeJobs{}
 			s := &scaler{
-				group: testGroup, dispatcher: d, jobs: jobs, setMax: func(int) {}, newRunners: newRateLimit("new runners", logging.New("error")), log: logging.New("error"),
+				group: testGroup, dispatcher: d, jobs: jobs, setMax: func(int) {}, answered: func() {}, newRunners: newRateLimit("new runners", logging.New("error")), log: logging.New("error"),
 				demand: &dispatcher.Demand{Assigned: 1},
 			}
 			done := make(chan struct{})
@@ -374,7 +374,7 @@ func TestScaleStopsCreatingRunnersAfterAnError(t *testing.T) {
 			d := &fakeDispatcher{}
 			s := &scaler{
 				group: testGroup, session: &fakeSession{acquire: failed}, dispatcher: d, jobs: &fakeJobs{err: failed},
-				setMax: func(int) {}, newRunners: newRateLimit("new runners", logging.New("error")), log: logging.New("error"), demand: &dispatcher.Demand{Assigned: 1},
+				setMax: func(int) {}, answered: func() {}, newRunners: newRateLimit("new runners", logging.New("error")), log: logging.New("error"), demand: &dispatcher.Demand{Assigned: 1},
 			}
 			tt.msg.Statistics = &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 2}
 			if err := s.Scale(context.Background(), tt.msg); !errors.Is(err, failed) {

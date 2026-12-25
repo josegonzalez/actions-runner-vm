@@ -26,6 +26,8 @@ var (
 		"Jobs that GitHub has assigned to arvm and that wait for a runner.", nil, nil)
 	activeJobsDesc = prometheus.NewDesc("arvm_active_jobs",
 		"Jobs that are running.", nil, nil)
+	lastResponseDesc = prometheus.NewDesc("arvm_github_last_response_timestamp_seconds",
+		"When GitHub last answered for the scale set for which that is the longest ago, or 0 before it answered for all.", nil, nil)
 )
 
 // stateCollector reads the current state when Prometheus asks for it, so that
@@ -34,10 +36,12 @@ type stateCollector struct {
 	store      *store.Store
 	poolMgr    *pool.Manager
 	dispatcher *dispatcher.Dispatcher
+	// lastResponse returns false if there are no GitHub pools
+	lastResponse func() (last time.Time, ok bool)
 }
 
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{runnersDesc, poolMaxRunnersDesc, poolEnabledDesc, queueSizeDesc, activeJobsDesc} {
+	for _, desc := range []*prometheus.Desc{runnersDesc, poolMaxRunnersDesc, poolEnabledDesc, queueSizeDesc, activeJobsDesc, lastResponseDesc} {
 		ch <- desc
 	}
 }
@@ -49,6 +53,13 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 	sum, err := dashboard.Overview(c.dispatcher, c.poolMgr, c.store)
 	gauge(queueSizeDesc, sum.QueueSize)
 	gauge(activeJobsDesc, sum.ActiveJobs)
+	if last, ok := c.lastResponse(); ok {
+		seconds := 0.0
+		if !last.IsZero() {
+			seconds = float64(last.UnixMilli()) / 1000
+		}
+		ch <- prometheus.MustNewConstMetric(lastResponseDesc, prometheus.GaugeValue, seconds)
+	}
 
 	for _, p := range sum.Pools {
 		enabled := 0
