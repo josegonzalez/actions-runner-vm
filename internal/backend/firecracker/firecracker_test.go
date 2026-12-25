@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net"
@@ -1119,5 +1120,75 @@ func TestInjectFilesUnmounts(t *testing.T) {
 				t.Errorf("Expected umount to run, got %v", err)
 			}
 		})
+	}
+}
+
+// An instance whose disk is still mounted is only deleted once it no longer is.
+func TestDeleteUnmounts(t *testing.T) {
+	// The file stands in for the mount, since it also keeps the directory from being
+	// removed
+	const unmount = `for mnt; do :; done; rm "$mnt/guest-file"`
+	for name, tc := range map[string]struct {
+		umount  string
+		want    string // Commands
+		deleted bool
+	}{
+		"works": {unmount, "umount mnt\n", true},
+		"busy":  {`[ "$1" = -l ] || exit 32; ` + unmount, "umount mnt\numount -l mnt\n", true},
+		"hangs": {`[ "$1" = -l ] || exec sleep 60; ` + unmount, "umount mnt\numount -l mnt\n", true},
+		"fails": {"exit 32", "umount mnt\numount -l mnt\n", false},
+		"lies":  {"exit 0", "umount mnt\n", false},
+	} {
+		for _, meta := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s meta=%v", name, meta), func(t *testing.T) {
+				dir := standIn(t, map[string]string{
+					"umount": `for arg; do [ "$arg" = -l ] && lazy="-l "; done; echo "umount ${lazy}mnt" >>"$dir/calls"; ` + tc.umount,
+					"ip":     "exit 0",
+				})
+				b := newTestBackend(t)
+				b.cleanupLimit = time.Second
+				mnt := mountPoint(b.instanceDir("vm"))
+				if meta {
+					writeTestMeta(t, b, "vm", 0)
+				}
+				if err := os.MkdirAll(mnt, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(mnt, "guest-file"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				soon(t, func() {
+					if err := b.Delete(context.Background(), "vm", true); (err == nil) != tc.deleted {
+						t.Errorf("Expected deleted=%v, got %v", tc.deleted, err)
+					}
+				})
+				if calls, err := os.ReadFile(filepath.Join(dir, "calls")); err != nil || string(calls) != tc.want {
+					t.Errorf("Expected %q, got %q, %v", tc.want, calls, err)
+				}
+				_, err := b.Get(context.Background(), "vm")
+				if errors.Is(err, types.ErrInstanceNotFound) != tc.deleted {
+					t.Errorf("Expected deleted=%v, got %v", tc.deleted, err)
+				}
+				if _, err := os.Stat(filepath.Join(mnt, "guest-file")); (err == nil) == tc.deleted {
+					t.Errorf("Expected files behind a mount to be kept, got %v", err)
+				}
+			})
+		}
+	}
+}
+
+// An empty mount point needs no umount, since nothing is mounted there.
+func TestDeleteWithoutMount(t *testing.T) {
+	dir := standIn(t, map[string]string{"umount": `touch "$dir/called"`, "ip": "exit 0"})
+	b := newTestBackend(t)
+	writeTestMeta(t, b, "vm", 0)
+	if err := os.Mkdir(mountPoint(b.instanceDir("vm")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Delete(context.Background(), "vm", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "called")); err == nil {
+		t.Error("Expected umount not to run")
 	}
 }

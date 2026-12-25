@@ -116,7 +116,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 
 Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. Each attempt may take 5 minutes, and counts as failed after that. An instance that is still being created is deleted as soon as it runs, or once its creation has ended.
 
-If creating an instance is stopped at its time limit, the backend may still go on with it, for example with the download of an image. If the instance does not exist by then, arvm keeps looking for it for 30 minutes, or until arvm is restarted. Until then, its runner stays listed and counts towards the limits.
+If creating an instance is stopped at its time limit, the backend may still go on with it, for example with the download of an image. If the instance does not exist by then, arvm keeps looking for it for 30 minutes, or until arvm is restarted. Until then, its runner stays listed and counts towards the limits. This does not apply to Firecracker, which creates its VMs without a server.
 
 ### After a change of the GitHub server
 

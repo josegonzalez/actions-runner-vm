@@ -525,11 +525,14 @@ func (m *Manager) instanceCreated(id string, err error) error {
 
 // limitError returns the error to report for a step that failed with err. The step
 // ran with limited, which is ctx with a time limit. If it reached the limit, the
-// error says so, since a command that was stopped does not.
-func limitError(ctx, limited context.Context, limit time.Duration, err error) error {
+// error says so, since a command that was stopped does not. The log keeps err, which
+// can say more about what took so long.
+func (m *Manager) limitError(ctx, limited context.Context, limit time.Duration, id string, err error) error {
 	if err == nil || ctx.Err() != nil || !errors.Is(limited.Err(), context.DeadlineExceeded) {
 		return err
 	}
+	m.log.Warn().Str("error", cleanOutput(err.Error(), m.jitConfig(id))).Str("runner", id).Stringer("limit", limit).
+		Msg("Stopped a step at its time limit")
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("took longer than %s", limit)
 	}
@@ -569,14 +572,14 @@ func (m *Manager) createInstance(ctx context.Context, b types.Backend, id, name 
 	}
 	instance, err := b.Create(creating, spec)
 	if err = m.instanceCreated(id, err); err != nil {
-		return nil, fmt.Errorf("failed to create instance: %w", limitError(ctx, limited, m.limits.create, err))
+		return nil, fmt.Errorf("failed to create instance: %w", m.limitError(ctx, limited, m.limits.create, id, err))
 	}
 
 	ready, cancelReady := context.WithTimeout(limited, m.limits.ready)
 	defer cancelReady()
 	if err := b.WaitForReady(ready, instance.ID, m.limits.ready); err != nil {
-		err = limitError(limited, ready, m.limits.ready, err)
-		return nil, fmt.Errorf("instance not ready: %w", limitError(ctx, limited, m.limits.create, err))
+		err = m.limitError(limited, ready, m.limits.ready, id, err)
+		return nil, fmt.Errorf("instance not ready: %w", m.limitError(ctx, limited, m.limits.create, id, err))
 	}
 	return instance, nil
 }
@@ -611,14 +614,15 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 
 	limited, cancel := context.WithTimeout(ctx, m.limits.install)
 	defer cancel()
-	limit := func(err error) error { return limitError(ctx, limited, m.limits.install, err) }
+	limit := func(err error) error { return m.limitError(ctx, limited, m.limits.install, id, err) }
 	logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
 	if err := m.installRunner(limited, b, instance.ID, p.Instance.Nested, false, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", limit(err))
 	}
 
 	// Register last, since GitHub expects the runner to connect soon after
-	jitConfig, err := jit(limited, name)
+	// The client can wait for another request without looking at the context
+	jitConfig, err := bounded(limited, m.limits.install, func(ctx context.Context) (*types.JITConfig, error) { return jit(ctx, name) })
 	if err != nil {
 		return fmt.Errorf("failed to register runner: %w", limit(err))
 	}

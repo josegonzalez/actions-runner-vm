@@ -197,9 +197,13 @@ func (b *Backend) InstanceSettings() []types.InstanceSetting {
 	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
 }
 
+// CreatesLocally reports that all steps of Create run on this host and end with it.
+func (b *Backend) CreatesLocally() bool { return true }
+
 func (b *Backend) keyPath() string      { return filepath.Join(b.dataDir, "id_ed25519") }
 func (b *Backend) imagesDir() string    { return filepath.Join(b.dataDir, "images") }
 func (b *Backend) instancesDir() string { return filepath.Join(b.dataDir, "instances") }
+func mountPoint(dir string) string      { return filepath.Join(dir, "mnt") }
 func (b *Backend) instanceDir(n string) string {
 	return filepath.Join(b.instancesDir(), n)
 }
@@ -646,7 +650,7 @@ func (b *Backend) injectFiles(ctx context.Context, dir, rootfs string, spec type
 		return err
 	}
 
-	mnt := filepath.Join(dir, "mnt")
+	mnt := mountPoint(dir)
 	if err := os.Mkdir(mnt, 0o700); err != nil {
 		return fmt.Errorf("failed to create mount point: %w", err)
 	}
@@ -962,8 +966,33 @@ func (b *Backend) remove(ctx context.Context, id string) error {
 			return err
 		}
 	}
+	if err := b.unmount(ctx, mountPoint(dir)); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("failed to remove instance: %w", err)
+	}
+	return nil
+}
+
+// unmount removes the mount point that a creation leaves behind if it cannot
+// unmount the VM's disk. It fails while something is mounted there, so that no
+// files are deleted through the mount.
+func (b *Backend) unmount(ctx context.Context, mnt string) error {
+	// A directory with a mount cannot be removed
+	if err := os.Remove(mnt); err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	umountCtx, cancel := context.WithTimeout(ctx, b.cleanupLimit/2)
+	defer cancel()
+	if err := run(umountCtx, "umount", mnt); err != nil {
+		b.log.Warn().Err(err).Str("path", mnt).Msg("Failed to unmount a disk, detaching it instead")
+		if err := run(ctx, "umount", "-l", mnt); err != nil {
+			return fmt.Errorf("failed to detach rootfs: %w", err)
+		}
+	}
+	if err := os.Remove(mnt); err != nil {
+		return fmt.Errorf("failed to remove mount point: %w", err)
 	}
 	return nil
 }

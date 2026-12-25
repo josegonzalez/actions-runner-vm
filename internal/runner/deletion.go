@@ -187,7 +187,7 @@ func (m *Manager) deleteRunning(ctx context.Context, r *store.Runner, slots *del
 	if err != nil {
 		return false
 	}
-	err = m.limitedDeletion(ctx, slots, func(ctx context.Context) error {
+	err = m.limitedDeletion(ctx, r.ID, slots, func(ctx context.Context) error {
 		instance, err := b.Get(ctx, r.InstanceID.String)
 		if err != nil {
 			return err
@@ -203,13 +203,13 @@ func (m *Manager) deleteRunning(ctx context.Context, r *store.Runner, slots *del
 	return err == nil
 }
 
-// limitedDeletion runs f, which deletes an instance, with a time limit. Waiting for
-// a slot does not count.
-func (m *Manager) limitedDeletion(ctx context.Context, slots *deleteSlots, f func(ctx context.Context) error) error {
+// limitedDeletion runs f, which deletes the instance of a runner, with a time limit.
+// Waiting for a slot does not count.
+func (m *Manager) limitedDeletion(ctx context.Context, id string, slots *deleteSlots, f func(ctx context.Context) error) error {
 	return withSlot(ctx, slots.deletions, func() error {
 		limited, cancel := context.WithTimeout(ctx, m.limits.remove)
 		defer cancel()
-		return limitError(ctx, limited, m.limits.remove, f(limited))
+		return m.limitError(ctx, limited, m.limits.remove, id, f(limited))
 	})
 }
 
@@ -313,8 +313,8 @@ func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *de
 			return err
 		}
 	}
-	return m.limitedDeletion(ctx, slots, func(ctx context.Context) error {
-		if m.instanceMayAppear(r.ID) {
+	return m.limitedDeletion(ctx, r.ID, slots, func(ctx context.Context) error {
+		if m.instanceMayAppear(b, r.ID) {
 			// Some backends also succeed in deleting an instance that does not exist
 			if _, err := b.Get(ctx, name); errors.Is(err, types.ErrInstanceNotFound) {
 				return errMayAppear
@@ -328,7 +328,10 @@ func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *de
 
 // instanceMayAppear reports whether the creation of a runner's instance was stopped
 // at a limit a short time ago, so that the instance can still appear.
-func (m *Manager) instanceMayAppear(id string) bool {
+func (m *Manager) instanceMayAppear(b types.Backend, id string) bool {
+	if local, ok := b.(types.LocalCreator); ok && local.CreatesLocally() {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	stopped, ok := m.mayAppear[id]

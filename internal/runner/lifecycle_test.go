@@ -30,8 +30,9 @@ type fakeBackend struct {
 	execs     []execCall
 	deleted   []string
 	createErr error
-	getErr    error                // Answers Get. Without it, the instance exists until it is deleted
-	getStatus types.InstanceStatus // Running by default
+	getErr    error                                // Answers Get. Without it, the instance exists until it is deleted
+	onGet     func() (types.InstanceStatus, error) // Replaces the status and getErr
+	local     bool                                 // Whether instances are created locally
 	onStart   func()
 	onConsole func()
 	onDelete  func(ctx context.Context, id string) error
@@ -88,15 +89,17 @@ func (l *callLog) count(call string) int {
 }
 
 func (v backendView) Get(ctx context.Context, id string) (*types.Instance, error) {
+	if v.f.onGet != nil {
+		status, err := v.f.onGet()
+		return &types.Instance{ID: id, Status: status}, err
+	}
 	if v.f.getErr != nil {
 		return nil, v.f.getErr
 	}
-	instance, err := v.f.instance.Get(ctx, id)
-	if err == nil && v.f.getStatus != "" {
-		instance.Status = v.f.getStatus
-	}
-	return instance, err
+	return v.f.instance.Get(ctx, id)
 }
+
+func (v backendView) CreatesLocally() bool { return v.f.local }
 
 func (v backendView) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	if v.f.createErr != nil {

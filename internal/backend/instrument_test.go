@@ -46,6 +46,24 @@ func (b *stubBackend) GetLogs(context.Context, string, time.Time) (io.ReadCloser
 }
 func (b *stubBackend) CopyFile(context.Context, string, io.Reader, string, int) error { return b.err }
 
+// stubLocal is a stubBackend that creates instances without a server.
+type stubLocal struct{ *stubBackend }
+
+func (stubLocal) CreatesLocally() bool { return true }
+
+func TestInstrumentCreatesLocally(t *testing.T) {
+	stub := &stubBackend{}
+	for name, tc := range map[string]struct {
+		b    types.Backend
+		want bool
+	}{"local": {stubLocal{stub}, true}, "server": {stub, false}, "cloner": {stubCloner{stub}, false}} {
+		local, ok := Instrument(tc.b, metrics.New()).(types.LocalCreator)
+		if !ok || local.CreatesLocally() != tc.want {
+			t.Errorf("%s: expected %v, got %v", name, tc.want, !tc.want)
+		}
+	}
+}
+
 // stubCloner is a stubBackend that supports cloning.
 type stubCloner struct{ *stubBackend }
 

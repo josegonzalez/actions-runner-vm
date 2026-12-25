@@ -119,22 +119,23 @@ func TestSetupLimits(t *testing.T) {
 
 // An error with another cause keeps its text.
 func TestLimitError(t *testing.T) {
+	m := newTracked(t).m
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ended, cancelEnded := context.WithTimeout(ctx, 0)
 	defer cancelEnded()
 	<-ended.Done()
-	if err := limitError(ctx, ctx, time.Second, errTest); err != errTest {
+	if err := m.limitError(ctx, ctx, time.Second, "r1", errTest); err != errTest {
 		t.Errorf("Expected the error before the limit, got %v", err)
 	}
-	if err := limitError(ctx, ended, time.Second, nil); err != nil {
+	if err := m.limitError(ctx, ended, time.Second, "r1", nil); err != nil {
 		t.Errorf("Expected success at the limit to count, got %v", err)
 	}
-	if err := limitError(ctx, ended, time.Second, errTest); !errors.Is(err, errTest) || !strings.HasPrefix(err.Error(), "took longer than 1s: ") {
+	if err := m.limitError(ctx, ended, time.Second, "r1", errTest); !errors.Is(err, errTest) || !strings.HasPrefix(err.Error(), "took longer than 1s: ") {
 		t.Errorf("Expected the limit and the error, got %v", err)
 	}
 	cancel()
-	if err := limitError(ctx, ended, time.Second, errTest); err != errTest {
+	if err := m.limitError(ctx, ended, time.Second, "r1", errTest); err != errTest {
 		t.Errorf("Expected the error if arvm stops, got %v", err)
 	}
 }
@@ -403,7 +404,7 @@ func TestDeleteBeforeInstanceRuns(t *testing.T) {
 			tt := newTracked(t)
 			tt.m.earlyDeleteInterval = time.Millisecond
 			if exists {
-				tt.b.getStatus = types.StatusStarting
+				tt.b.onGet = func() (types.InstanceStatus, error) { return types.StatusStarting, nil }
 			} else {
 				tt.b.getErr = types.ErrInstanceNotFound
 			}
@@ -517,5 +518,145 @@ func TestCloneAppearsAfterLimit(t *testing.T) {
 	bt.m.wg.Wait()
 	if bt.b.has(clone) {
 		t.Error("Expected the late clone to be deleted")
+	}
+}
+
+// The usual case: the instance runs some time after its runner was deleted.
+func TestDeleteOnceInstanceRuns(t *testing.T) {
+	tt := newTracked(t)
+	tt.m.earlyDeleteInterval = time.Millisecond
+	looks := 0
+	tt.b.onGet = func() (types.InstanceStatus, error) {
+		if looks++; looks < 4 {
+			return types.StatusStarting, nil
+		}
+		return types.StatusRunning, nil
+	}
+	tt.b.onCreate = func(ctx context.Context, name string) error {
+		r, _ := tt.s.GetRunnerByName(name)
+		if _, err := tt.m.startDelete(r.ID); err != nil {
+			t.Error(err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(20 * time.Second):
+			t.Error("Expected the creation to be canceled once the instance runs")
+		}
+		return ctx.Err()
+	}
+	id := tt.start()
+	tt.m.wg.Wait()
+	tt.wantGone(id)
+	if n := tt.b.calls.count("delete"); n < 2 {
+		t.Errorf("Expected another deletion after the creation, got %d", n)
+	}
+}
+
+// Deletions during a creation do not get more places than others.
+func TestEarlyDeletionWaitsForSlot(t *testing.T) {
+	tt := newTracked(t)
+	tt.b.onGet = func() (types.InstanceStatus, error) { return types.StatusRunning, nil }
+	release := make(chan struct{})
+	tt.b.onDelete = func(context.Context, string) error { <-release; return nil }
+	for i := range deletionsPerBackend {
+		id := fmt.Sprintf("r%d", i)
+		tt.add(id, StateIdle, false, 0)
+		if _, err := tt.s.DB().Exec("UPDATE runners SET backend_type = 'test-backend' WHERE id = ?", id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tt.m.startDelete(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool { return tt.b.calls.count("delete") == deletionsPerBackend })
+	tt.b.onCreate = func(ctx context.Context, name string) error {
+		r, _ := tt.s.GetRunnerByName(name)
+		if _, err := tt.m.startDelete(r.ID); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		tt.wantCalls("delete", deletionsPerBackend)
+		close(release)
+		return hang(ctx) // Until the early deletion
+	}
+	id := tt.start()
+	tt.m.wg.Wait()
+	tt.wantGone(id)
+}
+
+// Looking for an instance that may still appear is repeated as often as deletions.
+func TestLookingForLateInstanceIsDelayed(t *testing.T) {
+	tt := newTracked(t)
+	looks := 0
+	tt.b.onGet = func() (types.InstanceStatus, error) { looks++; return "", types.ErrInstanceNotFound }
+	tt.add("r1", StateFailed, false, 6*time.Minute)
+	tt.m.mayAppear["r1"] = time.Now()
+	tt.check()
+	tt.check()
+	if looks != 1 {
+		t.Errorf("Expected the second check to wait, got %d attempts", looks)
+	}
+	tt.want("r1", StateFailed, true)
+}
+
+// Nothing can appear late if instances are created without a server.
+func TestLocalCreationReachesLimit(t *testing.T) {
+	tt := newTracked(t)
+	tt.m.limits.create = 50 * time.Millisecond
+	tt.b.local = true
+	tt.b.onCreate = func(ctx context.Context, _ string) error { return hang(ctx) }
+	tt.b.getErr = types.ErrInstanceNotFound
+	id := tt.start()
+	tt.m.wg.Wait()
+	tt.want(id, StateFailed, false)
+}
+
+// The client can block without looking at its context. What it returns later is
+// dropped.
+func TestRegistrationIgnoresContext(t *testing.T) {
+	tt := newTracked(t)
+	tt.m.limits.install = 50 * time.Millisecond
+	release, returned := make(chan struct{}), make(chan struct{})
+	id, err := tt.m.CreateRunner(context.Background(), "test-pool", func(context.Context, string) (*types.JITConfig, error) {
+		defer close(returned)
+		<-release
+		return &types.JITConfig{RunnerID: 42, Encoded: "secret"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); tt.m.wg.Wait() }()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Error("Expected the runner to fail at its limit")
+	}
+	close(release)
+	<-returned
+	<-ended
+	tt.want(id, StateFailed, false)
+	tt.wantMessage(id, "failed to register runner: took longer than 50ms")
+	if r := tt.m.Get(id); r.GitHubRunnerID != 0 || tt.m.jitConfig(id) != "" {
+		t.Errorf("Expected the late configuration to be dropped, got %+v", r)
+	}
+}
+
+// The log says what hung, without secrets.
+func TestLimitKeepsErrorInLog(t *testing.T) {
+	tt := newTracked(t)
+	tt.m.limits.install = 50 * time.Millisecond
+	tt.answer(types.RemovalDone, nil)
+	tt.b.onExec = func(ctx context.Context, script string) error {
+		if script == startScript {
+			return fmt.Errorf("output: secret: %w", hang(ctx))
+		}
+		return nil
+	}
+	id := tt.start()
+	tt.m.wg.Wait()
+	tt.wantMessage(id, "failed to start runner: took longer than 50ms")
+	if log := tt.log.String(); !strings.Contains(log, "start script failed: output: ******: signal: killed") || strings.Contains(log, "secret") {
+		t.Errorf("Expected the masked error in the log, got %s", log)
 	}
 }
