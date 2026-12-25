@@ -68,3 +68,19 @@ func Parse(s string) (time.Duration, error) {
 	}
 	return d + time.Duration(dayLength), nil
 }
+
+// ParseLifetime parses how long something is valid, which must be above zero.
+// An empty string means that it has no end, for which it returns 0.
+func ParseLifetime(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	d, err := Parse(s)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("invalid duration %q: must be above zero", s)
+	}
+	return d, nil
+}

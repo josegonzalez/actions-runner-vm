@@ -135,11 +135,11 @@ func main() {
 		must(s.UpdateJob(j))
 	}
 
-	_, admin, err := s.CreateToken("ops-laptop", []string{"admin"})
+	_, admin, err := s.CreateToken("ops-laptop", []string{"admin"}, 0)
 	must(err)
-	_, _, err = s.CreateToken("grafana", []string{"read"})
+	_, _, err = s.CreateToken("grafana", []string{"read"}, 0)
 	must(err)
-	_, _, err = s.CreateToken("deploy-bot", []string{"write"})
+	_, _, err = s.CreateToken("deploy-bot", []string{"write"}, 90*24*time.Hour)
 	must(err)
 	must(os.WriteFile(filepath.Join(dir, "admin-token"), []byte(admin), 0o600))
 

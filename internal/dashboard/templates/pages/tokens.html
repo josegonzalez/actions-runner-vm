@@ -6,11 +6,11 @@
 <div class="card-body">
 {{with .Error}}<div class="alert alert-danger" role="alert">{{.}}</div>{{end}}
 <form method="post" action="/tokens" class="row g-2 align-items-end m-0">
-<div class="col-sm-5">
+<div class="col-sm-6 col-lg-4">
 <label class="form-label" for="name">Name</label>
 <input class="form-control" id="name" name="name" value="{{.Name}}" maxlength="200">
 </div>
-<div class="col-sm-4">
+<div class="col-sm-6 col-lg-3">
 <label class="form-label" for="scope">Scope</label>
 <select class="form-select" id="scope" name="scope">
 <option value="read"{{if eq .Scope "read"}} selected{{end}}>read</option>
@@ -18,7 +18,12 @@
 <option value="admin"{{if eq .Scope "admin"}} selected{{end}}>admin</option>
 </select>
 </div>
-<div class="col-sm-3"><button type="submit" class="btn btn-primary w-100">Create token</button></div>
+<div class="col-sm-6 col-lg-3">
+<label class="form-label" for="expires-in">Expires in</label>
+<input class="form-control" id="expires-in" name="expires_in" value="{{.ExpiresIn}}" placeholder="Never" autocomplete="off" aria-describedby="expires-in-help">
+</div>
+<div class="col-sm-6 col-lg-2"><button type="submit" class="btn btn-primary w-100">Create token</button></div>
+<div class="col-12 small text-secondary" id="expires-in-help">Expires in is a duration such as 12h, 7d or 1d12h. Leave it empty for a token that does not expire.</div>
 </form>
 </div>
 </div>
@@ -38,8 +43,8 @@
 <td class="text-nowrap">{{time .CreatedAt}}</td>
 <td class="text-nowrap">{{time .LastUsedAt.Time}}</td>
 <td class="text-nowrap">{{time .ExpiresAt.Time}}</td>
-<td>{{if .Revoked}}<span class="badge tint-neutral">revoked</span>{{else}}<span class="badge tint-ok">active</span>{{end}}</td>
-<td class="text-end">{{if not .Revoked}}<a class="btn btn-sm btn-outline-danger" href="/tokens/{{.ID}}/revoke" hx-post="/tokens/{{.ID}}/revoke" hx-confirm="Revoke token {{.Name}}? Anything that uses it stops working." hx-target="closest tr" hx-swap="outerHTML" data-action="revoke">Revoke</a>{{end}}</td>
+<td>{{if .Revoked}}<span class="badge tint-neutral">revoked</span>{{else if .Expired}}<span class="badge tint-neutral">expired</span>{{else}}<span class="badge tint-ok">active</span>{{end}}</td>
+<td class="text-end">{{if not (or .Revoked .Expired)}}<a class="btn btn-sm btn-outline-danger" href="/tokens/{{.ID}}/revoke" hx-post="/tokens/{{.ID}}/revoke" hx-confirm="Revoke token {{.Name}}? Anything that uses it stops working." hx-target="closest tr" hx-swap="outerHTML" data-action="revoke">Revoke</a>{{end}}</td>
 </tr>
 {{- end}}
 </tbody>

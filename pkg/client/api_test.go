@@ -373,7 +373,7 @@ func TestAPI_Tokens(t *testing.T) {
 			url, s := serveAPI(t, mode)
 			ctx := context.Background()
 
-			if _, err := client.New(url, "").CreateToken(ctx, "ci", []string{"read"}); err == nil || !strings.Contains(err.Error(), "401") {
+			if _, err := client.New(url, "").CreateToken(ctx, "ci", []string{"read"}, 0); err == nil || !strings.Contains(err.Error(), "401") {
 				t.Errorf("Expected 401 without a token, got %v", err)
 			}
 			if _, err := client.New(url, "").ListTokens(ctx); err == nil || !strings.Contains(err.Error(), "401") {
@@ -381,16 +381,16 @@ func TestAPI_Tokens(t *testing.T) {
 			}
 
 			// This is what arvm token create does.
-			_, secret, err := s.CreateToken("first", []string{"admin"})
+			_, secret, err := s.CreateToken("first", []string{"admin"}, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
 			admin := client.New(url, secret)
 
-			if _, err := admin.CreateToken(ctx, "ci", []string{"root"}); err == nil || !strings.Contains(err.Error(), `"root" is not one of`) {
+			if _, err := admin.CreateToken(ctx, "ci", []string{"root"}, 0); err == nil || !strings.Contains(err.Error(), `"root" is not one of`) {
 				t.Errorf("Expected the server's reason, got %v", err)
 			}
-			token, err := admin.CreateToken(ctx, "ci", []string{"read"})
+			token, err := admin.CreateToken(ctx, "ci", []string{"read"}, 0)
 			if err != nil {
 				t.Fatalf("Unexpected error: %v", err)
 			}

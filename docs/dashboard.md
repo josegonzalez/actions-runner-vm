@@ -8,7 +8,7 @@ The server can serve a web dashboard on the same address as the [HTTP API](http-
 | Runners | List runners, filtered by pool and state. A runner's page shows why it failed, and its logs, which it can follow live. Delete runners. |
 | Pools | List pools with their runner counts. Enable and disable them. |
 | Jobs | List jobs, filtered by pool and by `since`, a duration such as `24h`, the default, `7d` or `1d12h`. |
-| Tokens | List, create and revoke [tokens](http-api.md#authentication). A new token is shown once. |
+| Tokens | List, create and revoke [tokens](http-api.md#authentication). A new token is shown once, with its end if it [expires](http-api.md#use-a-token). |
 | Configuration check | Paste a configuration in YAML, TOML or JSON to list its mistakes, like [`arvmctl config validate`](command-reference.md#configuration-files). It is not saved, and files that it names are not read. One configuration is checked at a time. Up to 4 others wait, for at most 10 seconds. More fail at once. |
 
 The overview, runner, pool and job tables reload every 5 seconds while the page is visible. Every page shows the server's version and health at the bottom.
@@ -45,7 +45,7 @@ The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scope
 - **Tokens:** the token pages need a token with the `admin` scope in every mode, as in the API.
 - **Buttons:** pages hide the buttons that the token cannot use. In `none` mode a token's scopes are ignored, except for the token pages, so every button is shown.
 - **Session:** the browser keeps the token in a cookie until it closes, or until you sign out. The cookie cannot be read by scripts, is only sent to this server, and is only sent over HTTPS when [TLS](configuration.md#api) is enabled.
-- **Revoked tokens:** the token is checked on every request, so revoking it ends the session on its next request. Logs that are being followed keep streaming until the page stops following them, as with the API.
+- **Revoked and expired tokens:** the token is checked on every request, so the session ends on the next request after the token was revoked or has expired. Logs that are being followed keep streaming until the page stops following them, as with the API.
 - **Last use:** dashboard requests update the token's `last_used_at`, at most once a minute.
 - **Other sites:** the dashboard rejects forms sent from other sites.
 
@@ -82,6 +82,8 @@ Its logs can be followed live.
 ![The job list for the last 7 days](images/dashboard/jobs.png)
 
 ### Tokens
+
+**Expires in** takes a duration such as `12h`, `7d` or `1d12h`. Leave it empty for a token that does not expire. Expired tokens stay in the list, like revoked ones.
 
 ![The token list and create form](images/dashboard/tokens.png)
 

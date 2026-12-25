@@ -77,3 +77,44 @@ func TestParseInvalid(t *testing.T) {
 		})
 	}
 }
+
+func TestParseLifetime(t *testing.T) {
+	tests := []struct {
+		input string
+		want  time.Duration
+		err   string
+	}{
+		{"", 0, ""},
+		{"90m", 90 * time.Minute, ""},
+		{"12h", 12 * time.Hour, ""},
+		{"7d", 7 * Day, ""},
+		{"1d12h", 36 * time.Hour, ""},
+		{"0", 0, "must be above zero"},
+		{"0d", 0, "must be above zero"},
+		{"0h0m", 0, "must be above zero"},
+		// Less than a nanosecond
+		{"0.000000000000001d", 0, "must be above zero"},
+		{"-1h", 0, "must not be negative"},
+		{"-0", 0, "must not be negative"},
+		{"soon", 0, `invalid duration "soon"`},
+		{"90", 0, `invalid duration "90"`},
+		{" ", 0, `invalid duration " "`},
+		{"106751d", 106751 * Day, ""},
+		{"2562047h", 2562047 * time.Hour, ""},
+		{"2562048h", 0, "invalid duration"},
+		{"106751d24h", 0, "too long"},
+		{"99999999999999999999d", 0, "too long"},
+		{"106751d106751d", 0, "too long"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got, err := ParseLifetime(tt.input)
+			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+				t.Fatalf("Expected error %q, got %v", tt.err, err)
+			}
+			if got != tt.want {
+				t.Errorf("Expected %v, got %v", tt.want, got)
+			}
+		})
+	}
+}

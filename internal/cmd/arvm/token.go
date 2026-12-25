@@ -3,7 +3,9 @@ package arvm
 import (
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -28,8 +30,9 @@ database, and that directory must already exist.`,
 }
 
 var (
-	tokenName   string
-	tokenScopes []string
+	tokenName      string
+	tokenScopes    []string
+	tokenExpiresIn string
 )
 
 func init() {
@@ -38,9 +41,15 @@ func init() {
 
 	tokenCreateCmd.Flags().StringVarP(&tokenName, "name", "n", "", "token name")
 	tokenCreateCmd.Flags().StringSliceVar(&tokenScopes, "scope", []string{store.ScopeRead}, "token scopes (read, write, admin)")
+	tokenCreateCmd.Flags().StringVar(&tokenExpiresIn, "expires-in", "", "how long the token is valid, as a duration such as 90m, 12h, 7d or 1d12h (default forever)")
 }
 
 func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
+	lifetime, err := duration.ParseLifetime(tokenExpiresIn)
+	if err != nil {
+		return fmt.Errorf("invalid --expires-in: %w", err)
+	}
+
 	// Only the database path is used, so the configuration is not validated.
 	cfg, _, err := loadConfig(cmd)
 	if err != nil {
@@ -69,7 +78,7 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 	}
 	defer s.Close()
 
-	token, secret, err := s.CreateToken(tokenName, tokenScopes)
+	token, secret, err := s.CreateToken(tokenName, tokenScopes, lifetime)
 	if err != nil {
 		return fmt.Errorf("failed to create token: %w", err)
 	}
@@ -77,6 +86,9 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Token ID: %s\n", token.ID)
 	fmt.Fprintf(out, "Token: %s\n", secret)
+	if token.ExpiresAt.Valid {
+		fmt.Fprintf(out, "Expires: %s\n", token.ExpiresAt.Time.Format(time.RFC3339))
+	}
 	fmt.Fprintln(out, "Save this token - it will not be shown again.")
 	return nil
 }

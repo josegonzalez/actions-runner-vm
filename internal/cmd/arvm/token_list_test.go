@@ -53,7 +53,7 @@ func TestTokenList_WhileServerRuns(t *testing.T) {
 	if m == nil {
 		t.Fatalf("Unexpected output %q", created)
 	}
-	revoked, revokedSecret, err := s.CreateToken("", []string{store.ScopeRead})
+	revoked, revokedSecret, err := s.CreateToken("", []string{store.ScopeRead}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"math"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -21,7 +22,7 @@ func setupTokenStore(t *testing.T) *Store {
 
 func createToken(t *testing.T, s *Store, scopes ...string) (*Token, string) {
 	t.Helper()
-	token, secret, err := s.CreateToken("ci", scopes)
+	token, secret, err := s.CreateToken("ci", scopes, 0)
 	if err != nil {
 		t.Fatalf("Failed to create token: %v", err)
 	}
@@ -77,7 +78,7 @@ func TestCreateToken_StoresOnlyHash(t *testing.T) {
 func TestCreateToken_InvalidScopes(t *testing.T) {
 	s := setupTokenStore(t)
 	for _, scopes := range [][]string{nil, {}, {""}, {"root"}, {ScopeRead, "root"}, {"READ"}} {
-		if _, _, err := s.CreateToken("ci", scopes); !errors.Is(err, ErrInvalidScopes) {
+		if _, _, err := s.CreateToken("ci", scopes, 0); !errors.Is(err, ErrInvalidScopes) {
 			t.Errorf("Expected ErrInvalidScopes for %q, got %v", scopes, err)
 		}
 	}
@@ -88,6 +89,46 @@ func TestCreateToken_InvalidScopes(t *testing.T) {
 	}
 	if count != 0 {
 		t.Errorf("Expected no tokens, got %d", count)
+	}
+}
+
+func TestCreateToken_Lifetime(t *testing.T) {
+	// The longest one ends in the year 2300 or later, not in the past.
+	for _, lifetime := range []time.Duration{0, time.Minute, 7 * 24 * time.Hour, math.MaxInt64} {
+		t.Run(lifetime.String(), func(t *testing.T) {
+			s := setupTokenStore(t)
+			created, secret, err := s.CreateToken("ci", []string{ScopeRead}, lifetime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found, err := s.FindToken(secret); err != nil || found == nil {
+				t.Errorf("Expected the token to work, got %v, %v", found, err)
+			}
+			tokens, err := s.ListTokens()
+			if err != nil || len(tokens) != 1 {
+				t.Fatalf("Expected one token, got %v, %v", tokens, err)
+			}
+			for _, token := range []*Token{created, tokens[0]} {
+				if token.ExpiresAt.Valid != (lifetime > 0) || token.Expired() {
+					t.Fatalf("Unexpected end %+v", token.ExpiresAt)
+				}
+				if lifetime == 0 {
+					continue
+				}
+				_, offset := token.ExpiresAt.Time.Zone()
+				if want := token.CreatedAt.Add(lifetime); !token.ExpiresAt.Time.Equal(want) || offset != 0 {
+					t.Errorf("Expected the end %s in UTC, got %s", want, token.ExpiresAt.Time)
+				}
+			}
+		})
+	}
+
+	s := setupTokenStore(t)
+	if _, _, err := s.CreateToken("ci", []string{ScopeRead}, -time.Hour); !errors.Is(err, ErrInvalidLifetime) {
+		t.Errorf("Expected ErrInvalidLifetime, got %v", err)
+	}
+	if tokens, err := s.ListTokens(); err != nil || len(tokens) != 0 {
+		t.Errorf("Expected no token, got %v, %v", tokens, err)
 	}
 }
 
@@ -151,6 +192,7 @@ func TestFindToken_Expiry(t *testing.T) {
 	}{
 		{"future", time.Now().Add(time.Minute).In(zone), true},
 		{"past", time.Now().Add(-time.Minute).In(zone), false},
+		{"a second ago", time.Now().Add(-time.Second).UTC(), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -163,6 +205,10 @@ func TestFindToken_Expiry(t *testing.T) {
 			}
 			if (found != nil) != tt.valid {
 				t.Errorf("Expected valid=%v, got %v", tt.valid, found)
+			}
+			tokens, err := s.ListTokens()
+			if err != nil || len(tokens) != 1 || tokens[0].Expired() == tt.valid {
+				t.Errorf("Expected the listed token to have expired=%v, got %+v, %v", !tt.valid, tokens, err)
 			}
 		})
 	}
@@ -212,7 +258,7 @@ func TestListTokens(t *testing.T) {
 	}
 
 	first, firstSecret := createToken(t, s, ScopeAdmin)
-	second, _, err := s.CreateToken("", []string{ScopeRead, ScopeWrite})
+	second, _, err := s.CreateToken("", []string{ScopeRead, ScopeWrite}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -94,11 +95,98 @@ func TestTokenCreate_Errors(t *testing.T) {
 	}
 }
 
+// createExpiringToken is createToken with --expires-in.
+func createExpiringToken(t *testing.T, dbPath, scope, expiresIn string) (string, error) {
+	t.Helper()
+	tokenExpiresIn = expiresIn
+	defer func() { tokenExpiresIn = "" }()
+	return createToken(t, dbPath, "ci", []string{scope})
+}
+
+func TestTokenCreate_ExpiresIn(t *testing.T) {
+	for expiresIn, lifetime := range map[string]time.Duration{"7d": 7 * 24 * time.Hour, "": 0} {
+		t.Run(expiresIn, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "state.db")
+			out, err := createExpiringToken(t, dbPath, "read", expiresIn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := store.New(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			checkToken(t, s, out, "ci", "read")
+			tokens, err := s.ListTokens()
+			if err != nil || len(tokens) != 1 {
+				t.Fatalf("Expected one token, got %v, %v", tokens, err)
+			}
+			token := tokens[0]
+			if lifetime == 0 {
+				if token.ExpiresAt.Valid || strings.Contains(out, "Expires") {
+					t.Errorf("Expected no end, got %+v, %q", token.ExpiresAt, out)
+				}
+				return
+			}
+			if got := token.ExpiresAt.Time.Sub(token.CreatedAt); got != lifetime {
+				t.Errorf("Expected an end after %s, got %s", lifetime, got)
+			}
+			if line := "\nExpires: " + token.ExpiresAt.Time.Format("2006-01-02T15:04:05Z") + "\n"; !strings.Contains(out, line) {
+				t.Errorf("Expected %q, got %q", line, out)
+			}
+		})
+	}
+}
+
+func TestTokenCreate_InvalidExpiresIn(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	for _, expiresIn := range []string{"0", "0d", "-1h", "soon", "90", "200000d"} {
+		out, err := createExpiringToken(t, dbPath, "read", expiresIn)
+		if err == nil || !strings.Contains(err.Error(), "invalid --expires-in") || out != "" {
+			t.Errorf("%s: expected an error and no output, got %v, %q", expiresIn, err, out)
+		}
+	}
+	s, err := store.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if tokens, err := s.ListTokens(); err != nil || len(tokens) != 0 {
+		t.Errorf("Expected no token, got %v, %v", tokens, err)
+	}
+}
+
+func TestTokenCreate_AfterLastAdminTokenExpired(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	s, err := store.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	_, secret, err := s.CreateToken("old", []string{"admin"}, time.Nanosecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	if token, err := s.FindToken(secret); err != nil || token != nil {
+		t.Fatalf("Expected the only admin token to have expired, got %v, %v", token, err)
+	}
+
+	out, err := createToken(t, dbPath, "new", []string{"admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkToken(t, s, out, "new", "admin")
+}
+
 func TestTokenCreateFlags(t *testing.T) {
 	if flag := tokenCreateCmd.Flags().Lookup("name"); flag == nil || flag.Shorthand != "n" {
 		t.Errorf("Expected a 'name' flag with shorthand 'n', got %+v", flag)
 	}
 	if flag := tokenCreateCmd.Flags().Lookup("scope"); flag == nil || flag.DefValue != "[read]" {
 		t.Errorf("Expected a 'scope' flag with default [read], got %+v", flag)
+	}
+	if flag := tokenCreateCmd.Flags().Lookup("expires-in"); flag == nil || flag.DefValue != "" {
+		t.Errorf("Expected an 'expires-in' flag without a default, got %+v", flag)
 	}
 }
