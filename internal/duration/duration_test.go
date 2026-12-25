@@ -84,7 +84,7 @@ func TestParseLifetime(t *testing.T) {
 		want  time.Duration
 		err   string
 	}{
-		{"", 0, ""},
+		{"", 0, `invalid duration ""`},
 		{"90m", 90 * time.Minute, ""},
 		{"12h", 12 * time.Hour, ""},
 		{"7d", 7 * Day, ""},

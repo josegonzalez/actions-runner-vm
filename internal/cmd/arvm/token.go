@@ -45,9 +45,14 @@ func init() {
 }
 
 func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
-	lifetime, err := duration.ParseLifetime(tokenExpiresIn)
-	if err != nil {
-		return fmt.Errorf("invalid --expires-in: %w", err)
+	// An empty value, such as from an unset variable, must not create a token
+	// that never expires.
+	var lifetime time.Duration
+	if cmd.Flags().Changed("expires-in") {
+		lifetime, err = duration.ParseLifetime(tokenExpiresIn)
+		if err != nil {
+			return fmt.Errorf("invalid --expires-in: %w", err)
+		}
 	}
 
 	// Only the database path is used, so the configuration is not validated.

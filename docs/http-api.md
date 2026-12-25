@@ -112,9 +112,10 @@ curl -X POST -H "Authorization: Bearer $ARVM_TOKEN" \
   http://localhost:8443/api/v1/tokens
 ```
 
-The answer then also has `expires_at`, the exact end in UTC. If `expires_in` is missing or empty, the token does not expire. Any other value that is not a duration above zero is refused with `400 Bad Request`, and no token is created.
+The answer then also has `expires_at`, the exact end in UTC. If `expires_in` is missing or empty, the token does not expire. Anything else that is not a duration above zero, also `null`, is refused with `400 Bad Request`, and no token is created.
 
 - The clock of the server decides. After the end, the token no longer works from the next request on. Logs that are being followed keep streaming, as with a revoked token.
+- The end of an `admin` token does not limit someone who has it, since it can create other tokens that stay valid. Revoke a token that must never work again, and check the [list of tokens](#token-fields) for others that it may have created.
 - The end cannot be changed later. Create a new token instead.
 - Every token can expire, also the last one with the `admin` scope. You can always create a new one on the host with [`arvm token create`](#create-the-first-token), without the API.
 

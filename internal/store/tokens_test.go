@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -212,6 +213,30 @@ func TestFindToken_Expiry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFindToken_ExactEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	synctest.Test(t, func(t *testing.T) {
+		s, err := New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		_, secret, err := s.CreateToken("ci", []string{ScopeRead}, 7*24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		time.Sleep(7*24*time.Hour - time.Nanosecond)
+		if found, err := s.FindToken(secret); err != nil || found == nil {
+			t.Errorf("Expected the token to work just before the end, got %v, %v", found, err)
+		}
+		time.Sleep(time.Nanosecond)
+		if found, err := s.FindToken(secret); err != nil || found != nil {
+			t.Errorf("Expected the token not to work at the end, got %v, %v", found, err)
+		}
+	})
 }
 
 func TestRecordTokenUse(t *testing.T) {

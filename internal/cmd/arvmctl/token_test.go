@@ -109,24 +109,35 @@ func serveTokens(t *testing.T) *store.Store {
 	return s
 }
 
-func createTokenWith(t *testing.T, expiresIn string) (string, error) {
+// createTokenWith runs the command with --expires-in, if there is a value.
+func createTokenWith(t *testing.T, expiresIn ...string) (string, error) {
 	t.Helper()
-	tokenName, tokenScopes, tokenExpiresIn = "ci", []string{"read"}, expiresIn
-	defer func() { tokenName, tokenExpiresIn = "", "" }()
+	tokenName, tokenScopes = "ci", []string{"read"}
+	defer func() { tokenName = "" }()
+	if len(expiresIn) > 0 {
+		flag := tokenCreateCmd.Flags().Lookup("expires-in")
+		if err := tokenCreateCmd.Flags().Set("expires-in", expiresIn[0]); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { tokenExpiresIn, flag.Changed = "", false }()
+	}
 
 	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetContext(context.Background())
-	cmd.SetOut(&out)
-	err := runTokenCreate(cmd, nil)
+	tokenCreateCmd.SetContext(context.Background())
+	tokenCreateCmd.SetOut(&out)
+	defer func() {
+		tokenCreateCmd.SetOut(nil)
+		tokenCreateCmd.SilenceUsage = false
+	}()
+	err := runTokenCreate(tokenCreateCmd, nil)
 	return out.String(), err
 }
 
 func TestTokenCreate_ExpiresIn(t *testing.T) {
-	for expiresIn, lifetime := range map[string]time.Duration{"7d": 7 * 24 * time.Hour, "1d12h": 36 * time.Hour, "": 0} {
-		t.Run(expiresIn, func(t *testing.T) {
+	for lifetime, expiresIn := range map[time.Duration][]string{7 * 24 * time.Hour: {"7d"}, 36 * time.Hour: {"1d12h"}, 0: nil} {
+		t.Run(lifetime.String(), func(t *testing.T) {
 			s := serveTokens(t)
-			out, err := createTokenWith(t, expiresIn)
+			out, err := createTokenWith(t, expiresIn...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,7 +167,7 @@ func TestTokenCreate_ExpiresIn(t *testing.T) {
 
 func TestTokenCreate_InvalidExpiresIn(t *testing.T) {
 	s := serveTokens(t)
-	for _, expiresIn := range []string{"0", "0d", "-1h", "soon", "90", "200000d"} {
+	for _, expiresIn := range []string{"", "0", "0d", "-1h", "soon", "90", "200000d"} {
 		out, err := createTokenWith(t, expiresIn)
 		if err == nil || !strings.Contains(err.Error(), "invalid --expires-in") || out != "" {
 			t.Errorf("%s: expected an error and no output, got %v, %q", expiresIn, err, out)
@@ -164,6 +175,29 @@ func TestTokenCreate_InvalidExpiresIn(t *testing.T) {
 	}
 	if tokens, err := s.ListTokens(); err != nil || len(tokens) != 1 {
 		t.Errorf("Expected no new token, got %v, %v", tokens, err)
+	}
+}
+
+// A server or proxy that leaves out the end must not go unnoticed.
+func TestTokenCreate_AnswerWithoutEnd(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"id":"t1","name":"ci","scopes":["read"],"token":"arvm_secret"}`)
+	}))
+	defer server.Close()
+	oldURL := serverURL
+	serverURL = server.URL
+	defer func() { serverURL = oldURL }()
+
+	out, err := createTokenWith(t, "7d")
+	if err == nil || !strings.Contains(err.Error(), "without an end") || !strings.Contains(err.Error(), "revoke") {
+		t.Errorf("Expected an error that says to revoke the token, got %v", err)
+	}
+	if out != "Token ID: t1\n" {
+		t.Errorf("Expected only the ID, got %q", out)
+	}
+	if out, err := createTokenWith(t); err != nil || !strings.Contains(out, "Token: arvm_secret\n") {
+		t.Errorf("Expected the token if no end was asked for, got %q, %v", out, err)
 	}
 }
 

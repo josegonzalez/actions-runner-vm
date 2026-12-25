@@ -28,6 +28,8 @@
 /* ---- Pages -------------------------------------------------------------- */
 .stat-label { color: var(--tide-faint); font-size: .72rem; letter-spacing: .05em; text-transform: uppercase; font-weight: 600; }
 .stat-value { font-size: 2rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+/* Without this, the hidden heading of the buttons' column widens the page */
+.table-responsive { position: relative; }
 .table td, .table th { font-variant-numeric: tabular-nums; }
 .details dt { color: var(--tide-sub); font-weight: 500; }
 .details dd { margin-bottom: .5rem; word-break: break-all; }

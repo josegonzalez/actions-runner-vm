@@ -419,11 +419,14 @@ func (d *Dashboard) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	scope := r.PostForm.Get("scope")
 	expiresIn := strings.TrimSpace(r.PostForm.Get("expires_in"))
 	page := tokensPage{Name: name, Scope: scope, ExpiresIn: expiresIn}
-	lifetime, err := duration.ParseLifetime(expiresIn)
-	if err != nil {
-		page.Error = "Expires in: " + err.Error()
-		d.renderTokens(w, r, http.StatusBadRequest, page)
-		return
+	var lifetime time.Duration
+	if expiresIn != "" {
+		var err error
+		if lifetime, err = duration.ParseLifetime(expiresIn); err != nil {
+			page.Error = "Expires in: " + err.Error()
+			d.renderTokens(w, r, http.StatusBadRequest, page)
+			return
+		}
 	}
 	token, secret, err := d.deps.Store.CreateToken(name, scopes, lifetime)
 	if errors.Is(err, store.ErrInvalidScopes) {

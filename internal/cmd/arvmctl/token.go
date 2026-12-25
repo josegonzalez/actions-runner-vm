@@ -60,10 +60,15 @@ func init() {
 	tokenCreateCmd.Flags().StringVar(&tokenExpiresIn, "expires-in", "", "how long the token is valid, as a duration such as 90m, 12h, 7d or 1d12h (default forever)")
 }
 
-func runTokenCreate(cmd *cobra.Command, args []string) error {
-	expiresIn, err := duration.ParseLifetime(tokenExpiresIn)
-	if err != nil {
-		return fmt.Errorf("invalid --expires-in: %w", err)
+func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
+	// An empty value, such as from an unset variable, must not create a token
+	// that never expires.
+	var expiresIn time.Duration
+	if cmd.Flags().Changed("expires-in") {
+		expiresIn, err = duration.ParseLifetime(tokenExpiresIn)
+		if err != nil {
+			return fmt.Errorf("invalid --expires-in: %w", err)
+		}
 	}
 
 	c := client.New(serverURL, apiToken)
@@ -78,6 +83,10 @@ func runTokenCreate(cmd *cobra.Command, args []string) error {
 
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Token ID: %s\n", token.ID)
+	if expiresIn > 0 && token.ExpiresAt.IsZero() {
+		cmd.SilenceUsage = true // It would hide the ID
+		return errors.New("the server created a token without an end, so the token is not shown: revoke it by its ID with arvmctl token revoke")
+	}
 	fmt.Fprintf(out, "Token: %s\n", token.Token)
 	if !token.ExpiresAt.IsZero() {
 		fmt.Fprintf(out, "Expires: %s\n", token.ExpiresAt.UTC().Format(time.RFC3339))

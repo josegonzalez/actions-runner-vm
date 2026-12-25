@@ -65,6 +65,7 @@ func TestCreateToken_Invalid(t *testing.T) {
 		{"expires_in no duration", `{"name":"ci","scopes":["read"],"expires_in":"soon"}`, http.StatusBadRequest},
 		{"expires_in without unit", `{"name":"ci","scopes":["read"],"expires_in":"90"}`, http.StatusBadRequest},
 		{"expires_in number", `{"name":"ci","scopes":["read"],"expires_in":90}`, http.StatusBadRequest},
+		{"expires_in null", `{"name":"ci","scopes":["read"],"expires_in":null}`, http.StatusBadRequest},
 		{"expires_in too long", `{"name":"ci","scopes":["read"],"expires_in":"200000d"}`, http.StatusBadRequest},
 		{"too large", `{"name":"` + strings.Repeat("a", maxTokenRequestBytes) + `","scopes":["read"]}`, http.StatusRequestEntityTooLarge},
 	}

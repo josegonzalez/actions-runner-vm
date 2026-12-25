@@ -95,19 +95,24 @@ func TestTokenCreate_Errors(t *testing.T) {
 	}
 }
 
-// createExpiringToken is createToken with --expires-in.
-func createExpiringToken(t *testing.T, dbPath, scope, expiresIn string) (string, error) {
+// createExpiringToken is createToken with --expires-in, if there is a value.
+func createExpiringToken(t *testing.T, dbPath string, expiresIn ...string) (string, error) {
 	t.Helper()
-	tokenExpiresIn = expiresIn
-	defer func() { tokenExpiresIn = "" }()
-	return createToken(t, dbPath, "ci", []string{scope})
+	if len(expiresIn) > 0 {
+		flag := tokenCreateCmd.Flags().Lookup("expires-in")
+		if err := tokenCreateCmd.Flags().Set("expires-in", expiresIn[0]); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { tokenExpiresIn, flag.Changed = "", false }()
+	}
+	return createToken(t, dbPath, "ci", []string{"read"})
 }
 
 func TestTokenCreate_ExpiresIn(t *testing.T) {
-	for expiresIn, lifetime := range map[string]time.Duration{"7d": 7 * 24 * time.Hour, "": 0} {
-		t.Run(expiresIn, func(t *testing.T) {
+	for lifetime, expiresIn := range map[time.Duration][]string{7 * 24 * time.Hour: {"7d"}, 0: nil} {
+		t.Run(lifetime.String(), func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "state.db")
-			out, err := createExpiringToken(t, dbPath, "read", expiresIn)
+			out, err := createExpiringToken(t, dbPath, expiresIn...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -140,8 +145,8 @@ func TestTokenCreate_ExpiresIn(t *testing.T) {
 
 func TestTokenCreate_InvalidExpiresIn(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.db")
-	for _, expiresIn := range []string{"0", "0d", "-1h", "soon", "90", "200000d"} {
-		out, err := createExpiringToken(t, dbPath, "read", expiresIn)
+	for _, expiresIn := range []string{"", "0", "0d", "-1h", "soon", "90", "200000d"} {
+		out, err := createExpiringToken(t, dbPath, expiresIn)
 		if err == nil || !strings.Contains(err.Error(), "invalid --expires-in") || out != "" {
 			t.Errorf("%s: expected an error and no output, got %v, %q", expiresIn, err, out)
 		}
