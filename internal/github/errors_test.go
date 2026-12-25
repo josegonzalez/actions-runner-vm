@@ -53,6 +53,13 @@ func TestHideDetails(t *testing.T) {
 		{"no scheme", `request DELETE //a:secret@b/x?secret failed(status="400 Bad Request"): no`, `request DELETE (invalid address) failed(status="400 Bad Request"): no`},
 		{"web page", `request GET https://a.example/x?secret failed(status="502 Bad Gateway"): invalid character '<': failed to unmarshal error response body: "<a href=\"https://b.example/c?secret=1\">x</a> <p>What? #1: https://b.example#secret</p> no server"`,
 			`request GET https://a.example/x failed(status="502 Bad Gateway"): invalid character '<': failed to unmarshal error response body: "<a href=\"https://b.example/c\">x</a> <p>What? #1: https://b.example</p> no server"`},
+		{"web page with escaped slashes", `failed to unmarshal error response body: "{\"a\":\"https:\\/\\/b.example\\/c?secret\\/secret\",\"b\":\"http:\\/\\/secret:secret@b.example\",\"c\":1}"`,
+			`failed to unmarshal error response body: "{\"a\":\"https://b.example/c\",\"b\":\"http://b.example\",\"c\":1}"`},
+		{"web page with escaped characters", `failed to unmarshal error response body: "x='https://b.example/c?a=1\\u0026secret' y='https:\\/\\/b.example\\/c\\u003fsecret\\x26secret' z"`,
+			`failed to unmarshal error response body: "x='https://b.example/c y='https://b.example/c z"`},
+		{"escaped slashes elsewhere", `see https:\/\/a.example\/x?secret now`, `see (invalid address) now`},
+		{"end of an address", `Get "secret:secret?secret":`, `Get "(invalid address)":`},
+		{"end of an address with http", `Get "https://a.example/x?secret":`, `Get "https://a.example/x":`},
 		{"status line", `malformed HTTP response "secret"`, `malformed HTTP response`},
 
 		{"invalid answer", "a: " + failed + "failed to decode x: invalid character: \"secret\n secret", "a: " + invalid},
@@ -338,6 +345,9 @@ func TestErrors_QueueAddress(t *testing.T) {
 				if !strings.Contains(err.Error(), tt.want) {
 					t.Errorf("Expected %q, got %v", tt.want, err)
 				}
+				if answered := strings.HasSuffix(strings.Split(tt.want, " failed")[0], testQueue); errors.Is(err, scaleset.BadRequestError) != answered {
+					t.Errorf("Expected the kind of the error to be found: %v, got %v", answered, err)
+				}
 			})
 		})
 	}
@@ -396,6 +406,27 @@ func TestHideDetails_LargeText(t *testing.T) {
 	}
 }
 
+// Wherever the text is cut, nothing of an address is left that could be secret.
+func TestHideDetails_CutAnywhere(t *testing.T) {
+	for _, address := range []string{
+		`Get "ZZ:ZZ?ZZ": EOF`,
+		`Get "https://ZZ:ZZ@a.example/x?ZZ \"ZZ": EOF`,
+		`GET https://a.example/x?ZZ ZZ: 404 no`,
+		`request GET //a:ZZ@b/x?ZZ failed(status="400 Bad Request"): no`,
+		`request GET https://a:ZZ@b/x?ZZ failed: Get "https://a:ZZ@b/x?ZZ": EOF`,
+		`parse "https://a:ZZ/b@c": invalid port ":ZZ" after host`,
+		`failed to unmarshal error response body: "<a href=\"https://a:ZZ@b/c?ZZ\">x</a>"`,
+		`failed to unmarshal error response body: "{\"a\":\"https:\\/\\/a:ZZ@b\\/c?ZZ\\u0026ZZ\"}"`,
+	} {
+		for end := range len(address) + 1 {
+			text := strings.Repeat("a", maxErrorText-end-1) + " " + address + strings.Repeat(" b", 100)
+			if got := hideDetails(errors.New(text)).Error(); strings.Contains(got, "Z") {
+				t.Errorf("Expected nothing of %q cut at %d, got the end %q", address, end, got[maxErrorText-end-1:])
+			}
+		}
+	}
+}
+
 func TestScaleSet_LargeErrorAnswer(t *testing.T) {
 	body := &endless{start: strings.NewReader("no")}
 	c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
@@ -451,6 +482,45 @@ func TestAnswerWithoutToken(t *testing.T) {
 				t.Errorf("Expected the client to work again, got %v", err)
 			}
 		})
+	}
+}
+
+// The library that gets the installation token panics if the answer is null.
+func TestInvalidInstallationToken(t *testing.T) {
+	for _, body := range []string{"null", "{}", ""} {
+		for name, call := range map[string]func(c *Client) error{
+			"runner": func(c *Client) error { _, err := c.GetRunner(t.Context(), 42); return err },
+			"registration token": func(c *Client) error {
+				_, err := c.CreateRunnerRegistrationToken(t.Context())
+				return err
+			},
+		} {
+			t.Run(fmt.Sprintf("%s %q", name, body), func(t *testing.T) {
+				invalid := true
+				c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/access_tokens") && invalid:
+						return textAnswer(r, 201, body), nil
+					case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+						return textAnswer(r, 201, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`), nil
+					case r.Header.Get("Authorization") == "token t":
+						return textAnswer(r, 200, `{"id":42,"token":"r"}`), nil
+					}
+					return textAnswer(r, 401, `{"message":"Bad credentials"}`), nil // As GitHub without a token
+				})
+				// Twice, since the client must not stay locked
+				for range 2 {
+					err := call(c)
+					if err == nil || errors.Is(err, errInvalidAnswer) != (body == "null") {
+						t.Errorf("Expected an error, got %v", err)
+					}
+				}
+				invalid = false
+				if err := call(c); err != nil {
+					t.Errorf("Expected the next request to work, got %v", err)
+				}
+			})
+		}
 	}
 }
 
