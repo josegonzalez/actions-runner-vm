@@ -1,6 +1,6 @@
 # Configuration
 
-arvm reads one file, given with `--config`. Its extension selects the format: `.yaml`, `.yml`, `.toml` or `.json`. The setting names are the same in all three, and these docs use YAML.
+arvm reads one file. Its extension selects the format: `.yaml`, `.yml`, `.toml` or `.json`. The setting names are the same in all three formats, and these docs use YAML.
 
 arvm reads the file once, at startup, so restart it after a change. Unknown settings are ignored without an error, so check the spelling if one seems to have no effect.
 
@@ -9,6 +9,17 @@ arvmctl config validate config.yaml
 ```
 
 [`configs/config.example.yaml`](../configs/config.example.yaml) is a commented example that covers most settings.
+
+## Where arvm looks for the file
+
+Without `--config`, arvm uses the first of these directories that has a `config.yaml`, `config.yml`, `config.toml` or `config.json`:
+
+1. `$XDG_CONFIG_HOME/arvm`, the user's config directory. It is `~/.config/arvm` if the variable is not set, on macOS too.
+2. `/etc/arvm`.
+
+arvm exits with an error if that directory has more than one of these files. It does the same if the file or a directory cannot be read, instead of going on to the next directory.
+
+The location of the file also decides the [default data directory](#data-directory).
 
 ## Global
 
@@ -24,10 +35,25 @@ global:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn` or `error`. |
-| `data_dir` | `/var/lib/arvm` | Where arvm keeps its state. It must already exist and be writable. |
+| `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state. |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools. Jobs above the limit wait on GitHub. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. |
 | `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to versions that are too old, so prefer updating arvm over pinning this for long. |
+
+### Data directory
+
+The default of `data_dir` depends on where the configuration file is, and not on the user that runs arvm. It makes no difference whether arvm found the file or got it with `--config`.
+
+| Configuration file | Default `data_dir` | If it is missing |
+|--------------------|--------------------|------------------|
+| Directly in the user's config directory | `$XDG_DATA_HOME/arvm`, or `~/.local/share/arvm` if the variable is not set | `arvm serve` and `arvm token create` create it with mode 0700, if the database or a Firecracker backend uses it. `arvm token create` does not when it runs as root. |
+| Anywhere else | `/var/lib/arvm` | arvm fails. |
+
+A directory that you set with `data_dir` must already exist and be writable. The example above has the value for a [service](systemd.md).
+
+`XDG_CONFIG_HOME` and `XDG_DATA_HOME` are ignored if they are empty or a relative path. Commands only use the same file and database if they run with the same `HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. That may not be the case with `sudo`, or if your shell profile sets a variable that a LaunchAgent does not see. Run `arvm token` as the server's user with the same variables, or pass `--config` and set an absolute `data_dir`.
+
+**Running arvm as root:** set an absolute `data_dir` in a configuration that root uses. If `sudo` keeps the `HOME` of the user who calls it, that user decides which configuration root finds. Even with `--config /etc/arvm/config.yaml`, a `~/.config/arvm` that is a symlink to `/etc/arvm` moves the default data directory into that user's home. When you type the command yourself, use `sudo -H`. Rules in sudoers cannot rely on that, since the caller can leave it out. They should include `--config` in the command and set `always_set_home`, and must not keep `XDG_CONFIG_HOME` or `XDG_DATA_HOME` or allow `SETENV`.
 
 ## GitHub
 
@@ -166,14 +192,14 @@ logging:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `database.path` | `<data_dir>/state.db` | Path of the database. |
+| `database.path` | `<data_dir>/state.db` | Path of the database. The example above has the value for a service. |
 | `logging.runner_logs.retention_days` | `7` | Days to keep the [logs of runners](http-api.md#runner-logs). |
 | `logging.job_history.retention_days` | `30` | Days to keep completed jobs, and events such as runner failures. |
 
 arvm deletes older data when it starts, and then every hour. `0` means the default, and negative values are rejected.
 
 - A job whose completion arvm missed is deleted once its runner is gone and it started longer ago than the job history retention, but at least five days ago. That is how long GitHub lets a job run.
-- The database file does not shrink when data is deleted, but SQLite reuses the space. To shrink it, stop arvm and run `sqlite3 /var/lib/arvm/state.db VACUUM`.
+- The database file does not shrink when data is deleted, but SQLite reuses the space. To shrink it, stop arvm and run `sqlite3 /var/lib/arvm/state.db VACUUM`, with the path of your database.
 
 ## See also
 

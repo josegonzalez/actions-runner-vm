@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -43,9 +42,15 @@ func init() {
 
 func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 	// Only the database path is used, so the configuration is not validated.
-	cfg, err := config.Load(cfgFile)
+	cfg, _, err := loadConfig(cmd)
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+		return err
+	}
+	// As root, the owner of a directory that the command creates would be wrong.
+	if databaseOwnership.geteuid() != 0 {
+		if err := cfg.CreateDataDir(); err != nil {
+			return err
+		}
 	}
 
 	files, err := databaseOwnership.prepare(cfg.Database.Path)

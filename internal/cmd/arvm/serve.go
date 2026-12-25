@@ -7,7 +7,6 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/server"
 	"github.com/spf13/cobra"
@@ -26,9 +25,9 @@ func init() {
 
 func runServe(cmd *cobra.Command, args []string) error {
 	// Load configuration
-	cfg, err := config.Load(cfgFile)
+	cfg, path, err := loadConfig(cmd)
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+		return err
 	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
@@ -36,7 +35,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Initialize logging
 	log := logging.New(cfg.Global.LogLevel)
-	log.Info().Str("config", cfgFile).Msg("Starting arvm server")
+	log.Info().Str("config", path).Msg("Starting arvm server")
 
 	// Create context with cancellation
 	ctx, cancel := context.WithCancel(context.Background())
@@ -45,6 +44,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Handle shutdown signals
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	// Create the user's data directory, if the configuration defaults to it
+	if err := cfg.CreateDataDir(); err != nil {
+		return err
+	}
 
 	// Create and start server
 	srv, err := server.New(cfg, log)

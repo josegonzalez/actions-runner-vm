@@ -7,7 +7,6 @@ import (
 	"os"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
-	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -31,9 +30,9 @@ func init() {
 
 func runTokenList(cmd *cobra.Command, args []string) (err error) {
 	// Only the database path is used, so the configuration is not validated.
-	cfg, err := config.Load(cfgFile)
+	cfg, _, err := loadConfig(cmd)
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+		return err
 	}
 
 	// Listing must not create a database, which could belong to the wrong user.

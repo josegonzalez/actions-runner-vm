@@ -97,7 +97,7 @@ pools:
     ephemeral: true
 ```
 
-Create the data directory, since arvm does not, and check the file:
+Create the data directory, since arvm does not create one that is set in the configuration, and check the file:
 
 ```bash
 mkdir -p data
@@ -138,6 +138,32 @@ arvmctl pool status linux-runners
 ```
 
 The job's log shows a hostname such as `arvm-linux-runners-7eff97b0`. arvm deletes that machine when the job ends.
+
+## Run arvm without `--config`
+
+arvm can also find its configuration by itself, so that you can start it from any directory. Put the file and the key in `~/.config/arvm`:
+
+```bash
+mkdir -p ~/.config/arvm
+chmod 700 ~/.config/arvm
+cp config.yaml private-key.pem ~/.config/arvm/
+chmod 600 ~/.config/arvm/config.yaml ~/.config/arvm/private-key.pem
+```
+
+The `chmod` commands keep other users of the machine from reading the key.
+
+Then change two settings in `~/.config/arvm/config.yaml`:
+
+- Remove `data_dir`. arvm then creates `~/.local/share/arvm` and keeps its state there. This is a new database, so create your API tokens again.
+- Set `private_key_path` to an absolute path, such as `/Users/me/.config/arvm/private-key.pem`. A relative path depends on the directory that arvm starts in, and `~` is not expanded.
+
+Start the server:
+
+```bash
+arvm serve
+```
+
+See [Where arvm looks for the file](configuration.md#where-arvm-looks-for-the-file) for the details.
 
 ## If the job stays queued
 
