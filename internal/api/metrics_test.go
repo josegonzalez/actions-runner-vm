@@ -199,7 +199,7 @@ func TestStateCollector_CountFails(t *testing.T) {
 	}
 
 	ch := make(chan prometheus.Metric, 100)
-	(&stateCollector{store: s, poolMgr: srv.poolMgr, dispatcher: srv.dispatcher}).Collect(ch)
+	(&stateCollector{store: s, poolMgr: srv.poolMgr, dispatcher: srv.dispatcher, lastResponse: srv.lastGitHubResponse}).Collect(ch)
 	close(ch)
 
 	valid := map[*prometheus.Desc]int{}

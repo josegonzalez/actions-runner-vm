@@ -32,6 +32,7 @@ var methods = map[string]func(ctx context.Context, c *Client) error{
 	"ListJobs":         func(ctx context.Context, c *Client) error { _, err := c.ListJobs(ctx, time.Hour, ""); return err },
 	"CreateToken":      func(ctx context.Context, c *Client) error { _, err := c.CreateToken(ctx, "", nil, 0); return err },
 	"ListTokens":       func(ctx context.Context, c *Client) error { _, err := c.ListTokens(ctx); return err },
+	"Ready":            func(ctx context.Context, c *Client) error { _, err := c.Ready(ctx); return err },
 	"RevokeToken":      func(ctx context.Context, c *Client) error { return c.RevokeToken(ctx, "t1") },
 }
 
@@ -227,7 +228,7 @@ func TestErrors_Printable(t *testing.T) {
 				c := New(tt.url, "")
 				c.httpClient.Transport = tt.transport
 				err := call(context.Background(), c)
-				if name == "answer breaks off" && slices.Contains([]string{"DeleteRunner", "EnablePool", "DisablePool", "RevokeToken"}, method) {
+				if name == "answer breaks off" && slices.Contains([]string{"DeleteRunner", "EnablePool", "DisablePool", "Ready", "RevokeToken"}, method) {
 					if err != nil {
 						t.Errorf("%s: expected the answer not to be read, got %q", method, err)
 					}

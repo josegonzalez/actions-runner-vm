@@ -159,6 +159,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 
 	// Initialize API server
 	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, m, log.WithComponent("api"))
+	apiServer.WatchGitHub(listener.LastResponse)
 
 	return &Server{
 		cfg:        cfg,

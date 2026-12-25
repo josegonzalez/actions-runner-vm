@@ -26,7 +26,7 @@ Whoever can use the API can delete runners and stop pools. `api.auth.mode` decid
 
 **`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners and stop pools. Set the mode to `required` if other users or machines can reach the API.
 
-Managing tokens needs a token with the `admin` scope in every mode, including `none`. `/health` and `/api/v1/health` never need a token.
+Managing tokens needs a token with the `admin` scope in every mode, including `none`. `/health`, `/ready` and the same paths under `/api/v1/` never need a token.
 
 ### Requests without a token
 
@@ -43,7 +43,7 @@ api:
 ```
 
 - In `none` mode, requests with a token are checked too, since it is ignored.
-- Requests to `/health` and `/api/v1/health` and those that manage tokens are not checked.
+- Requests to `/health` and `/ready`, also under `/api/v1/`, and those that manage tokens are not checked.
 - With [TLS](configuration.md#api), arvm does not check the host name. A browser that connects to arvm directly refuses a certificate for another name.
 - Behind a proxy, arvm can only check the host name that it receives. If the proxy connects over plain HTTP and passes on the original name, add that name to `api.allowed_hosts`, or send a token. If the proxy replaces the name or connects to arvm over TLS, the check cannot help: let the proxy accept only its own names, or set the mode to `required`.
 - The checks do not protect the API from other users and programs that can reach it. Only `required` does.
@@ -134,6 +134,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/health`, `/api/v1/health` | Check that the server responds. It does not check GitHub or the backends. |
+| GET | `/ready`, `/api/v1/ready` | Check that arvm [can get jobs](#check-the-connection-to-github). |
 | GET | `/api/v1/runners` | List runners. Filter with `pool` and `state`. |
 | GET | `/api/v1/runners/{id}` | Get one runner, including why it failed. |
 | GET | `/api/v1/runners/{id}/logs` | Get a [runner's logs](#runner-logs) as text. Follow them with `follow=true`. |
@@ -332,6 +333,20 @@ arvm_runners{pool="linux-runners",state="busy"} 2
 arvm_runners{pool="linux-runners",state="failed"} 0
 ```
 
+### Check the connection to GitHub
+
+`/ready` answers `200` with `{"status":"ready"}` if GitHub answered for every scale set in the last 3 minutes, or if there are no GitHub pools. Otherwise it answers `503` with `{"status":"not ready"}`. The log says why.
+
+```bash
+curl --max-time 5 http://localhost:8443/ready
+```
+
+- GitHub answers each request for jobs after about a minute, also if there are none. Only these answers count, and the first session after a start or after such an answer. Further sessions do not, so that arvm is also not ready if it can connect again and again but gets no jobs. arvm is therefore also not ready while GitHub refuses its requests for longer than 3 minutes, for example because of a rate limit or a revoked key. A question to `/ready` sends no request to GitHub.
+- After a lost connection, and after the machine slept, it can take 3 minutes until arvm is not ready.
+- After a start, arvm is not ready until GitHub has answered for every scale set. While arvm checks the backends, it does not answer at all, so give each check a time limit of a few seconds.
+- Paused pools and full pools change nothing, and backends are not checked.
+- Do not restart arvm because it is not ready, which does not help against a lost connection. Use `/health` for that.
+
 ### Scrape with Prometheus
 
 Create a token with only the `read` scope, as in [Use a token](#use-a-token), and save it in a file that only Prometheus's user can read (`chmod 600`). In `none` and `optional` mode, you can leave out `authorization` if the target is `localhost`, an IP address or a name in [`api.allowed_hosts`](configuration.md#api).
@@ -399,6 +414,21 @@ groups:
 
 To tell the two causes apart, check whether `rate(arvm_runner_provisioning_failures_total[15m])` is above zero.
 
+### Alert when GitHub does not answer
+
+Without a connection to GitHub, jobs stay queued there and the queue size does not change. This rule fires about 8 minutes after the last answer, so that it does not fire during a start:
+
+```yaml
+groups:
+  - name: arvm-connection
+    rules:
+      - alert: ArvmNoConnection
+        expr: time() - arvm_github_last_response_timestamp_seconds > 180
+        for: 5m
+        annotations:
+          summary: arvm cannot get jobs from GitHub
+```
+
 ### State
 
 These are read when Prometheus asks for them:
@@ -408,9 +438,11 @@ These are read when Prometheus asks for them:
 | `arvm_queue_size` | Gauge | None | Jobs that GitHub has assigned to arvm and that wait for a runner. |
 | `arvm_active_jobs` | Gauge | None | Jobs that are running. |
 | `arvm_runners` | Gauge | `pool`, `state` | Runners that exist. Each pool has all [states](architecture.md#runner-states), also those with 0 runners. |
+| `arvm_github_last_response_timestamp_seconds` | Gauge | None | Unix time of GitHub's last answer for the [scale set](architecture.md#scale-sets) for which that is the longest ago. `0` until GitHub has answered for all of them. Missing if there are no GitHub pools. |
 | `arvm_pool_max_runners` | Gauge | `pool` | The pool's `max_runners`. |
 | `arvm_pool_enabled` | Gauge | `pool` | `1` if the pool creates runners, `0` if it is disabled. `count(arvm_pool_enabled)` is the number of pools. |
 
+- `arvm_github_last_response_timestamp_seconds` has the same time as [`/ready`](#check-the-connection-to-github).
 - GitHub reports the numbers of waiting and running jobs. They keep their last value while arvm has no connection to GitHub.
 - If arvm cannot read its database, the request returns `500` without any metrics, instead of wrong numbers. Prometheus then sets `up` to `0`.
 

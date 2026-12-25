@@ -44,7 +44,14 @@ type Server struct {
 	// deleteWait is how long a request waits until a runner is deleted. It must
 	// be shorter than the server's write timeout and the timeout of clients.
 	deleteWait time.Duration
+	// lastResponse is set by WatchGitHub
+	lastResponse func() (last time.Time, ok bool)
+	now          func() time.Time
 }
+
+// maxResponseAge is how long ago GitHub's last answer can be while arvm is ready.
+// GitHub answers each request for jobs after about a minute.
+const maxResponseAge = 3 * time.Minute
 
 // NewServer creates a new API server. It serves m and adds the state of runners,
 // pools and jobs to it, so m can only be used for one server.
@@ -67,6 +74,7 @@ func NewServer(
 		log:        log,
 		scopes:     make(map[*mux.Route]string),
 		deleteWait: 20 * time.Second,
+		now:        time.Now,
 
 		dashboardRoutes: make(map[*mux.Route]bool),
 	}
@@ -75,7 +83,7 @@ func NewServer(
 	closing, stop := context.WithCancel(context.Background())
 	srv.closing = closing
 
-	m.Registry().MustRegister(&stateCollector{store: s, poolMgr: poolMgr, dispatcher: d})
+	m.Registry().MustRegister(&stateCollector{store: s, poolMgr: poolMgr, dispatcher: d, lastResponse: srv.lastGitHubResponse})
 	srv.setupRoutes()
 
 	srv.server = &http.Server{
@@ -90,6 +98,26 @@ func NewServer(
 	return srv
 }
 
+// WatchGitHub sets where the time of GitHub's last answer comes from. Its ok is
+// false if there is nothing to wait for, as without a call of WatchGitHub. It
+// must be called before the server is used, and its argument must not block.
+func (s *Server) WatchGitHub(lastResponse func() (last time.Time, ok bool)) {
+	s.lastResponse = lastResponse
+}
+
+func (s *Server) lastGitHubResponse() (last time.Time, ok bool) {
+	if s.lastResponse == nil {
+		return time.Time{}, false
+	}
+	return s.lastResponse()
+}
+
+// ready reports whether arvm can get jobs. It sends no requests.
+func (s *Server) ready() bool {
+	last, ok := s.lastGitHubResponse()
+	return !ok || !last.IsZero() && s.now().Sub(last) <= maxResponseAge
+}
+
 func (s *Server) setupRoutes() {
 	s.router = mux.NewRouter()
 	s.handler = s.recordRequests(s.router)
@@ -100,6 +128,10 @@ func (s *Server) setupRoutes() {
 	// Health check
 	s.handle(http.MethodGet, "/health", scopePublic, s.handleHealth)
 	s.handle(http.MethodGet, "/api/v1/health", scopePublic, s.handleHealth)
+
+	// Connection to GitHub
+	s.handle(http.MethodGet, "/ready", scopePublic, s.handleReady)
+	s.handle(http.MethodGet, "/api/v1/ready", scopePublic, s.handleReady)
 
 	// Runners
 	s.handle(http.MethodGet, "/api/v1/runners", store.ScopeRead, s.handleListRunners)
@@ -142,6 +174,7 @@ func (s *Server) setupDashboard() {
 		Mode:       func() string { return s.cfg.Auth.Mode },
 		TLS:        func() bool { return s.cfg.TLS.Enabled },
 		CheckHost:  s.checkHost,
+		Ready:      s.ready,
 		Log:        s.log,
 	})
 	if err != nil {
@@ -168,6 +201,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"time":   time.Now().UTC().Format(time.RFC3339),
 	}
 	s.writeJSON(w, http.StatusOK, response)
+}
+
+// handleReady gives no reason, since it needs no token.
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if !s.ready() {
+		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not ready"})
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
 func (s *Server) handleListRunners(w http.ResponseWriter, r *http.Request) {

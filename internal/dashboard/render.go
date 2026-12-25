@@ -29,9 +29,10 @@ type View struct {
 	CanAdmin bool
 	// Flashes are the messages shown above the page content.
 	Flashes []Flash
-	// Version and Health are shown in the footer.
+	// Version and Ready are shown in the footer. Ready is false if GitHub does
+	// not answer.
 	Version string
-	Health  string
+	Ready   bool
 	// Data is the page's own data.
 	Data any
 }
@@ -118,7 +119,7 @@ func (d *Dashboard) view(w http.ResponseWriter, r *http.Request, title, nav stri
 		CanAdmin: d.can(r, store.ScopeAdmin),
 		Flashes:  d.flasher().Take(w, r),
 		Version:  version.Info(),
-		Health:   "ok",
+		Ready:    d.deps.Ready(),
 		Data:     data,
 	}
 }

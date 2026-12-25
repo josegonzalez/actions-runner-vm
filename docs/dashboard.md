@@ -11,7 +11,7 @@ The server can serve a web dashboard on the same address as the [HTTP API](http-
 | Tokens | List, create and revoke [tokens](http-api.md#authentication). A new token is shown once, with its end if it [expires](http-api.md#use-a-token). |
 | Configuration check | Paste a configuration in YAML, TOML or JSON to list its mistakes, like [`arvmctl config validate`](command-reference.md#configuration-files). It is not saved, and files that it names are not read. One configuration is checked at a time. Up to 4 others wait, for at most 10 seconds. More fail at once. |
 
-The overview, runner, pool and job tables reload every 5 seconds while the page is visible. Every page shows the server's version and health at the bottom.
+The overview, runner, pool and job tables reload every 5 seconds while the page is visible. Every page shows the server's version at the bottom, and whether arvm [can get jobs](http-api.md#check-the-connection-to-github) as its health: `ok`, or `no connection to GitHub`. This is from when the page was loaded.
 
 ![The overview, with each pool's runners by state](images/dashboard/overview.png)
 
@@ -26,7 +26,7 @@ api:
     enabled: true
 ```
 
-Then open `http://localhost:8443/` in a browser. The dashboard is served at `/`, and its styles and scripts under `/static/`. `/health` and the API under `/api/v1/` work as before.
+Then open `http://localhost:8443/` in a browser. The dashboard is served at `/`, and its styles and scripts under `/static/`. `/health`, `/ready` and the API under `/api/v1/` work as before.
 
 The pages work without JavaScript. With it, buttons act without reloading the page, and logs can be followed. The dashboard loads nothing from other sites.
 
