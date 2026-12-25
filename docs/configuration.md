@@ -27,6 +27,7 @@ A mistake in the punctuation can make a part of a value look like a setting. arv
 - **Text** that looks like a number, `true`, `false` or a date needs quotes, such as `labels: ["24.04"]`. In YAML, the `settings` of a backend do not need them.
 - **Booleans** are `true` or `false`. YAML's `yes`, `no`, `on` and `off` are errors.
 - **Numbers** must be whole.
+- **YAML files** can have only one document. A `---` at the start and one at the end are fine, but anything after that is an error.
 - **Large YAML files** have limits: 1000 settings in a section, and 4 MB of values that aliases repeat.
 - **TOML files** can have names, tables and arrays that are nested 32 levels deep. The names of all settings, each with the names of its tables, can have about 32 MB together, where each level counts as 25 bytes more. No file with a normal number of settings comes close to that.
 

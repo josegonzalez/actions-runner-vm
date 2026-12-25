@@ -17,12 +17,12 @@ import (
 // decodeYAML returns the plain values of a file, and a function that returns
 // the line of a key, or 0 if it is not known.
 func decodeYAML(data []byte) (any, func(path []any) int, error) {
-	document, another, err := parseYAML(data)
+	document, extra, err := parseYAML(data)
 	if err != nil {
 		return nil, nil, yamlSyntaxError(data, err)
 	}
-	if another > 0 {
-		return nil, nil, fmt.Errorf("line %d: this is after the end of the first document, and a file can have only one", another)
+	if extra != nil {
+		return nil, nil, extra
 	}
 	if len(document.Content) == 0 {
 		return nil, nil, nil // The file is empty
@@ -72,13 +72,13 @@ func decodeYAML(data []byte) (any, func(path []any) int, error) {
 var yamlDocumentStart = regexp.MustCompile(`^yaml: (?:line (\d+): )?did not find expected <document start>$`)
 
 // parseYAML returns the first document of a file, which has no content if the
-// file is empty. If there is another one, it returns the line of that. One
-// empty document can follow, since --- at the end of a file starts it.
-func parseYAML(data []byte) (first *yaml.Node, another int, err error) {
+// file is empty. If anything follows it, extra says where. One empty document
+// can follow, since --- at the end of a file starts it.
+func parseYAML(data []byte) (first *yaml.Node, extra, err error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	first = new(yaml.Node)
 	if err := decoder.Decode(first); err != nil && !errors.Is(err, io.EOF) {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	for more := range 2 {
 		var next yaml.Node
@@ -88,18 +88,19 @@ func parseYAML(data []byte) (first *yaml.Node, another int, err error) {
 		}
 		if err != nil {
 			if m := yamlDocumentStart.FindStringSubmatch(err.Error()); m != nil {
+				// A wrong indentation or bracket also ends the document
 				before, _ := strconv.Atoi(m[1])
-				return first, before + 1, nil
+				return first, fmt.Errorf("line %d: the settings end before this, check the indentation and brackets", before+1), nil
 			}
-			return nil, 0, err
+			return nil, nil, err
 		}
 		value := next.Content[0]
 		empty := value.Kind == yaml.ScalarNode && value.Value == "" && value.Style == 0 && value.Anchor == ""
 		if !empty || more > 0 {
-			return first, next.Line, nil
+			return first, fmt.Errorf("line %d: this is after the end of the first document, and a file can have only one", next.Line), nil
 		}
 	}
-	return first, 0, nil
+	return first, nil, nil
 }
 
 // yamlBackends has the settings of each backend, as they are written.
@@ -242,6 +243,10 @@ func (c *yamlChecker) checkKeys(mapping *yaml.Node) error {
 		key, value := mapping.Content[i], mapping.Content[i+1]
 		if resolveAlias(key).Kind != yaml.ScalarNode {
 			return yamlError(key, "a name must be text")
+		}
+		if resolveAlias(key).ShortTag() == "!!binary" {
+			// It is compared as it is written, but stands for another name
+			return yamlError(key, "a name cannot be !!binary")
 		}
 		if isMerge(key) && !canMerge(value) {
 			return yamlError(key, "<< needs a section, such as the alias *name")

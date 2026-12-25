@@ -66,6 +66,8 @@ func TestParse_AliasesAsNames(t *testing.T) {
 	checkProblems(t, "x-k: &x-k gitea\n*x-k :\n  unknown: 1\n", "yaml", "gitea.unknown: unknown setting")
 	checkProblems(t, "x-k: &x-k gitea\n*x-k :\n  FAKEs3cretTAIL: 1\n", "yaml", "gitea: unknown setting (line 3, name not shown)")
 	checkProblems(t, "x-k: &x-p pools\n*x-p : wrong\n", "yaml", "pools: must be a list")
+	// The text of an anchor can also be the name of a setting
+	mustParse(t, "x-k: &url token\ngitea:\n  url: a\n  *url : b\n", "yaml")
 	// An alias can also stand for a name that is not checked
 	mustParse(t, "x-k: &k x-other\n*k : {a: 1, a: 1}\n", "yaml")
 
@@ -75,10 +77,26 @@ func TestParse_AliasesAsNames(t *testing.T) {
 	}
 }
 
+// A name in base64 would not be noticed as the same one.
+func TestParse_BinaryNames(t *testing.T) {
+	const message = "a name cannot be !!binary"
+	for content, want := range map[string]string{
+		"gitea: {unknown: 1}\n!!binary Z2l0ZWE= :\n":                         "line 2: " + message,
+		"x-k: &k !!binary Z2l0ZWE=\ngitea: {unknown: 1}\n*k :\n":             "line 3: " + message,
+		"gitea:\n  url: a\n  !<tag:yaml.org,2002:binary> dXJs : b\n":         "line 3: " + message,
+		"backends:\n- name: a\n  settings: {a: b,\n    !!binary YQ== : c}\n": "line 4: " + message,
+	} {
+		checkYAMLError(t, content, want)
+	}
+	// Programs can write this tag for <<
+	mustParse(t, "x-k: &k {url: a}\ngitea:\n  !!merge <<: *k\n", "yaml")
+}
+
 func TestParse_Documents(t *testing.T) {
 	const (
 		content = "global: {log_level: debug}\n"
 		message = "this is after the end of the first document, and a file can have only one"
+		ends    = "the settings end before this, check the indentation and brackets"
 	)
 	for _, valid := range []string{
 		"---\n" + content,
@@ -104,14 +122,18 @@ func TestParse_Documents(t *testing.T) {
 		content + "---\n" + content:                      "line 2: " + message,
 		content + "---\nnull\n":                          "line 2: " + message,
 		content + "# A comment\n\n--- # Another\n[]\n":   "line 4: " + message,
-		content + "...\n" + content:                      "line 3: " + message,
+		content + "--- ''\n":                             "line 2: " + message,
+		content + "--- &a\n":                             "line 2: " + message,
+		content + "...\n" + content:                      "line 3: " + ends,
+		"  api: {}\n" + content:                          "line 2: " + ends,
+		"{global: {log_level: debug}}}\n":                "line 1: " + ends,
 		content + strings.Repeat("---\n", 100000):        "line 3: " + message, // Many take too long
 		content + "---\n---\n" + content:                 "line 3: " + message,
 		"---\n---\n" + content:                           "line 2: " + message,
 		content + "---\n# *a\na: *a\nb: *a\n":            "line 4: the alias refers to an anchor that does not exist",
 		content + "---\n- a\n- [\n":                      "line 4: did not find expected node content",
-		"{global: {log_level: debug}}\n# A\npools: []\n": "line 3: " + message,
-		"{} pools\n": "line 1: " + message,
+		"{global: {log_level: debug}}\n# A\npools: []\n": "line 3: " + ends,
+		"{} pools\n":                                     "line 1: " + ends,
 	} {
 		checkYAMLError(t, invalid, want)
 	}
