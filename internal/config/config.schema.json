@@ -89,6 +89,14 @@
             "string",
             "null"
           ]
+        },
+        "job_log_details": {
+          "description": "Show the pool and the image of a runner in the log of its job on GitHub. Everyone can read the logs of a public repository.",
+          "default": false,
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

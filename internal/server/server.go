@@ -136,6 +136,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	// Initialize runner manager
 	runnerMgr := runner.NewManager(s, coord, runner.Providers{GitHub: ghClient}, poolMgr, runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
+		JobLogDetails:        cfg.Global.JobLogDetails,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
 		BaseMaxAges:          baseMaxAges,
 		Metrics:              m,

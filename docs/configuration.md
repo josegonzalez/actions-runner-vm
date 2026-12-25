@@ -99,6 +99,30 @@ global:
 | `max_concurrent_runners` | `50` | Maximum runners across all pools. Jobs above the limit wait on GitHub. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
 | `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. |
+| `job_log_details` | `false` | Show the pool and the image of a runner in the [log of its job](#details-in-the-log-of-a-job) on GitHub. |
+
+### Details in the log of a job
+
+The log of a job on GitHub shows only the name of its runner. With `job_log_details: true`, the step "Set up job" also has a group `arvm` with the runner's pool and image:
+
+```
+arvm
+  Pool: linux-runners
+  Image: images:ubuntu/22.04
+```
+
+**Everyone can read the logs of a public repository.** arvm therefore leaves out what could name a host:
+
+| Backend | Configured image | Shown |
+|---------|------------------|-------|
+| All | A path that starts with `/`, `.` or `~`, or a name that ends in `.ext4` | No image |
+| `docker`, `firecracker` | `registry.example.com:5000/team/image:1` | `team/image:1`, without the registry |
+| `incus-vm`, `incus-container`, `lxd` | `pi1:base` | `base`, without the remote. `images`, `ubuntu` and `ubuntu-daily` are public and stay. |
+| `orbstack` | `ubuntu:24.04` | `ubuntu:24.04` |
+
+The names of pools and the rest of an image's name are shown as they are, so check them before you turn this on. The runner's name has the pool's name in it in any case, but shortened if it is long.
+
+arvm writes the details to the file `.setup_info` in the runner's directory, and replaces one that the image already has. If that fails, the runner starts without them. Runners for Gitea do not show details.
 
 ### Old runner versions
 
