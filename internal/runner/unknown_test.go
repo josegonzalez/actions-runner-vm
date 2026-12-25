@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -47,6 +48,77 @@ func TestJobWithoutEnd(t *testing.T) {
 			}
 			gt.wantJob("completed", "succeeded", true)
 		})
+	}
+}
+
+// The first runner of a job is lost, and the job starts again on another one.
+func TestJobStartsOnAnotherRunner(t *testing.T) {
+	for _, firstIsGone := range []bool{true, false} {
+		t.Run(fmt.Sprintf("first is gone=%v", firstIsGone), func(t *testing.T) {
+			tt := newTracked(t)
+			for _, id := range []string{"r1", "r2", "r3"} {
+				tt.add(id, StateIdle, true, 0)
+			}
+			start := func(id string) {
+				t.Helper()
+				if err := tt.m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			remove := func() {
+				t.Helper()
+				if err := tt.s.DeleteRunner("r1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start("r1")
+			before, err := tt.s.ListJobs(time.Now().Add(-time.Hour), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if firstIsGone {
+				remove()
+				tt.wantJob("unknown", "", false)
+			}
+			start("r2")
+			if !firstIsGone {
+				remove()
+			}
+			tt.want("r2", StateBusy, true)
+			tt.wantJob("in_progress", "", false)
+			jobs, err := tt.s.ListJobs(time.Now().Add(-time.Hour), "")
+			if err != nil || len(jobs) != 1 || jobs[0].RunnerID.String != "r2" || !jobs[0].StartedAt.Time.After(before[0].StartedAt.Time) {
+				t.Errorf("Expected the job to start again on r2, got %+v, %v", jobs, err)
+			}
+
+			if err := tt.m.JobCompleted(context.Background(), types.JobEvent{RequestID: 5, RunnerName: "r2", Result: "succeeded"}); err != nil {
+				t.Fatal(err)
+			}
+			tt.m.wg.Wait()
+			tt.wantJob("completed", "succeeded", true)
+
+			// A completed job stays as it is
+			start("r3")
+			tt.wantJob("completed", "succeeded", true)
+		})
+	}
+}
+
+// IDs of Gitea's jobs repeat after it was installed again, so the same ID on another
+// runner is a job of its own.
+func TestGitea_JobStartsOnAnotherRunner(t *testing.T) {
+	gt := newGiteaTest(t)
+	gt.both("r1", 41, StateIdle, "online", time.Hour)
+	gt.both("r2", 42, StateIdle, "online", time.Hour)
+	gt.jobStarted(7, 41, "r1")
+	if err := gt.s.DeleteRunner("r1"); err != nil {
+		t.Fatal(err)
+	}
+	gt.jobStarted(7, 42, "r2")
+	gt.want("r2", StateBusy, true)
+	jobs := gt.jobs()
+	if len(jobs) != 2 || jobs[0].Status != "unknown" || jobs[1].Status != "in_progress" || jobs[1].RunnerID.String != "r2" {
+		t.Errorf("Expected a new job that is in progress, got %+v", jobs)
 	}
 }
 

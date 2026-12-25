@@ -1066,7 +1066,12 @@ func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, er
 		return nil, fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
 	}
 	if job != nil {
-		return job, nil
+		if job.CompletedAt.Valid || job.RunnerID.String == r.ID {
+			return job, nil
+		}
+		// It starts again on another runner, for example after its first one was lost
+		job.Status = "in_progress"
+		return job, m.assignJob(job, r, event)
 	}
 
 	queuedAt := event.QueuedAt
@@ -1088,13 +1093,18 @@ func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, er
 	if err := m.store.CreateJob(job); err != nil {
 		return nil, fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
 	}
+	return job, m.assignJob(job, r, event)
+}
+
+// assignJob saves that a job starts now on a runner.
+func (m *Manager) assignJob(job *store.Job, r *store.Runner, event types.JobEvent) error {
 	job.RunnerID = sql.NullString{String: r.ID, Valid: true}
 	job.AssignedAt = sql.NullTime{Time: event.AssignedAt, Valid: !event.AssignedAt.IsZero()}
 	job.StartedAt = sql.NullTime{Time: time.Now(), Valid: true}
 	if err := m.store.UpdateJob(job); err != nil {
-		return nil, fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
+		return fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
 	}
-	return job, nil
+	return nil
 }
 
 // JobCompleted records a job's result and deletes its runner in the background,

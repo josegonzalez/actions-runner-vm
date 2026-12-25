@@ -49,16 +49,19 @@ func New(path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to run migrations: %w", err)
 	}
 
-	// Older versions deleted runners without changing their jobs
-	if _, err := db.Exec(`
+	return s, nil
+}
+
+// markJobsWithoutRunner updates the jobs of runners that older versions deleted without
+// changing their jobs.
+func (s *Store) markJobsWithoutRunner() error {
+	if _, err := s.db.Exec(`
 		UPDATE jobs SET status = ? WHERE status = 'in_progress' AND completed_at IS NULL
 			AND NOT EXISTS (SELECT 1 FROM runners WHERE runners.id = jobs.runner_id)
 	`, JobUnknown); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("failed to update jobs without a runner: %w", err)
+		return fmt.Errorf("failed to update jobs without a runner: %w", err)
 	}
-
-	return s, nil
+	return nil
 }
 
 // Close closes the database connection, and then releases the lock.
@@ -359,7 +362,8 @@ func (s *Store) DeleteRunner(id string) error {
 }
 
 // JobUnknown is the status of a job whose runner is gone, but that no message said
-// was over. It has no result and no end, unless a late message still says so.
+// was over. It has no result and no end, unless a late message still says so, or it
+// starts on another runner.
 const JobUnknown = "unknown"
 
 // Job represents a job in the database.

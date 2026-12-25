@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 )
 
 func TestNew(t *testing.T) {
@@ -553,7 +555,7 @@ func TestCleanupOldData_UnknownJobs(t *testing.T) {
 }
 
 // Older versions deleted runners without changing their jobs.
-func TestNew_JobsWithoutRunner(t *testing.T) {
+func TestNewLocked_JobsWithoutRunner(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	s, err := New(path)
 	if err != nil {
@@ -573,14 +575,43 @@ func TestNew_JobsWithoutRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if s, err = New(path); err != nil {
+	check := func(open func() (*Store, error), want ...string) {
+		t.Helper()
+		s, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if got := queryStrings(t, s, "SELECT status FROM jobs ORDER BY id"); !reflect.DeepEqual(got, want) {
+			t.Errorf("Expected %v, got %v", want, got)
+		}
+	}
+	// Commands that run next to the server change nothing
+	check(func() (*Store, error) { return New(path) }, "in_progress", "in_progress", "completed", "queued")
+	check(func() (*Store, error) { return NewLocked(path, logging.New("fatal")) }, "unknown", "in_progress", "completed", "queued")
+}
+
+// A command such as arvm token opens the database while something else writes to it.
+func TestNew_DoesNotWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := New(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	want := []string{"unknown", "in_progress", "completed", "queued"}
-	if got := queryStrings(t, s, "SELECT status FROM jobs ORDER BY id"); !reflect.DeepEqual(got, want) {
-		t.Errorf("Expected %v, got %v", want, got)
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO settings (key, value, updated_at) VALUES ('a', 'b', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	other, err := New(path)
+	if err != nil {
+		t.Fatalf("Expected no wait for the write lock, got %v", err)
+	}
+	other.Close()
 }
 
 // Both change together, or neither does.

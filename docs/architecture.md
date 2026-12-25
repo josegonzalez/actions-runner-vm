@@ -123,7 +123,7 @@ If creating an instance is stopped at its time limit, the backend may still go o
 
 ### Jobs without an end
 
-GitHub tells arvm in a message that a job is over. If arvm misses it, for example since it was stopped, the runner of the job is deleted once GitHub no longer knows it. The job then gets the status `unknown`, without a result or an end, since arvm does not guess them. Look at the run on GitHub for the result. If the message still arrives later, the job becomes `completed` as usual.
+GitHub tells arvm in a message that a job is over. If arvm misses it, for example since it was stopped, the runner of the job is deleted once GitHub no longer knows it. The job then gets the status `unknown`, without a result or an end, since arvm does not guess them. Look at the run on GitHub for the result. If the message still arrives later, the job becomes `completed` as usual. If the job starts again on another runner, it becomes `in_progress` again. For Gitea, whose job IDs can repeat, that is listed as another job.
 
 At startup, jobs that are `in_progress` but have no runner anymore also become `unknown`. The [retention](configuration.md#storage) applies to them as to other jobs, but counts from when the job started, and is at least 5 days.
 
