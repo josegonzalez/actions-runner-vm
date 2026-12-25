@@ -90,6 +90,9 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 
 // newWithStore creates the parts of a server that uses s.
 func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Server, error) {
+	if err := checkGitHubServer(cfg.GitHub, s); err != nil {
+		return nil, err
+	}
 	if err := checkUserData(cfg.Pools); err != nil {
 		return nil, err
 	}
@@ -176,6 +179,59 @@ func baseMaxAges(backends []config.BackendConfig) (map[string]time.Duration, err
 	return ages, nil
 }
 
+// changingServerDocs explains how to change github.api_url.
+const changingServerDocs = "https://github.com/josegonzalez/actions-runner-vm/blob/main/docs/configuration.md#changing-the-server"
+
+// checkGitHubServer returns an error if the runners in s belong to another GitHub
+// server than the configured one. The new server would not know them, so arvm
+// would delete them during their jobs. It does not change the stored server, since
+// the start can still fail, and the old address must work then.
+func checkGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
+	server, err := cfg.Server()
+	if err != nil {
+		return err
+	}
+	stored, found, err := s.GetSetting(store.SettingGitHubServer)
+	if err != nil {
+		return fmt.Errorf("failed to read the GitHub server from the database: %w", err)
+	}
+	if found && stored != server {
+		count, err := s.CountRunnersOf(config.ProviderGitHub)
+		if err != nil {
+			return fmt.Errorf("failed to count the runners of %s: %w", stored, err)
+		}
+		if count > 0 {
+			runners, gone := fmt.Sprintf("%d runners still belong", count), "they are gone"
+			if count == 1 {
+				runners, gone = "1 runner still belongs", "it is gone"
+			}
+			return fmt.Errorf("github.api_url changed from %s to %s, but %s to %s. Start arvm with the old address and wait until %s, see %s",
+				stored, server, runners, stored, gone, changingServerDocs)
+		}
+	}
+	return nil
+}
+
+// saveGitHubServer saves the configured GitHub server, unless it is stored
+// already. This must happen before runners are created or checked.
+func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
+	server, err := cfg.Server()
+	if err != nil {
+		return err
+	}
+	stored, found, err := s.GetSetting(store.SettingGitHubServer)
+	if err != nil {
+		return fmt.Errorf("failed to read the GitHub server from the database: %w", err)
+	}
+	if found && stored == server {
+		return nil
+	}
+	if err := s.SetSetting(store.SettingGitHubServer, server); err != nil {
+		return fmt.Errorf("failed to save the GitHub server in the database: %w", err)
+	}
+	return nil
+}
+
 // checkUserData returns an error if the user data file of a pool cannot be
 // read. Otherwise every runner of the pool would fail.
 func checkUserData(pools []config.PoolConfig) error {
@@ -253,6 +309,11 @@ func (s *Server) start(ctx context.Context) error {
 	// Start pool manager
 	if err := s.poolMgr.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start pool manager: %w", err)
+	}
+
+	// The existing runners belong to this server from now on
+	if err := saveGitHubServer(s.cfg.GitHub, s.store); err != nil {
+		return err
 	}
 
 	// Start runner manager

@@ -1103,6 +1103,33 @@ func TestCreateRunner_DuplicateName(t *testing.T) {
 	}
 }
 
+func TestSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	createOldDatabase(t, path) // Without the table
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(key, want string, wantFound bool) {
+		t.Helper()
+		if got, found, err := s.GetSetting(key); got != want || found != wantFound || err != nil {
+			t.Errorf("Expected %q, %v for %s, got %q, %v, %v", want, wantFound, key, got, found, err)
+		}
+	}
+	check("a", "", false)
+	for _, value := range []string{"1", "2", ""} {
+		if err := s.SetSetting("a", value); err != nil {
+			t.Fatal(err)
+		}
+		check("a", value, true)
+	}
+	check("b", "", false)
+	closeStore(t, s)
+	if _, _, err := s.GetSetting("a"); err == nil {
+		t.Error("Expected an error from a closed store")
+	}
+}
+
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }

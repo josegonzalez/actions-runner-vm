@@ -521,6 +521,10 @@ func TestConfigURL(t *testing.T) {
 		{"https://api.github.com/", "https://github.com/my-org"},
 		{"https://github.mycompany.com/api/v3", "https://github.mycompany.com/my-org"},
 		{"https://api.tenant.ghe.com", "https://tenant.ghe.com/my-org"},
+		{"https://API.github.com:443/", "https://github.com/my-org"},
+		{"https://GitHub.example.com/api/v3", "https://github.example.com/my-org"},
+		{"http://github.example.com:80", "http://github.example.com/my-org"},
+		{"https://github.example.com:8443/api/v3", "https://github.example.com:8443/my-org"},
 		{"not a url", ""},
 	}
 	for _, tt := range tests {

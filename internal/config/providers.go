@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -49,6 +50,46 @@ func (c GitHubConfig) Configured() bool {
 func (c GiteaConfig) Configured() bool {
 	c.PollInterval = ""
 	return c != GiteaConfig{}
+}
+
+// ParseAPIURL parses api_url, which must be set. The host of the result is in
+// lowercase. Neither the result nor the error has credentials from the URL, since
+// arvm does not use them and errors of failed requests contain the address.
+func (c GitHubConfig) ParseAPIURL() (*url.URL, error) {
+	u, err := url.Parse(c.APIURL)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return nil, errors.New("github.api_url must be a full URL, such as https://github.example.com/api/v3")
+	}
+	u.User = nil
+	u.Host = strings.ToLower(u.Host)
+	return u, nil
+}
+
+// Server returns the host that runners are registered with, such as github.com,
+// and its port if that is not the default one. Different spellings of the same
+// address have the same result.
+func (c GitHubConfig) Server() (string, error) {
+	if c.APIURL == "" {
+		return "github.com", nil
+	}
+	u, err := c.ParseAPIURL()
+	if err != nil {
+		return "", err
+	}
+
+	// Only GitHub Enterprise Server uses the same host for its API
+	host := u.Hostname()
+	if host == "api.github.com" || strings.HasSuffix(host, ".ghe.com") {
+		host = strings.TrimPrefix(host, "api.")
+	}
+	port := u.Port()
+	if port == "" || (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		if strings.Contains(host, ":") {
+			return "[" + host + "]", nil // An IPv6 address
+		}
+		return host, nil
+	}
+	return net.JoinHostPort(host, port), nil
 }
 
 // Interval parses the time between two polls.
