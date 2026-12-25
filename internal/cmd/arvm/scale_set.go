@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -91,7 +92,15 @@ type pruner struct {
 	yes      bool
 }
 
+// run returns errors that are safe to print, since they can have text from GitHub.
 func (p pruner) run(ctx context.Context, cfg *config.Config) error {
+	if err := p.prune(ctx, cfg); err != nil {
+		return errors.New(printable(err.Error()))
+	}
+	return nil
+}
+
+func (p pruner) prune(ctx context.Context, cfg *config.Config) error {
 	// Disabled pools count too, since they keep their scale set
 	groups := pool.NewManager(cfg.Pools, nil, logging.NewWithOutput("error", io.Discard)).Groups()
 	scope, prefix := cfg.GitHub.Scope.Name, cfg.GitHub.ScaleSetPrefix
@@ -167,16 +176,16 @@ func (p pruner) run(ctx context.Context, cfg *config.Config) error {
 // list prints a table of scale sets.
 func (p pruner) list(sets []github.ScaleSet) error {
 	w := tabwriter.NewWriter(p.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tLABELS\tCREATED\tASSIGNED JOBS\tRUNNERS\tDELETE")
+	fmt.Fprintln(w, "NAME\tLABELS\tCREATED\tWAITING JOBS\tRUNNERS\tDELETE")
 	for _, set := range sets {
 		jobs, runners, action := "unknown", "unknown", "yes"
 		if n := set.Statistics; n != nil {
-			jobs, runners = fmt.Sprint(n.TotalAssignedJobs), fmt.Sprint(n.TotalRegisteredRunners)
+			jobs, runners = fmt.Sprint(set.WaitingJobs()), fmt.Sprint(n.TotalRegisteredRunners)
 		}
 		if reason := set.InUse(); reason != "" {
 			action = "no, " + reason
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", set.Name, printable(strings.Join(set.Labels, ",")),
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", set.Name, quoted(set.Labels),
 			set.Created.UTC().Format(time.DateOnly), jobs, runners, action)
 	}
 	return w.Flush()
@@ -216,12 +225,33 @@ func count(n int, noun string) string {
 	return fmt.Sprintf("%d %s", n, noun)
 }
 
-// printable replaces characters that could control a terminal or break a table.
+// quoted lists labels, so that none can look like another column.
+func quoted(labels []string) string {
+	list := make([]string, 0, len(labels))
+	for _, label := range labels {
+		list = append(list, strconv.Quote(label))
+	}
+	return printable(strings.Join(list, ","))
+}
+
+// maxTextLength limits how many characters of a text from GitHub are printed.
+const maxTextLength = 500
+
+// printable shortens a text and replaces characters that could control a terminal
+// or break a table.
 func printable(s string) string {
-	return strings.Map(func(r rune) rune {
+	text := []rune(s)
+	short := len(text) > maxTextLength
+	if short {
+		text = text[:maxTextLength]
+	}
+	for i, r := range text {
 		if !unicode.IsPrint(r) {
-			return '?'
+			text[i] = '?'
 		}
-		return r
-	}, s)
+	}
+	if short {
+		return string(text) + "..."
+	}
+	return string(text)
 }

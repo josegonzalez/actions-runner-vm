@@ -130,7 +130,7 @@ func TestScaleSetPrune(t *testing.T) {
 	}{
 		{name: "none unused", api: &fakeScaleSets{sets: []scaleset.RunnerScaleSet{used}}, want: []string{"No unused scale sets", "my-org"}, without: []string{"[y/N]"}},
 		{name: "one unused", api: &fakeScaleSets{sets: one(&numbers{})}, answer: "y\n", opened: []int{2}, deleted: []int{2},
-			want:    []string{b + "  old     2026-01-02  0              0        yes", `Delete 1 scale set in my-org? Another arvm server with the prefix "arvm" may use it. [y/N]`, "Deleted " + b},
+			want:    []string{b + `  "old"   2026-01-02  0             0        yes`, `Delete 1 scale set in my-org? Another arvm server with the prefix "arvm" may use it. [y/N]`, "Deleted " + b},
 			without: []string{usedScaleSet, "waiting"}},
 		{name: "other prefixes", api: &fakeScaleSets{sets: []scaleset.RunnerScaleSet{
 			testSet(2, "arvm-pi-bbbbbbbbbbbb", &numbers{}), testSet(3, "arvm-test", &numbers{}), testSet(4, "other-bbbbbbbbbbbb", &numbers{}),
@@ -139,6 +139,7 @@ func TestScaleSetPrune(t *testing.T) {
 
 		{name: "registered runner", api: &fakeScaleSets{sets: one(&numbers{TotalRegisteredRunners: 1})}, yes: true, want: []string{b, "no, it has registered runners", "Nothing to delete"}},
 		{name: "running job", api: &fakeScaleSets{sets: one(&numbers{TotalAssignedJobs: 1, TotalRunningJobs: 1})}, yes: true, want: []string{b, "no, it has running jobs"}},
+		{name: "busy runner", api: &fakeScaleSets{sets: one(&numbers{TotalBusyRunners: 1})}, yes: true, want: []string{b, "no, it has running jobs"}},
 		{name: "no numbers", api: &fakeScaleSets{sets: one(nil)}, yes: true, want: []string{b, "no, GitHub does not say"}},
 		{name: "in use, with a terminal", api: &fakeScaleSets{sets: one(&numbers{TotalRegisteredRunners: 1})}, answer: "y\n", without: []string{"[y/N]"}},
 		{name: "in use, without a terminal", api: &fakeScaleSets{sets: one(&numbers{TotalRegisteredRunners: 1})}, noTerminal: true},
@@ -170,7 +171,12 @@ func TestScaleSetPrune(t *testing.T) {
 
 		{name: "waiting jobs", api: &fakeScaleSets{sets: one(&numbers{TotalAssignedJobs: 2})}, answer: "y\n", opened: []int{2}, deleted: []int{2}, want: []string{"2 waiting jobs may have to be run again."}},
 		{name: "waiting jobs with --yes", api: &fakeScaleSets{sets: one(&numbers{TotalAssignedJobs: 2})}, yes: true, opened: []int{2}, deleted: []int{2}, want: []string{"2 waiting jobs may have to be run again."}},
-		{name: "more waiting jobs", api: &fakeScaleSets{sets: two, later: map[int]*numbers{2: {TotalAssignedJobs: 1}}}, answer: "y\n", opened: []int{3}, deleted: []int{3}, want: []string{"Kept " + b + ": GitHub assigned more jobs"}},
+		{name: "available and acquired jobs", api: &fakeScaleSets{sets: one(&numbers{TotalAvailableJobs: 2, TotalAcquiredJobs: 1})}, answer: "y\n", opened: []int{2}, deleted: []int{2},
+			want: []string{"2026-01-02  3 ", "3 waiting jobs may have to be run again."}},
+		{name: "available jobs with --yes", api: &fakeScaleSets{sets: one(&numbers{TotalAvailableJobs: 1})}, yes: true, opened: []int{2}, deleted: []int{2}, want: []string{"1 waiting job may have to be run again."}},
+		{name: "more available jobs", api: &fakeScaleSets{sets: two, later: map[int]*numbers{2: {TotalAvailableJobs: 1}}}, answer: "y\n", opened: []int{3}, deleted: []int{3}, want: []string{"Kept " + b + ": more jobs wait for it"}},
+		{name: "more acquired jobs", api: &fakeScaleSets{sets: two, inSession: map[int]*numbers{2: {TotalAcquiredJobs: 1}}}, yes: true, opened: []int{2, 3}, deleted: []int{3}, want: []string{"Kept " + b}},
+		{name: "more waiting jobs", api: &fakeScaleSets{sets: two, later: map[int]*numbers{2: {TotalAssignedJobs: 1}}}, answer: "y\n", opened: []int{3}, deleted: []int{3}, want: []string{"Kept " + b + ": more jobs wait for it"}},
 		{name: "more waiting jobs with --yes", api: &fakeScaleSets{sets: two, inSession: map[int]*numbers{2: {TotalAssignedJobs: 1}}}, yes: true, opened: []int{2, 3}, deleted: []int{3}, want: []string{"Kept " + b}},
 
 		{name: "list fails", api: &fakeScaleSets{listErr: failure}, yes: true, fails: true},
@@ -213,6 +219,49 @@ func TestScaleSetPrune_Canceled(t *testing.T) {
 	// The time limit of the fake session fails if its context was canceled
 	if strings.Contains(out.String(), "failed to close") {
 		t.Errorf("Expected the session to be closed with a context of its own, got %s", out.String())
+	}
+}
+
+// A dot in the prefix is not a pattern.
+func TestScaleSetPrune_PrefixWithDot(t *testing.T) {
+	cfg := *pruneConfig
+	cfg.GitHub.ScaleSetPrefix = "arvm.pi"
+	api := &fakeScaleSets{sets: []scaleset.RunnerScaleSet{testSet(2, "arvmxpi-bbbbbbbbbbbb", &numbers{}), testSet(3, "arvm.pi-bbbbbbbbbbbb", &numbers{})}}
+	if err := (pruner{api: api, in: strings.NewReader(""), out: &bytes.Buffer{}, yes: true}).run(context.Background(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(api.deleted, []int{3}) {
+		t.Errorf("Expected only 3 to be deleted, got %v", api.deleted)
+	}
+}
+
+func TestScaleSetPrune_TextFromGitHub(t *testing.T) {
+	bad := errors.New("\x1b[2J\r\n\u202e" + strings.Repeat("x", 10000))
+	set := testSet(2, "arvm-bbbbbbbbbbbb", &numbers{})
+	set.Labels = []scaleset.Label{{Name: "a   2026-01-01   0"}, {Name: "b\"\x1b\n"}, {Name: strings.Repeat("c", 10000)}}
+	sets := []scaleset.RunnerScaleSet{set}
+	for _, tt := range []struct {
+		name string
+		api  *fakeScaleSets
+	}{
+		{"list", &fakeScaleSets{listErr: bad}},
+		{"numbers", &fakeScaleSets{sets: sets, noNumbers: true, readErrs: map[int]error{2: bad}}},
+		{"deletion", &fakeScaleSets{sets: sets, deleteErrs: map[int]error{2: bad}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := pruner{api: tt.api, in: strings.NewReader(""), out: &out, yes: true}.run(context.Background(), pruneConfig)
+			if err == nil {
+				t.Fatal("Expected an error")
+			}
+			text := out.String() + err.Error()
+			if strings.ContainsAny(text, "\x1b\r\u202e") || strings.Contains(err.Error(), "\n") || len(text) > 4000 {
+				t.Errorf("Expected short text without control characters, got %d bytes: %q", len(text), text)
+			}
+			if tt.name == "deletion" && !strings.Contains(text, `"a   2026-01-01   0","b\"\x1b\n","ccc`) {
+				t.Errorf("Expected quoted labels, got %s", text)
+			}
+		})
 	}
 }
 

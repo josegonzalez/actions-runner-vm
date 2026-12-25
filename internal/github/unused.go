@@ -112,8 +112,8 @@ func (s ScaleSet) InUse() string {
 	return inUse(s.Statistics)
 }
 
-// WaitingJobs returns how many jobs are assigned to the scale set, but do not
-// run yet.
+// WaitingJobs returns how many jobs wait for the scale set. It can be too high,
+// but should not be too low.
 func (s ScaleSet) WaitingJobs() int {
 	return waitingJobs(s.Statistics)
 }
@@ -135,7 +135,9 @@ func waitingJobs(n *scaleset.RunnerScaleSetStatistic) int {
 	if n == nil {
 		return 0
 	}
-	return max(n.TotalAssignedJobs-n.TotalRunningJobs, 0)
+	// Without a server that acquires them, jobs may stay available. GitHub does not
+	// document whether these numbers overlap.
+	return n.TotalAvailableJobs + n.TotalAcquiredJobs + max(n.TotalAssignedJobs-n.TotalRunningJobs, 0)
 }
 
 // UnusedScaleSets returns the scale sets with a prefix that no group uses, with
@@ -284,7 +286,7 @@ func changed(numbers *scaleset.RunnerScaleSetStatistic, set ScaleSet) string {
 		return reason
 	}
 	if waitingJobs(numbers) > set.WaitingJobs() {
-		return "GitHub assigned more jobs to it in the meantime"
+		return "more jobs wait for it than before"
 	}
 	return ""
 }

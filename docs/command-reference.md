@@ -31,7 +31,7 @@ arvm serve --config config.yaml
 
 ### Unused scale sets
 
-A change to a pool's labels or to [`scale_set_prefix`](configuration.md#github) leaves the old [scale set](architecture.md#scale-sets) on GitHub, which may still assign jobs to it. `arvm scale-set prune` lists the scale sets that have the configured prefix and that no pool uses, with their labels, creation date, assigned jobs and registered runners. It then asks once whether to delete them. Only `y` or `yes` does.
+A change to a pool's labels or to [`scale_set_prefix`](configuration.md#github) leaves the old [scale set](architecture.md#scale-sets) on GitHub, which may still assign jobs to it. `arvm scale-set prune` lists the scale sets that have the configured prefix and that no pool uses, with their labels, creation date, waiting jobs and registered runners. It then asks once whether to delete them. Only `y` or `yes` does.
 
 ```bash
 arvm scale-set prune --config config.yaml
@@ -42,8 +42,9 @@ Run it as a user that can read the configuration and the private key, such as `s
 - It only looks for the prefix in the configuration. After a change to `scale_set_prefix`, run it with a copy of the configuration that has the old prefix and a single pool with a label that you never used, since the scale sets for the labels in the copy count as used. Do this only once no server has the old prefix.
 - Scale sets of disabled pools are in use.
 - A scale set with registered runners or running jobs is listed, but kept. So is one for which GitHub gives no numbers.
-- If jobs wait for a scale set, the question says how many. You may have to run them again.
+- If jobs wait for a scale set, the question says how many. The number can be too high. You may have to run them again.
 - Just before each deletion, arvm reads the scale set again and opens a session for a moment, which GitHub should refuse if a server is connected. The scale set is kept if that happens, if it has runners by now, or if more jobs wait for it than the question said.
+- If the command says that a server is connected, but there is none, try again later. A session can stay open for a while if the connection to GitHub broke.
 - None of this shows a server that is stopped at the moment. If another server has the same prefix, check that it does not need the listed scale sets.
 
 Without a terminal, for example in a script, the command deletes nothing unless you add `--yes`. The exit code is 1 if GitHub could not be asked, if a deletion failed, or if there was something to delete but no terminal. Otherwise it is 0, also if you answer no or if scale sets are kept.

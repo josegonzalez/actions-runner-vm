@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -125,5 +127,38 @@ func TestScaleSetGone_Token(t *testing.T) {
 	}
 	if _, err := DeleteUnused(context.Background(), c.ScaleSets(), ScaleSet{ID: 9}); err == nil || errors.Is(err, ErrScaleSetGone) {
 		t.Errorf("Expected an error other than ErrScaleSetGone, got %v", err)
+	}
+}
+
+// Ctrl-C while GitHub opens the session must not leave it open.
+func TestDeleteUnused_CanceledWhileOpening(t *testing.T) {
+	const path = "/tenant/_apis/runtime/runnerscalesets/9"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var closed, deleted atomic.Bool
+	mux := newScaleSetMux()
+	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+		answer{status: 200, body: `{"id":9,"name":"arvm-bbbbbbbbbbbb","statistics":{}}`}.write(w)
+	})
+	mux.HandleFunc("POST "+path+"/sessions", func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		time.Sleep(50 * time.Millisecond) // A canceled request would end now
+		answer{status: 200, body: `{"sessionId":"11111111-1111-1111-1111-111111111111","statistics":{}}`}.write(w)
+	})
+	mux.HandleFunc("DELETE "+path+"/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		closed.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("DELETE "+path, func(w http.ResponseWriter, r *http.Request) { deleted.Store(true) })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c, err := NewClient(testConfig(t, srv.URL), metrics.New(), logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = DeleteUnused(ctx, c.ScaleSets(), ScaleSet{ID: 9, Name: "arvm-bbbbbbbbbbbb", Statistics: &scaleset.RunnerScaleSetStatistic{}})
+	if !errors.Is(err, context.Canceled) || !closed.Load() || deleted.Load() {
+		t.Errorf("Expected a closed session and no deletion, got %v, closed: %t, deleted: %t", err, closed.Load(), deleted.Load())
 	}
 }
