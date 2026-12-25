@@ -153,7 +153,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 const maxRESTAnswer = 1 << 20
 
 // limitedTransport cuts off answers after maxRESTAnswer, for requests that the
-// limit applies to.
+// limit applies to and for every answer without success.
 type limitedTransport struct {
 	next    http.RoundTripper
 	applies func(*http.Request) bool
@@ -162,7 +162,7 @@ type limitedTransport struct {
 func (t *limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	applies := t.applies(r)
 	resp, err := t.next.RoundTrip(r)
-	if applies && resp != nil && resp.Body != nil {
+	if resp != nil && resp.Body != nil && (applies || resp.StatusCode/100 != 2) {
 		resp.Body = struct {
 			io.Reader
 			io.Closer
@@ -213,6 +213,11 @@ func (t *redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	to, err := r.URL.Parse(location)
 	if err == nil && to.User == nil && t.sameServer(r.URL, to) {
+		if strings.ContainsAny(to.RawQuery, ` "`) {
+			// An error could not tell where the address ends
+			to.RawQuery = strings.NewReplacer(" ", "%20", `"`, "%22").Replace(to.RawQuery)
+			resp.Header.Set("Location", to.String())
+		}
 		return resp, nil
 	}
 	_ = resp.Body.Close()
@@ -377,14 +382,8 @@ func (c *Client) GetRunner(ctx context.Context, runnerID int64) (runner *github.
 	return runner, err
 }
 
-// findRunner returns the runner with a name, or nil if there is none. The scale
-// set client panics if an answer has fewer runners than it says.
+// findRunner returns the runner with a name, or nil if there is none.
 func (c *Client) findRunner(ctx context.Context, name string) (runner *scaleset.RunnerReference, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			runner, err = nil, fmt.Errorf("unexpected answer from GitHub: %v", p)
-		}
-	}()
 	err = c.runnerRequests.do(func() (err error) {
 		runner, err = c.scaleSets.GetRunnerByName(ctx, name)
 		return err

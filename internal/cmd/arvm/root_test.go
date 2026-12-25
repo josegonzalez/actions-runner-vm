@@ -2,6 +2,10 @@
 package arvm
 
 import (
+	"bytes"
+	"io"
+	"log"
+	"strings"
 	"testing"
 
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
@@ -71,4 +75,25 @@ func TestExecute(t *testing.T) {
 	// Just test that Execute function exists and returns an error type
 	// We can't actually run it without a proper setup
 	_ = Execute
+}
+
+// Go's HTTP client can log a part of an answer, which can have a secret.
+func TestExecute_FiltersStandardLogger(t *testing.T) {
+	usual := log.Writer()
+	defer log.SetOutput(usual)
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	rootCmd.SetArgs([]string{"help"})
+	rootCmd.SetOut(io.Discard)
+	defer func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+	}()
+	if err := Execute(); err != nil {
+		t.Fatal(err)
+	}
+	log.Print("Unsolicited response received on idle HTTP channel starting with secret")
+	if strings.Contains(out.String(), "secret") || !strings.Contains(out.String(), "Unsolicited") {
+		t.Errorf("Expected the message without the data, got %q", out.String())
+	}
 }

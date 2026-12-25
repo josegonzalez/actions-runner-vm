@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/google/go-github/v60/github"
@@ -40,6 +42,17 @@ func TestHideDetails(t *testing.T) {
 		{"invalid address", `queue: parse "https://a:secret/b@c": invalid port ":secret" after host`, `queue: invalid address`},
 		{"header", `Get "https://a.example": broken: malformed MIME header line: "Location: /x?a=\"secret\x01"`, `Get "https://a.example": broken: malformed MIME header line`},
 		{"header without a colon", `malformed MIME header: missing colon: "secret"`, `malformed MIME header: missing colon`},
+		{"length", `Get "https://a.example": broken: bad Content-Length "secret"`, `Get "https://a.example": broken: bad Content-Length`},
+		{"lengths", `http: message cannot contain multiple Content-Length headers; got ["1" "secret \"x"]: end`, `http: message cannot contain multiple Content-Length headers; got: end`},
+		{"encoding", `unsupported transfer encoding: "secret"`, `unsupported transfer encoding`},
+		{"encodings", `too many transfer encodings: ["a" "secret"]`, `too many transfer encodings`},
+		{"trailer", `bad trailer key "secret"`, `bad trailer key`},
+		{"time", `could not get a token: parsing time "\"secret\"" as "2006": cannot parse "secret" as "2006"`, `could not get a token: invalid time`},
+		{"other scheme", `request GET secret:secret?secret failed: failed to send request: Get "secret:secret?secret": unsupported protocol scheme "x"`, `request GET (invalid address) failed: failed to send request: Get "(invalid address)": unsupported protocol scheme "x"`},
+		{"other scheme with a password", `Delete "ftp://a:secret@b/x": no`, `Delete "(invalid address)": no`},
+		{"no scheme", `request DELETE //a:secret@b/x?secret failed(status="400 Bad Request"): no`, `request DELETE (invalid address) failed(status="400 Bad Request"): no`},
+		{"web page", `request GET https://a.example/x?secret failed(status="502 Bad Gateway"): invalid character '<': failed to unmarshal error response body: "<a href=\"https://b.example/c?secret=1\">x</a> <p>What? #1: https://b.example#secret</p> no server"`,
+			`request GET https://a.example/x failed(status="502 Bad Gateway"): invalid character '<': failed to unmarshal error response body: "<a href=\"https://b.example/c\">x</a> <p>What? #1: https://b.example</p> no server"`},
 		{"status line", `malformed HTTP response "secret"`, `malformed HTTP response`},
 
 		{"invalid answer", "a: " + failed + "failed to decode x: invalid character: \"secret\n secret", "a: " + invalid},
@@ -188,7 +201,7 @@ func TestInvalidAnswer_RenewedSession(t *testing.T) {
 
 // After a redirect that arvm followed, an error is about the new address.
 func TestErrorsAfterRedirect(t *testing.T) {
-	const to = "/moved?sig=secret&b=\"a secret\"#secret"
+	const to = "/moved?sig=secret&b=\"a secret\" failed(secret: 404 secret#secret"
 	errBroken := errors.New("broken")
 	for name, call := range map[string]func(ctx context.Context, c *Client) error{
 		"REST":       func(ctx context.Context, c *Client) error { _, err := c.GetRunner(ctx, 42); return err },
@@ -243,10 +256,11 @@ func TestErrorsAfterRedirect(t *testing.T) {
 }
 
 // Each call hides the details of its error.
-func TestErrors_EveryScaleSetCall(t *testing.T) {
+func TestErrors_EveryCall(t *testing.T) {
 	c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
 		switch {
-		case !strings.Contains(r.URL.Path, "/_apis/"), r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions"):
+		case !strings.Contains(r.URL.Path, "/_apis/") && r.URL.Host != "queue.example.com" && !strings.HasSuffix(r.URL.Path, "/runners"),
+			r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions") && !strings.Contains(r.URL.Path, "/2/"):
 			return nil, nil
 		}
 		if r.Method == http.MethodGet {
@@ -270,14 +284,23 @@ func TestErrors_EveryScaleSetCall(t *testing.T) {
 		"delete":        func(ctx context.Context) error { return c.scaleSets.DeleteRunnerScaleSet(ctx, 1) },
 		"runner":        func(ctx context.Context) error { _, err := c.scaleSets.GetRunnerByName(ctx, "r1"); return err },
 		"remove runner": func(ctx context.Context) error { return c.scaleSets.RemoveRunner(ctx, 42) },
-		"close":         s.Close,
+		"open session":  func(ctx context.Context) error { _, err := c.scaleSets.openSession(ctx, 2, "owner"); return err },
+		"JIT config": func(ctx context.Context) error {
+			_, err := c.scaleSets.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{}, 1)
+			return err
+		},
+		"get message":    func(ctx context.Context) error { _, err := s.GetMessage(ctx, 0, 1); return err },
+		"delete message": func(ctx context.Context) error { return s.DeleteMessage(ctx, 7) },
+		"acquire jobs":   func(ctx context.Context) error { _, err := s.AcquireJobs(ctx, []int64{5}); return err },
+		"close":          s.Close,
+		"REST":           func(ctx context.Context) error { _, err := c.ListRunners(ctx); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				err := call(t.Context())
 				wantNoSecret(t, err)
-				if strings.Contains(err.Error(), "?") {
-					t.Errorf("Expected no query, got %v", err)
+				if hidden, ok := err.(*detailError); !ok || strings.Contains(err.Error(), "?") {
+					t.Errorf("Expected an error of hideDetails without a query, got %T %v", hidden, err)
 				}
 			})
 		})
@@ -288,6 +311,8 @@ func TestErrors_EveryScaleSetCall(t *testing.T) {
 func TestErrors_QueueAddress(t *testing.T) {
 	for _, tt := range []struct{ name, queue, want string }{
 		{"query", testQueue + "?sig=a secret", "GET " + testQueue + " failed"},
+		{"query like the end of an address", testQueue + `?a failed(secret: 404 secret \"secret`, "GET " + testQueue + ` failed(status="400 Bad Request")`},
+		{"another scheme", "secret:secret?secret", "GET (invalid address) failed"},
 		{"password", "https://secret:secret@queue.example.com/messages", "GET " + testQueue + " failed"},
 		{"invalid", "https://secret:secret/x@queue.example.com/messages", "invalid address"},
 	} {
@@ -297,15 +322,23 @@ func TestErrors_QueueAddress(t *testing.T) {
 					return textAnswer(r, 200, `{"sessionId":"6c1f2e9d-7b34-4f0b-8a57-5b0e3c1a92d4","messageQueueUrl":"`+tt.queue+`","messageQueueAccessToken":"q"}`), nil
 				}
 				if r.URL.Host == "queue.example.com" {
-					return textAnswer(r, 400, `{}`), nil
+					resp := textAnswer(r, 400, `{}`)
+					resp.Status = "400 Bad Request"
+					return resp, nil
+				}
+				if !strings.HasPrefix(r.URL.Scheme, "http") {
+					return nil, errors.New("unsupported")
 				}
 				return nil, nil
 			})
-			err := useScaleSet(t.Context(), c)
-			wantNoSecret(t, err)
-			if !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("Expected %q, got %v", tt.want, err)
-			}
+			// Another scheme is tried again, like a broken connection
+			synctest.Test(t, func(t *testing.T) {
+				err := useScaleSet(t.Context(), c)
+				wantNoSecret(t, err)
+				if !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("Expected %q, got %v", tt.want, err)
+				}
+			})
 		})
 	}
 }
@@ -327,5 +360,143 @@ func TestErrors_ControlCharacterInRedirect(t *testing.T) {
 	wantNoSecret(t, err)
 	if !strings.Contains(err.Error(), "malformed MIME header line") {
 		t.Errorf("Expected the reason, got %v", err)
+	}
+}
+
+// An error answer can be large, and its text must not take long.
+func TestHideDetails_LargeText(t *testing.T) {
+	const size = 1 << 20
+	for name, part := range map[string]string{
+		"requests":          "GET https://a.example/x ",
+		"described":         "request GET https://a.example/x ",
+		"open quotes":       `Get "https://a.example/x `,
+		"quotes":            `"`,
+		"escaped quotes":    `\"https://a.example/x?y=`,
+		"one word":          "https://a.example",
+		"headers":           `malformed MIME header `,
+		"successful answer": ` failed(status="200`,
+		"web page":          `<p class="a">Some text with a <a href="https://a.example/x?y=1">link</a></p>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := strings.Repeat(part, size/len(part))
+			start := time.Now()
+			got := hideDetails(errors.New(`request GET https://a.example/y failed(status="502 Bad Gateway"): reason: ` + text)).Error()
+			if took := time.Since(start); took > time.Second {
+				t.Errorf("Expected a short time, got %s", took)
+			}
+			if len(got) > maxErrorText+100 || !strings.HasPrefix(got, `request GET https://a.example/y failed(status="502 Bad Gateway"): reason: `) || !strings.HasSuffix(got, "(the rest was cut)") {
+				t.Errorf("Expected the start of the text and that it was cut, got %d bytes: %.200s", len(got), got)
+			}
+		})
+	}
+	// The end of the password is not in the text anymore
+	password := "a " + strings.Repeat("x", maxErrorText-40) + " https://user:secret" + strings.Repeat("secret", 10) + "@a.example/"
+	if got := hideDetails(errors.New(password)).Error(); strings.Contains(got, "secret") {
+		t.Errorf("Expected no part of the password, got the end %q", got[len(got)-60:])
+	}
+}
+
+func TestScaleSet_LargeErrorAnswer(t *testing.T) {
+	body := &endless{start: strings.NewReader("no")}
+	c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
+		if !strings.HasSuffix(r.URL.Path, "/generatejitconfig") {
+			return nil, nil
+		}
+		resp := textAnswer(r, 400, "")
+		// Has an end, so that the test ends without a limit too
+		resp.Body = io.NopCloser(io.LimitReader(body, 3*maxRESTAnswer))
+		return resp, nil
+	})
+	_, err := c.scaleSets.GenerateJitRunnerConfig(t.Context(), &scaleset.RunnerScaleSetJitRunnerSetting{}, 1)
+	if !errors.Is(err, scaleset.BadRequestError) || body.read > maxRESTAnswer {
+		t.Errorf("Expected an error after at most %d bytes, got %.200v after %d", maxRESTAnswer, err, body.read)
+	}
+}
+
+// The scale set client panics without these fields.
+func TestAnswerWithoutToken(t *testing.T) {
+	for name, call := range map[string]func(c *Client) error{
+		"list": func(c *Client) error {
+			_, err := scaleSetClient{c.scaleSets}.ListRunnerScaleSets(t.Context(), 1)
+			return err
+		},
+		"serve": func(c *Client) error {
+			_, err := scaleSetClient{c.scaleSets}.OpenSession(t.Context(), 1, "owner")
+			return err
+		},
+		"JIT": func(c *Client) error {
+			_, err := scaleSetClient{c.scaleSets}.GenerateJitRunnerConfig(t.Context(), nil, 1)
+			return err
+		},
+		"runner": func(c *Client) error { _, err := c.RunnerExists(t.Context(), "r1"); return err },
+		"prune":  func(c *Client) error { _, err := c.ScaleSets().OpenSession(t.Context(), 1); return err },
+		"delete": func(c *Client) error { return c.ScaleSets().DeleteRunnerScaleSet(t.Context(), 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			missing := true
+			c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
+				if missing && strings.HasSuffix(r.URL.Path, "/registration-token") {
+					return textAnswer(r, 201, `{}`), nil
+				}
+				return nil, nil
+			})
+			// Twice, since the client must not stay locked
+			for range 2 {
+				if err := call(c); !errors.Is(err, errInvalidAnswer) || !strings.Contains(err.Error(), "GitHub sent an invalid answer") {
+					t.Errorf("Expected an invalid answer, got %v", err)
+				}
+			}
+			missing = false
+			if err := call(c); errors.Is(err, errInvalidAnswer) {
+				t.Errorf("Expected the client to work again, got %v", err)
+			}
+		})
+	}
+}
+
+// net/http logs data after the end of an answer by itself.
+func TestAnswerLongerThanItsLength(t *testing.T) {
+	const valid = `{"runner":{"id":42},"encodedJITConfig":"x"}`
+	for _, tt := range []struct{ name, answer string }{
+		{"short length", "200 OK\r\nContent-Length: 10\r\n\r\n" + `{"encodedJITConfig":"secret"}`},
+		{"no length", "200 OK\r\nContent-Length: 0\r\n\r\n" + `{"encodedJITConfig":"secret"}`},
+		{"no content", "204 No Content\r\n\r\n" + `{"encodedJITConfig":"secret"}`},
+		{"after a valid answer", fmt.Sprintf("200 OK\r\nContent-Length: %d\r\n\r\n%ssecret", len(valid), valid)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &syncBuffer{}
+			usual := log.Writer()
+			log.SetOutput(logs)
+			defer log.SetOutput(usual)
+			logging.FilterStandardLogger()
+
+			mux := newScaleSetMux()
+			mux.HandleFunc("POST /tenant/_apis/runtime/runnerscalesets/1/generatejitconfig", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 "+tt.answer)
+				t.Cleanup(func() { _ = conn.Close() })
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			c, err := NewClient(testConfig(t, srv.URL), metrics.New(), logging.New("error"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.scaleSets.GenerateJitRunnerConfig(t.Context(), &scaleset.RunnerScaleSetJitRunnerSetting{}, 1); err != nil {
+				wantNoSecret(t, err)
+			}
+			const message = "Unsolicited response received on idle HTTP channel"
+			for end := time.Now().Add(10 * time.Second); !strings.Contains(logs.String(), message) && time.Now().Before(end); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := logs.String(); !strings.HasSuffix(got, message+"\n") || strings.Contains(got, "secret") {
+				t.Errorf("Expected the message without the data, got %q", got)
+			}
+		})
 	}
 }

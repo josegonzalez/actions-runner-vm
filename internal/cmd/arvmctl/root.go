@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 	"github.com/spf13/cobra"
 )
@@ -68,5 +69,6 @@ func applyEnvironment(cmd *cobra.Command) {
 
 // Execute runs the root command.
 func Execute() error {
+	logging.FilterStandardLogger()
 	return rootCmd.Execute()
 }
