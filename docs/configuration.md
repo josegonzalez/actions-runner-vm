@@ -28,6 +28,7 @@ A mistake in the punctuation can make a part of a value look like a setting. arv
 - **Booleans** are `true` or `false`. YAML's `yes`, `no`, `on` and `off` are errors.
 - **Numbers** must be whole.
 - **Large YAML files** have limits: 1000 settings in a section, and 4 MB of values that aliases repeat.
+- **TOML files** can have names, tables and arrays that are nested 32 levels deep. The names of all settings, each with the names of its tables, can have about 32 MB together, where each level counts as 25 bytes more. No file with a normal number of settings comes close to that.
 
 Top-level names that start with `x-` are ignored. Use them in YAML for anchors that several pools share:
 

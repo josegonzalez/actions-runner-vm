@@ -111,6 +111,9 @@ func normalize(value any) any {
 }
 
 func decodeTOML(data []byte) (any, error) {
+	if err := checkTOML(data); err != nil {
+		return nil, err
+	}
 	var root map[string]any
 	err := toml.Unmarshal(data, &root)
 	if err == nil {

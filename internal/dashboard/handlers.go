@@ -469,15 +469,13 @@ func (d *Dashboard) handleCheckConfig(w http.ResponseWriter, r *http.Request) {
 		Config:  r.PostForm.Get("config"),
 		Checked: true,
 	}
-	cfg, err := config.Parse([]byte(page.Config), page.Format)
-	if errors.Is(err, config.ErrUnsupportedFormat) {
-		page.Checked = false
-		page.Errors = []string{err.Error()}
-		d.render(w, r, http.StatusBadRequest, "config", "Configuration check", "config", page)
-		return
-	}
-	if err == nil {
-		err = cfg.Validate()
+	err := d.checks.run(r.Context(), []byte(page.Config), page.Format)
+	status := http.StatusOK
+	switch {
+	case errors.Is(err, config.ErrUnsupportedFormat):
+		status = http.StatusBadRequest
+	case errors.Is(err, errBusy):
+		status = http.StatusServiceUnavailable
 	}
 	var mismatch *config.CheckError
 	if errors.As(err, &mismatch) {
@@ -485,7 +483,7 @@ func (d *Dashboard) handleCheckConfig(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		page.Errors = []string{err.Error()}
 	}
-	d.render(w, r, http.StatusOK, "config", "Configuration check", "config", page)
+	d.render(w, r, status, "config", "Configuration check", "config", page)
 }
 
 type signInPage struct {
