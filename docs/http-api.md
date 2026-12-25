@@ -333,6 +333,40 @@ scrape_configs:
 
 Add `scheme: https` if you enabled [TLS](configuration.md#api).
 
+### Read with an OpenTelemetry collector
+
+The [Prometheus receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/prometheusreceiver) of the OpenTelemetry collector reads the metrics as Prometheus does, without a Prometheus server. The core and the contrib distribution both have it. Create a token with only the `read` scope, as for Prometheus, and save it in a file that the collector can read:
+
+```yaml
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: arvm
+          metrics_path: /api/v1/metrics
+          authorization:
+            credentials_file: /etc/otelcol/arvm-token
+          static_configs:
+            - targets: ["localhost:8443"]
+
+exporters:
+  otlp_http:
+    endpoint: https://otlp.example.com
+
+service:
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      exporters: [otlp_http]
+```
+
+- Leave out `authorization`, and add `scheme: https` for TLS, in the same cases as for Prometheus.
+- The names of the metrics are those in the tables below. The receiver adds `up`, which is `0` if it cannot read them, and a few about reading, such as `scrape_duration_seconds`. A histogram is one metric there, and not three with `_bucket`, `_sum` and `_count`.
+- In a container, `localhost` is the container itself. Use an address of the host at which arvm listens. Over HTTP, arvm refuses a host name such as `runner-host` unless [`api.allowed_hosts`](configuration.md#api) has it or, in `optional` and `required` mode, the request has a valid token.
+- `otlp_http` was called `otlphttp` in older collectors. The example was tested with version 0.167.0.
+- The collector has to reach arvm's API. If only arvm can reach the collector, for example behind a router, run a collector next to arvm that passes the data on.
+- The receiver has the stability "beta", and its README lists limitations when several copies of a collector run: each one reads arvm's metrics.
+
 ### Alert when jobs wait
 
 A queue size that stays above zero means that the pools are full or that runners fail to start. This alerting rule fires after 15 minutes:
