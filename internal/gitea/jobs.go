@@ -205,6 +205,8 @@ type listing struct {
 	// tooLarge is the number of jobs whose ID is not known
 	tooLarge int
 	requests int
+	// answered is set once the server has started to send a list
+	answered bool
 	// maxJobs and maxRequests are the limits of all passes up to this one
 	maxJobs     int
 	maxRequests int
@@ -220,6 +222,10 @@ type listing struct {
 // It returns an error if the first pass fails, or if there are no jobs because
 // of a limit. Otherwise the jobs are good enough for demand, and incomplete has
 // the reason why some may be missing.
+//
+// A server that does not answer in time is not asked again. One that was still
+// sending when the time was up is, since a very large job may have been the
+// reason, and the newest jobs can still arrive before it.
 func (l *listing) read(ctx context.Context) (incomplete, err error) {
 	listCtx, cancel := context.WithTimeout(ctx, l.client.listTimeout)
 	defer cancel()
@@ -230,7 +236,7 @@ func (l *listing) read(ctx context.Context) (incomplete, err error) {
 	onePage, limitErr := l.readPass(firstCtx, "asc")
 	if limitErr != nil {
 		isLimit := errors.Is(limitErr, errListLimit) || errors.Is(limitErr, context.DeadlineExceeded)
-		if !isLimit || ctx.Err() != nil || (l.requests == 1 && len(l.jobs) == 0) {
+		if !isLimit || ctx.Err() != nil || !l.answered {
 			return nil, limitErr
 		}
 	} else if onePage {
@@ -293,8 +299,11 @@ func (l *listing) readPass(ctx context.Context, order string) (onePage bool, err
 				// The page may have started at another job
 				limit = pageLimit(offset, limit/2)
 			default:
-				// The first job is too large on its own
-				tooLarge++
+				// The first job is too large on its own, unless it was read and
+				// only the end of the answer did not fit
+				if count == 0 {
+					tooLarge++
+				}
 				offset++
 				limit = pageLimit(offset, limit)
 			}
@@ -348,6 +357,7 @@ func (l *listing) readPage(ctx context.Context, order string, page, limit int) (
 		"page":   {strconv.Itoa(page)},
 	}
 	err = l.client.api(ctx, http.MethodGet, l.client.scopePath+"/jobs?"+query.Encode(), http.StatusOK, func(r *answerReader) error {
+		l.answered = true
 		r.left = l.client.maxJobsSize
 		var err error
 		count, total, err = decodeJobs(r, limit, l.add)
@@ -379,8 +389,8 @@ func (l *listing) add(answer jobAnswer) error {
 }
 
 // decodeJobs passes the jobs of a page to add one at a time, so that a page
-// that expands to a lot of memory is noticed early. If a job cannot be decoded,
-// count is the number of jobs before it.
+// that expands to a lot of memory is noticed early. With an error, count is the
+// number of jobs before it.
 func decodeJobs(r io.Reader, limit int, add func(jobAnswer) error) (count, total int, err error) {
 	dec := json.NewDecoder(r)
 	isNext := func(want json.Delim) bool {
@@ -395,29 +405,29 @@ func decodeJobs(r io.Reader, limit int, add func(jobAnswer) error) (count, total
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return 0, 0, errInvalidResponse
+			return count, 0, errInvalidResponse
 		}
 		switch key {
 		case "jobs":
 			// Gitea always sends the list, even if it is empty
 			if !isNext('[') {
-				return 0, 0, errInvalidResponse
+				return count, 0, errInvalidResponse
 			}
 			for dec.More() {
 				if count == limit {
-					return 0, 0, errInvalidResponse
+					return count, 0, errInvalidResponse
 				}
 				var answer jobAnswer
 				if dec.Decode(&answer) != nil {
 					return count, 0, errInvalidResponse
 				}
 				if err := add(answer); err != nil {
-					return 0, 0, err
+					return count, 0, err
 				}
 				count++
 			}
 			if !isNext(']') {
-				return 0, 0, errInvalidResponse
+				return count, 0, errInvalidResponse
 			}
 			hasJobs = true
 		case "total_count":
@@ -427,11 +437,11 @@ func decodeJobs(r io.Reader, limit int, add func(jobAnswer) error) (count, total
 			err = dec.Decode(&ignored)
 		}
 		if err != nil {
-			return 0, 0, errInvalidResponse
+			return count, 0, errInvalidResponse
 		}
 	}
 	if !isNext('}') || !hasJobs || total < 0 {
-		return 0, 0, errInvalidResponse
+		return count, 0, errInvalidResponse
 	}
 	return count, total, nil
 }
