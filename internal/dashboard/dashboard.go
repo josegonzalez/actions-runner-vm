@@ -55,6 +55,7 @@ type Dashboard struct {
 	pages    *renderer
 	flashKey []byte
 	static   http.Handler
+	checks   *configChecks
 }
 
 // New returns a dashboard. Its flash messages are signed with a key that is
@@ -81,6 +82,7 @@ func New(deps Deps) (*Dashboard, error) {
 		pages:    pages,
 		flashKey: key,
 		static:   http.StripPrefix("/static/", noDirectories(http.FileServerFS(static))),
+		checks:   newConfigChecks(),
 	}, nil
 }
 
