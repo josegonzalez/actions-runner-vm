@@ -9,6 +9,7 @@ Run `arvm` on the machine that has access to your backends.
 | Command | Description |
 |---------|-------------|
 | `arvm serve` | Start the server. It runs in the foreground until it receives `SIGINT` or `SIGTERM`. |
+| `arvm doctor` | [Check the setup](#check-the-setup) and print how to fix what is wrong. It changes nothing. |
 | `arvm token create` | Create an API token directly in the server's database. Use it for the [first token](http-api.md#create-the-first-token), as the user that runs the server. Run as root, it gives the database files it creates to the owner of the directory that holds the database, which must already exist. |
 | `arvm token list` | List the API tokens in the server's database as JSON, with the same [fields](http-api.md#token-fields) as the API. The server can be running. It never shows the tokens themselves. Run as root, it handles the files it creates like `token create`. |
 | `arvm scale-set prune` | Delete the [scale sets](#unused-scale-sets) on GitHub that no pool uses, after a question. |
@@ -19,7 +20,7 @@ Run `arvm` on the machine that has access to your backends.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `token create`, `token list`, `scale-set prune`, `database backup` and `database restore`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
+| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `doctor`, `token create`, `token list`, `scale-set prune`, `database backup` and `database restore`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
 | `--name`, `-n` | None | Name of the token, for `token create`. |
 | `--scope` | `read` | What the token [allows](http-api.md#scopes), for `token create`: `read`, `write` or `admin`. |
 | `--expires-in` | None | How long the token is valid, for `token create`, as a duration such as `90m`, `12h`, `7d` or `1d12h`. The command prints the exact end. Without the flag, the token does not [expire](http-api.md#use-a-token). An empty value is an error. |
@@ -30,6 +31,44 @@ Run `arvm` on the machine that has access to your backends.
 ```bash
 arvm serve --config config.yaml
 ```
+
+### Check the setup
+
+`arvm doctor` checks the configuration, the data directory, the GitHub App, the backends and the machine. Run it before the first start, or when jobs stay queued. The server can be running.
+
+```bash
+arvm doctor --config config.yaml
+```
+
+Example output:
+
+```text
+ok       configuration        config.yaml
+ok       data directory       data
+ok       database             /Users/me/arvm/data/state.db, which arvm creates
+ok       disk                 212 GB free
+ok       GitHub App           installed on me
+problem  permissions          repository administration: read, needs write
+         Fix: Set the repository permission "Administration" to "Read and write" in the settings of the app. me then has to accept the new permission in the settings of the installation
+ok       repository           installed on me/app
+ok       public repositories  me/app is not public
+ok       runner version       2.339.1
+ok       backend local        orbstack
+ok       Orbstack version     2.3.1
+warning  sleep                this Mac sleeps after 10 minutes
+         Fix: Start arvm with "caffeinate -i arvm serve", which keeps the Mac awake while it runs
+skipped  scale sets           needs the check "permissions" above
+
+1 problem, 1 warning
+```
+
+Run it as the user that runs the server and with the same `PATH`, since the checks depend on what that user can read, write and run. For the service, see [how to run it as the `arvm` user](systemd.md#install-the-service).
+
+- A `problem` keeps arvm from starting or from getting jobs. A `warning` is a risk. A `skipped` check needs another one that failed, or something that could not be found out.
+- Each check takes at most 10 seconds, and is a problem after that.
+- A port for the API that is in use is not reported, since that is normal while the server runs. Neither is a database that a running server has locked.
+
+The exit code is 1 if there is at least one problem. Otherwise it is 0, also with warnings.
 
 ### Unused scale sets
 

@@ -1,0 +1,147 @@
+package doctor
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+)
+
+func TestBackends(t *testing.T) {
+	s := newSetup(t)
+	s.backends = dockerBackend + "  - {name: unused, type: incus-vm, project: p, remote: pi1}\n"
+	o := s.run()
+	o.expect(OK, "backend local")
+	o.expect(Problem, "backend unused", "incus", "Install incus")
+	o.only("backend unused")
+
+	s.tool("incus", "echo $@ >"+filepath.Join(s.home, "args")+"; echo 6.0")
+	s.check().only()
+	if args, err := os.ReadFile(filepath.Join(s.home, "args")); err != nil || string(args) != "--project p version pi1:\n" {
+		t.Errorf("Expected the command of the server, got %q, %v", args, err)
+	}
+	s.tool("incus", "exit 1")
+	s.check().expect(Problem, "backend unused", "exit status 1", "Find the reason with: incus --project p version pi1:")
+
+	s.tool("docker", `echo '{"runc":{}}'`)
+	s.check().expect(Problem, "backend local", "docker runtime sysbox-runc is not installed", "sysbox-runc")
+	s.tool("docker", "echo 'permission denied: /var/run/docker.sock' >&2; exit 1")
+	s.check().expect(Problem, "backend local", "permission denied: /var/run/docker.sock", "Find the reason with: docker info")
+}
+
+func TestFirecracker(t *testing.T) {
+	s := newSetup(t)
+	kernel := s.write(filepath.Join(s.home, "vmlinux"), "", 0o600)
+	s.backends = "  - {name: local, type: firecracker, settings: {kernel: " + kernel + "}}\n"
+	called := filepath.Join(s.home, "called")
+	s.tool("firecracker", "echo Firecracker v1.13.0")
+	for _, name := range []string{"sysctl", "iptables", "ssh-keygen"} {
+		s.tool(name, "echo "+name+" >>"+called)
+	}
+	if err := os.MkdirAll(filepath.Join(s.home, ".local/share/arvm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.run()
+	before := snapshot(t, s.home)
+	o := s.check()
+	expectSame(t, before, snapshot(t, s.home))
+	o.expect(OK, "Firecracker files", ".local/share/arvm/firecracker, which arvm creates")
+	o.only("backend local")
+	if os.Geteuid() != 0 {
+		o.expect(Problem, "backend local", "firecracker.md#host-requirements")
+	}
+
+	s.tool("firecracker", "exit 1")
+	s.check().expect(Problem, "backend local", "firecracker not available: exit status 1")
+
+	// The server creates another directory with its parents
+	dir := filepath.Join(s.home, "a/b")
+	s.backends = "  - {name: local, type: firecracker, settings: {kernel: " + kernel + ", data_dir: " + dir + "}}\n"
+	s.run().expect(OK, "Firecracker files", dir)
+	if os.Geteuid() != 0 {
+		s.write(filepath.Join(dir, "images", "x"), "", 0o600)
+		s.chmod(filepath.Join(dir, "images"), 0o500)
+		s.check().expect(Problem, "Firecracker files", filepath.Join(dir, "images"))
+	}
+}
+
+func TestOrbstackVersion(t *testing.T) {
+	const limits = ", memory_mb: 4096"
+	for _, tt := range []struct {
+		version, settings, limits string
+		want                      Status
+		parts                     []string
+	}{
+		{"Version: 2.1.1 (2010100)", "", "", Problem, []string{"2.1.1", "2.1.2 or later", "orb update"}},
+		{"Version: 2.1.1 (2010100)", ", settings: {isolated: 'false'}", "", OK, nil},
+		{"Version: 2.1.2 (2010200)", "", "", OK, nil},
+		{"Version: 2.1.2 (2010200)", "", limits, Problem, []string{"memory_mb", "2.2.0 or later"}},
+		{"Version: 2.1.2 (2010200)", ", settings: {isolated: 'false'}", limits, Problem, []string{"2.2.0 or later"}},
+		{"Version: 2.2.0 (2020000)", "", limits, OK, []string{"2.2.0"}},
+		{"Version: 10.0.0 (2020000)", "", limits, OK, []string{"10.0.0"}},
+		{"unknown", "", limits, Skipped, nil},
+	} {
+		s := newSetup(t)
+		s.backends = "  - {name: local, type: orbstack" + tt.settings + "}\n"
+		s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x" + tt.limits + "}}\n"
+		s.tool("orb", "echo '"+tt.version+"'")
+		o := s.run()
+		o.expect(tt.want, "Orbstack version", tt.parts...)
+		o.only("Orbstack version")
+	}
+
+	s := newSetup(t)
+	s.backends = "  - {name: local, type: orbstack}\n"
+	o := s.run()
+	o.expect(Problem, "backend local", "Install orb")
+	o.expect(Skipped, "Orbstack version", `"backend local"`)
+}
+
+// assertions returns what pmset -g assertions prints while caffeinate runs a
+// program.
+func assertions(kind, program string, pid int) string {
+	return "Assertion status system-wide:\n   PreventUserIdleSystemSleep     1\nListed by owning process:\n" +
+		"   pid 1265(Amphetamine): [0x00000b2600018c91] 573:54:04 PreventUserIdleSystemSleep named: \"x\"  \n" +
+		"   pid 39458(caffeinate): [0x001f919b0001a5f6] 00:00:01 " + kind + " named: \"caffeinate command-line tool\"  \n" +
+		"\tDetails: caffeinate asserting on behalf of '" + program + "' (pid " + strconv.Itoa(pid) + ")\n" +
+		"\tLocalized=THE CAFFEINATE TOOL IS PREVENTING SLEEP.\n"
+}
+
+func TestSleep(t *testing.T) {
+	const system = "PreventUserIdleSystemSleep"
+	for _, tt := range []struct {
+		name, settings, assertions string
+		want                       Status
+		part                       string
+	}{
+		{"sleeps", " sleep                1", "", Warning, "after 1 minute"},
+		{"prevented by others", " sleep                10 (sleep prevented by powerd)", "", Warning, "after 10 minutes"},
+		{"disabled", " SleepDisabled\t\t1\nCurrently in use:\n sleep                1", "", OK, ""},
+		{"not disabled", " SleepDisabled\t\t0\nCurrently in use:\n sleep                1", "", Warning, "caffeinate -i arvm serve"},
+		{"never", " sleep                0", "", OK, ""},
+		{"other settings", " Sleep On Power Button 1\n disksleep            10\n displaysleep         5\n sleep                0", "", OK, ""},
+		{"caffeinate for arvm", " sleep 1", assertions(system, "/opt/homebrew/opt/actions-runner-vm/bin/arvm", 7), OK, "caffeinate"},
+		{"caffeinate for arvm in PATH", " sleep 1", assertions(system, "arvm", 7), OK, "caffeinate"},
+		{"caffeinate for another program", " sleep 1", assertions(system, "make", 7), Warning, ""},
+		{"caffeinate for the display", " sleep 1", assertions("PreventUserIdleDisplaySleep", "arvm", 7), Warning, ""},
+		{"caffeinate for these checks", " sleep 1", assertions(system, "arvm", os.Getpid()), Warning, ""},
+		{"unknown", "nothing", "", Skipped, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSetup(t)
+			s.opts.GOOS = "darwin"
+			settings := s.write(filepath.Join(s.home, "settings"), tt.settings+"\n", 0o600)
+			listed := s.write(filepath.Join(s.home, "assertions"), tt.assertions, 0o600)
+			s.tool("pmset", `if [ "$*" = "-g" ]; then /bin/cat `+settings+`; else /bin/cat `+listed+`; fi`)
+			o := s.run()
+			o.expect(tt.want, "sleep", tt.part)
+			o.only("sleep")
+		})
+	}
+}
+
+func TestSleep_Linux(t *testing.T) {
+	if o := newSetup(t).run(); len(o.find("sleep")) != 0 {
+		t.Errorf("Expected no line on Linux, got:\n%s", o.text)
+	}
+}

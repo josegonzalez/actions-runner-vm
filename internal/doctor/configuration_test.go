@@ -1,0 +1,131 @@
+package doctor
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io/fs"
+	"math/big"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// certificate returns a certificate and its key in PEM format.
+func certificate(t *testing.T) (cert, key string) {
+	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "arvm"}, NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, private.Public(), private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+}
+
+func TestConfiguration_Problems(t *testing.T) {
+	inUse, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inUse.Close() })
+	firecracker := "  - {name: local, type: firecracker, settings: {kernel: /k}}\n"
+
+	for _, tt := range []struct {
+		name   string
+		change func(s *setup)
+		want   []string // Parts of the problem, or none if there is none
+	}{
+		{"unknown backend", func(s *setup) {
+			s.pools = "  - {name: p1, backend: other, labels: [linux], instance: {image: x}}\n"
+		}, []string{`pool "p1" references unknown backend: "other"`}},
+		{"unknown settings", func(s *setup) { s.rest = "nope: 1\nnothing: 2\n" }, []string{"2 problems: ", "nope", "; "}},
+		{"missing user data", func(s *setup) {
+			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, user_data: /missing.yaml}}\n"
+		}, []string{"instance.user_data of pool p1", "/missing.yaml"}},
+		{"gitea", func(s *setup) {
+			s.rest = "gitea: {url: https://gitea.example.com, token: a-secret, scope: {type: instance}}\n"
+		}, []string{"gitea section"}},
+		{"two Firecracker backends", func(s *setup) {
+			s.backends = firecracker + "  - {name: second, type: firecracker, settings: {kernel: /k}}\n"
+		}, []string{"only one firecracker backend"}},
+		{"Firecracker without a kernel", func(s *setup) { s.backends = "  - {name: local, type: firecracker}\n" }, []string{"settings.kernel"}},
+		{"Firecracker with a wrong subnet", func(s *setup) {
+			s.backends = "  - {name: local, type: firecracker, settings: {kernel: /k, subnet: x}}\n"
+		}, []string{"invalid firecracker subnet"}},
+		{"Orbstack with a wrong setting", func(s *setup) {
+			s.backends = "  - {name: local, type: orbstack, settings: {isolated: 'false', isolate_network: 'true'}}\n"
+		}, []string{"isolate_network"}},
+		{"missing certificate", func(s *setup) {
+			s.rest = "api: {tls: {enabled: true, cert_file: /missing.crt, key_file: /missing.key}}\n"
+		}, []string{"TLS certificate", "/missing.crt", "api.tls"}},
+		{"key of another certificate", func(s *setup) {
+			cert, _ := certificate(t)
+			_, key := certificate(t)
+			s.rest = "api: {tls: {enabled: true, cert_file: " + s.write(filepath.Join(s.home, "c"), cert, 0o600) +
+				", key_file: " + s.write(filepath.Join(s.home, "k"), key, 0o600) + "}}\n"
+		}, []string{"private key does not match"}},
+		{"working certificate", func(s *setup) {
+			cert, key := certificate(t)
+			s.rest = "api: {listen: '127.0.0.1:0', tls: {enabled: true, cert_file: " + s.write(filepath.Join(s.home, "c"), cert, 0o600) +
+				", key_file: " + s.write(filepath.Join(s.home, "k"), key, 0o600) + "}}\n"
+		}, nil},
+		{"port in use", func(s *setup) { s.rest = "api: {listen: '" + inUse.Addr().String() + "'}\n" }, nil},
+		{"every address", func(s *setup) { s.rest = "api: {listen: ':0'}\n" }, nil},
+		{"no port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1'}\n" }, []string{"cannot listen on 127.0.0.1: ", "missing port"}},
+		{"unknown port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1:no-such-port'}\n" }, []string{"no-such-port", "api.listen"}},
+		{"address of another machine", func(s *setup) { s.rest = "api: {listen: '192.0.2.1:8443'}\n" }, []string{"cannot listen on 192.0.2.1:8443: "}},
+		{"wrong API address", func(s *setup) { s.github.URL = "github.example.com" }, []string{"github.api_url"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSetup(t)
+			tt.change(s)
+			o := s.run()
+			if tt.want == nil {
+				o.only()
+				if o.problems != 0 {
+					t.Errorf("Expected no problem, got %d", o.problems)
+				}
+				return
+			}
+			o.expect(Problem, "configuration", tt.want...)
+			if o.problems != 1 {
+				t.Errorf("Expected one problem, got:\n%s", o.text)
+			}
+			for _, l := range o.lines[1:] {
+				if l.status != "skipped" {
+					t.Errorf("Expected all other checks to be skipped, got %+v", l)
+				}
+			}
+			if len(o.lines) != 10 {
+				t.Errorf("Expected 10 lines, got:\n%s", o.text)
+			}
+			if got := s.github.requests(); len(got) != 0 {
+				t.Errorf("Expected no request, got %v", got)
+			}
+		})
+	}
+}
+
+func TestConfiguration_NotReadable(t *testing.T) {
+	notRoot(t)
+	s := newSetup(t)
+	s.run()
+	s.chmod(s.config, 0)
+	s.check().expect(Problem, "configuration", "permission denied",
+		"sudo -H -u arvm /opt/arvm doctor --config "+s.config)
+	s.config = filepath.Join(s.home, "missing.yaml")
+	s.check().expect(Problem, "configuration", fs.ErrNotExist.Error()[:4], "--config")
+}

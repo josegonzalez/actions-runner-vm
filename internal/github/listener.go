@@ -179,7 +179,7 @@ func (l *Listener) warnUnused(ctx context.Context) {
 	}
 	for _, set := range sets {
 		l.log.Warn().Str("scale_set", set.Name).Strs("labels", labelNames(set)).
-			Msg("No pool uses this scale set. If no other arvm server does, delete it with: arvm scale-set prune")
+			Msg(UnusedMessage + " " + UnusedAdvice + "arvm scale-set prune")
 	}
 }
 

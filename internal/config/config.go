@@ -39,6 +39,8 @@ type Config struct {
 	// createDataDir is set if data_dir defaults to the user's data directory
 	// and something is kept in it
 	createDataDir bool
+	// dataDirUsed is set if something is kept in data_dir
+	dataDirUsed bool
 }
 
 // GlobalConfig contains global settings.
@@ -301,6 +303,7 @@ func Parse(data []byte, format string) (*Config, error) {
 }
 
 func (c *Config) setDefaults() {
+	c.dataDirUsed = c.usesDataDir()
 	if c.Global.LogLevel == "" {
 		c.Global.LogLevel = "info"
 	}

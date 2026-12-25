@@ -23,6 +23,13 @@ const (
 	maxNumber = 1_000_000
 )
 
+// UnusedMessage and UnusedAdvice describe a scale set that no pool uses. The
+// command that deletes it comes after the advice.
+const (
+	UnusedMessage = "No pool uses this scale set."
+	UnusedAdvice  = "If no other arvm server does, delete it with: "
+)
+
 // ScaleSetLister lists the scale sets of a runner group.
 type ScaleSetLister interface {
 	ListRunnerScaleSets(ctx context.Context, runnerGroupID int) ([]scaleset.RunnerScaleSet, error)

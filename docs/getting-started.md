@@ -110,6 +110,12 @@ Example output:
 Configuration is valid
 ```
 
+Then check everything that arvm needs, such as the GitHub App and the backend. This prints how to fix each problem that it finds:
+
+```bash
+arvm doctor --config config.yaml
+```
+
 ## Run your first job
 
 Start the server and leave it running:
@@ -166,6 +172,14 @@ arvm serve
 See [Where arvm looks for the file](configuration.md#where-arvm-looks-for-the-file) for the details.
 
 ## If the job stays queued
+
+First [check the setup](command-reference.md#check-the-setup), which finds many of the reasons:
+
+```bash
+arvm doctor --config config.yaml
+```
+
+If it finds no problem, check these:
 
 - **Labels:** every label in `runs-on` must be among the pool's `labels`.
 - **Access:** a `Lost connection to the scale set` error in the arvm log can mean that the app lacks a permission or is not installed on the scope.

@@ -415,3 +415,30 @@ func TestCreateDataDir(t *testing.T) {
 		t.Errorf("Expected a data_dir in the file not to be created, got %v", err)
 	}
 }
+
+func TestUsesDataDir(t *testing.T) {
+	home, _ := isolate(t)
+	db := "database:\n  path: " + filepath.Join(home, "x.db") + "\n"
+	kernel := "backends:\n  - name: fc\n    type: firecracker\n    settings:\n      kernel: /k\n"
+	for _, tt := range []struct {
+		name, content string
+		uses, creates bool
+	}{
+		{"defaults", emptyYAML, true, true},
+		{"data_dir in the file", "global:\n  data_dir: /srv/arvm\n", true, false},
+		{"database elsewhere", db, false, false},
+		{"Firecracker", db + kernel, true, true},
+		{"nothing in it", db + kernel + "      data_dir: /srv/fc\n", false, false},
+	} {
+		cfg, err := Load(write(t, tt.content, home, ".config/arvm/config.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.UsesDataDir(); got != tt.uses {
+			t.Errorf("Expected %v for UsesDataDir with %s, got %v", tt.uses, tt.name, got)
+		}
+		if got := cfg.CreatesDataDir(); got != tt.creates {
+			t.Errorf("Expected %v for CreatesDataDir with %s, got %v", tt.creates, tt.name, got)
+		}
+	}
+}

@@ -63,18 +63,9 @@ func NewClient(cfg config.GitHubConfig, m *metrics.Metrics, log *logging.Logger)
 // newClient creates a GitHub client that sends its requests with the transports
 // and time limits of rest and scaleSetHTTP.
 func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metrics.Metrics, log *logging.Logger) (*Client, error) {
-	var privateKey []byte
-	var err error
-
-	if cfg.PrivateKey != "" {
-		privateKey = []byte(cfg.PrivateKey)
-	} else if cfg.PrivateKeyPath != "" {
-		privateKey, err = os.ReadFile(cfg.PrivateKeyPath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read private key: %w", err)
-		}
-	} else {
-		return nil, fmt.Errorf("private key is required")
+	privateKey, err := readPrivateKey(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	var apiURL *url.URL
@@ -147,6 +138,21 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		removeTimeout:  10 * time.Second,
 		runnerRequests: newRateLimit("existing runners", log),
 	}, nil
+}
+
+// readPrivateKey returns the configured private key of the app.
+func readPrivateKey(cfg config.GitHubConfig) ([]byte, error) {
+	if cfg.PrivateKey != "" {
+		return []byte(cfg.PrivateKey), nil
+	}
+	if cfg.PrivateKeyPath == "" {
+		return nil, errors.New("private key is required")
+	}
+	privateKey, err := os.ReadFile(cfg.PrivateKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read private key: %w", err)
+	}
+	return privateKey, nil
 }
 
 // maxRESTAnswer limits how much of an answer of the REST API is read.

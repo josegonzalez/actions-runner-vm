@@ -224,15 +224,9 @@ func (b *Backend) cleanupContext(ctx context.Context) (context.Context, context.
 }
 
 func (b *Backend) Initialize(ctx context.Context) error {
-	output, err := cli.Output(ctx, exec.CommandContext(ctx, b.binary, "--version"))
+	output, err := b.checkHost(ctx)
 	if err != nil {
-		return fmt.Errorf("firecracker not available: %w", err)
-	}
-	if _, err := os.Stat("/dev/kvm"); err != nil {
-		return fmt.Errorf("/dev/kvm not available: %w", err)
-	}
-	if _, err := os.Stat(b.kernel); err != nil {
-		return fmt.Errorf("firecracker kernel not found: %w", err)
+		return err
 	}
 
 	for _, dir := range []string{b.imagesDir(), b.instancesDir()} {
