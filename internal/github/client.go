@@ -33,6 +33,7 @@ type Client struct {
 	log            *logging.Logger
 	installationID int64
 	removeTimeout  time.Duration // Limits RemoveUnlessBusy, including retries
+	runnerRequests *rateLimit    // For requests about runners with scaleSets
 }
 
 // httpClients returns the HTTP clients for the REST API and for scale sets.
@@ -112,7 +113,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 	}, scaleset.WithHTTPClient(&http.Client{
 		Transport: &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m},
 		Timeout:   scaleSetHTTP.Timeout,
-	}))
+	}), scaleset.WithRetry(retryConfig()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create scale set client: %w", err)
 	}
@@ -124,6 +125,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		log:            log,
 		installationID: cfg.InstallationID,
 		removeTimeout:  10 * time.Second,
+		runnerRequests: newRateLimit("existing runners", log),
 	}, nil
 }
 
@@ -241,7 +243,10 @@ func (c *Client) findRunner(ctx context.Context, name string) (runner *scaleset.
 			runner, err = nil, fmt.Errorf("unexpected answer from GitHub: %v", p)
 		}
 	}()
-	runner, err = c.scaleSets.GetRunnerByName(ctx, name)
+	err = c.runnerRequests.do(func() (err error) {
+		runner, err = c.scaleSets.GetRunnerByName(ctx, name)
+		return err
+	})
 	if err == nil && runner != nil && runner.ID <= 0 {
 		return nil, errors.New("unexpected answer from GitHub: a runner without an ID")
 	}
@@ -291,7 +296,7 @@ func (c *Client) removeUnlessBusy(ctx context.Context, name string, id int64) (t
 		return types.RemovalUnknown, nil
 	}
 
-	err = c.scaleSets.RemoveRunner(ctx, id)
+	err = c.runnerRequests.do(func() error { return c.scaleSets.RemoveRunner(ctx, id) })
 	switch {
 	case err == nil:
 		return types.RemovalDone, nil
