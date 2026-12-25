@@ -33,34 +33,54 @@ func (a answer) write(w http.ResponseWriter) {
 	_, _ = io.WriteString(w, a.body)
 }
 
-// newScaleSetClient returns a client of a server that answers requests for
-// runners with handler.
-func newScaleSetClient(t *testing.T, handler http.HandlerFunc) *Client {
-	t.Helper()
+// newScaleSetMux returns a server that answers requests for tokens. It gives its
+// own address for the scale set API, which starts with /tenant.
+func newScaleSetMux() *http.ServeMux {
 	encode := base64.RawURLEncoding.EncodeToString
 	token := encode([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." +
 		encode(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(time.Hour).Unix())) + "." + encode([]byte("x"))
 
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
 	mux.HandleFunc("POST /api/v3/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v3/actions/runner-registration" {
-			answer{status: http.StatusOK, body: fmt.Sprintf(`{"url":%q,"token":%q}`, srv.URL+"/tenant", token)}.write(w)
-			return
-		}
 		answer{status: http.StatusCreated, body: `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`}.write(w)
 	})
-	mux.HandleFunc("/tenant/_apis/distributedtask/pools/0/agents", handler)
-	mux.HandleFunc("/tenant/_apis/distributedtask/pools/0/agents/{id}", handler)
+	mux.HandleFunc("POST /api/v3/actions/runner-registration", func(w http.ResponseWriter, r *http.Request) {
+		answer{status: http.StatusOK, body: fmt.Sprintf(`{"url":%q,"token":%q}`, serverURL(r)+"/tenant", token)}.write(w)
+	})
+	return mux
+}
 
-	c, err := NewClient(config.GitHubConfig{
+// serverURL returns the address that the client used for a request.
+func serverURL(r *http.Request) string {
+	if r.TLS != nil {
+		return "https://" + r.Host
+	}
+	return "http://" + r.Host
+}
+
+// testConfig returns the configuration for a server at url.
+func testConfig(t *testing.T, url string) config.GitHubConfig {
+	t.Helper()
+	return config.GitHubConfig{
 		AppID:          1,
 		InstallationID: 2,
 		PrivateKey:     testPrivateKey(t),
-		APIURL:         srv.URL + "/api/v3",
+		APIURL:         url + "/api/v3",
 		Scope:          config.ScopeConfig{Type: "organization", Name: "o"},
-	}, metrics.New(), logging.New("error"))
+	}
+}
+
+// newScaleSetClient returns a client of a server that answers requests for
+// runners with handler.
+func newScaleSetClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	mux := newScaleSetMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	mux.HandleFunc("/tenant/_apis/distributedtask/pools/0/agents", handler)
+	mux.HandleFunc("/tenant/_apis/distributedtask/pools/0/agents/{id}", handler)
+
+	c, err := NewClient(testConfig(t, srv.URL), metrics.New(), logging.New("error"))
 	if err != nil {
 		t.Fatal(err)
 	}
