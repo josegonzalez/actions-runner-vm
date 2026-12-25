@@ -166,7 +166,7 @@ func TestConvertImageRemovesVolumes(t *testing.T) {
 		wantErr      string
 	}{
 		{"converted", "tar -cf - -C \"$dir/content\" .", ""},
-		{"export fails", "echo broken >&2; exit 1", "failed to export container"},
+		{"export fails", "tar -cf - -C \"$dir/content\" .; echo broken >&2; exit 1", "failed to export container"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
