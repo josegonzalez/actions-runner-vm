@@ -159,6 +159,57 @@ func TestEstimateContent(t *testing.T) {
 	}
 }
 
+// The container for converting an image also creates the image's volumes.
+func TestConvertImageRemovesVolumes(t *testing.T) {
+	for _, tc := range []struct {
+		name, export string
+		wantErr      string
+	}{
+		{"converted", "tar -cf - -C \"$dir/content\" .", ""},
+		{"export fails", "tar -cf - -C \"$dir/content\" .; echo broken >&2; exit 1", "failed to export container"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "content"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, script := range map[string]string{
+				"docker": `
+case "$1" in
+create) echo c1d2 ;;
+export) ` + tc.export + ` ;;
+rm) echo "$*" >> "$dir/removed" ;;
+esac
+`,
+				"mkfs.ext4": "exit 0\n",
+			} {
+				script = "#!/bin/sh\ndir='" + dir + "'\n" + script
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+			b := newTestBackend(t)
+			err := b.convertImage(context.Background(), "image", filepath.Join(b.imagesDir(), "image.ext4"))
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("Expected error %q, got %v", tc.wantErr, err)
+			}
+
+			got, err := os.ReadFile(filepath.Join(dir, "removed"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "rm -f -v c1d2\n"; string(got) != want {
+				t.Errorf("Expected %q, got %q", want, got)
+			}
+		})
+	}
+}
+
 func TestIsImagePath(t *testing.T) {
 	for _, image := range []string{"/x/r.ext4", "r.ext4", "/x/rootfs"} {
 		if !isImagePath(image) {
