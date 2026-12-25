@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +43,7 @@ import (
 type fakeGitHub struct {
 	*httptest.Server
 	messages chan string // Bodies of messages for arvm
+	handled  chan string // IDs of messages that arvm deleted, once it had handled them
 
 	mu       sync.Mutex
 	acquired string
@@ -48,7 +51,7 @@ type fakeGitHub struct {
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
-	g := &fakeGitHub{messages: make(chan string, 1)}
+	g := &fakeGitHub{messages: make(chan string, 1), handled: make(chan string, 2)}
 
 	// The client reads when this token expires, but does not verify it
 	encode := base64.RawURLEncoding.EncodeToString
@@ -75,10 +78,13 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		`{"sessionId":"6c1f2e9d-7b34-4f0b-8a57-5b0e3c1a92d4","messageQueueUrl":%q,"messageQueueAccessToken":"t","statistics":{"totalAssignedJobs":2}}`,
 		g.URL+scaleSets+"/1/messages?sessionId=1"))
 	reply("DELETE "+scaleSets+"/1/sessions/{id}", http.StatusNoContent, "")
-	reply("DELETE "+scaleSets+"/1/messages/{id}", http.StatusNoContent, "")
 	// Runners unregister after their job
 	reply("GET /tenant/_apis/distributedtask/pools/0/agents", http.StatusOK, `{"count":0,"value":[]}`)
 
+	mux.HandleFunc("DELETE "+scaleSets+"/1/messages/{id}", func(w http.ResponseWriter, r *http.Request) {
+		g.handled <- r.PathValue("id")
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST "+scaleSets+"/1/acquirejobs", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		g.mu.Lock()
@@ -185,13 +191,27 @@ type e2eBackends struct{ types.Backend }
 
 func (b e2eBackends) Get(string) (types.Backend, error) { return b.Backend, nil }
 
-func eventually(t *testing.T, what string, done func() bool) {
+// eventually waits until check returns no error.
+func eventually(t *testing.T, what string, check func() error) {
 	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+	deadline := time.Now().Add(20 * time.Second)
+	for err := check(); err != nil; err = check() {
 		if time.Now().After(deadline) {
-			t.Fatalf("Timed out waiting for %s", what)
+			t.Fatalf("Timed out waiting for %s: %v", what, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// checkSeries returns an error that names every series without the wanted value.
+func checkSeries(got metricstest.Series, want map[string]float64) error {
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if value, ok := got[name]; !ok || value != want[name] {
+			errs = append(errs, fmt.Errorf("expected %s %v, got %v (exists: %v)", name, want[name], value, ok))
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // TestEndToEnd runs a job with everything but GitHub and the backend being real.
@@ -297,15 +317,16 @@ func TestEndToEnd(t *testing.T) {
 	gh.send(1, []string{"JobAvailable", "JobStarted"}, name, 2, 1)
 
 	var r client.Runner
-	eventually(t, "a busy runner", func() bool {
+	eventually(t, "a busy runner", func() error {
 		runners, err := reader.ListRunners(ctx, "linux", "busy")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(runners) == 1 {
-			r = runners[0]
+		if len(runners) != 1 {
+			return fmt.Errorf("got %d busy runners", len(runners))
 		}
-		return len(runners) == 1
+		r = runners[0]
+		return nil
 	})
 	if r.Name != name || r.CurrentJobID != 5 {
 		t.Errorf("Unexpected runner: %+v", r)
@@ -346,15 +367,30 @@ func TestEndToEnd(t *testing.T) {
 	// Collectors run at the same time, so wait for every series that is checked.
 	// The runner can also get its job before arvm records that it was provisioned.
 	var during metricstest.Series
-	eventually(t, "the demand", func() bool {
+	eventually(t, "the demand", func() error {
 		during = scrape()
-		return during["arvm_active_jobs"] == 1 && during["arvm_queue_size"] == 1 &&
-			during[`arvm_runners{pool="linux",state="busy"}`] == 1 &&
-			during[`arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="linux"}`] == 1
+		return checkSeries(during, map[string]float64{
+			`arvm_active_jobs`:                        1,
+			`arvm_queue_size`:                         1,
+			`arvm_runners{pool="linux",state="busy"}`: 1,
+			`arvm_runner_provisioning_duration_seconds_count{backend="test-backend",pool="linux"}`: 1,
+		})
 	})
 
 	// Complete the job
 	gh.send(2, []string{"JobCompleted"}, name, 0, 0)
+	for id, timeout := "", time.After(20*time.Second); id != "2"; {
+		select {
+		case id = <-gh.handled:
+		case <-timeout:
+			t.Fatal("Timed out waiting for arvm to handle the completed job")
+		}
+	}
+	// Do not wait for this. arvm also records the demand every 10 seconds, which
+	// would hide that it did not do so for the message.
+	if err := checkSeries(scrape(), map[string]float64{`arvm_active_jobs`: 0, `arvm_queue_size`: 0}); err != nil {
+		t.Errorf("Expected no demand after the job: %v", err)
+	}
 	select {
 	case err := <-followed:
 		if err != nil {
@@ -393,21 +429,20 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Collectors run at the same time, so a scrape can count the failure before
-	// it counts the failed runner. The runner of the completed job can be deleted
-	// before arvm records the demand of the same message.
-	var after metricstest.Series
-	eventually(t, "the failure", func() bool {
-		after = scrape()
-		return after[`arvm_runner_provisioning_failures_total{backend="test-backend",pool="broken"}`] == 1 &&
-			after[`arvm_runners{pool="broken",state="failed"}`] == 1 &&
-			after["arvm_active_jobs"] == 0 && after["arvm_queue_size"] == 0
+	eventually(t, "the failure", func() error {
+		return checkSeries(scrape(), map[string]float64{
+			`arvm_runner_provisioning_failures_total{backend="test-backend",pool="broken"}`: 1,
+			`arvm_runners{pool="broken",state="failed"}`:                                    1,
+		})
 	})
+	// Collectors run at the same time, so that scrape can have older values of the
+	// other series. arvm recorded all of them before the failure.
+	after := scrape()
 	if r, err := reader.GetRunner(ctx, failed); err != nil || !strings.Contains(r.ErrorMessage, "no such image") {
 		t.Errorf("Expected the reason of the failure, got %+v, %v", r, err)
 	}
 
-	for series, want := range map[string]float64{
+	if err := checkSeries(after, map[string]float64{
 		`arvm_queue_size`:                                            0,
 		`arvm_active_jobs`:                                           0,
 		`arvm_runners{pool="linux",state="busy"}`:                    0,
@@ -427,10 +462,8 @@ func TestEndToEnd(t *testing.T) {
 		`arvm_github_requests_total{code="200",endpoint="messages",method="GET"}`:                   2,
 		`arvm_api_requests_total{code="201",method="POST",path="/api/v1/tokens"}`:                   1,
 		`arvm_api_requests_total{code="200",method="GET",path="/api/v1/runners/{id}/logs"}`:         1,
-	} {
-		if got, ok := after[series]; !ok || got != want {
-			t.Errorf("Expected %s %v, got %v (exists: %v)", series, want, got, ok)
-		}
+	}); err != nil {
+		t.Error(err)
 	}
 
 	// Every metric that is defined must really be recorded
