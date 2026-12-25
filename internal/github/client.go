@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/actions/scaleset"
 	"github.com/bradleyfalzon/ghinstallation/v2"
@@ -76,20 +77,30 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		return nil, fmt.Errorf("private key is required")
 	}
 
-	transport, err := ghinstallation.New(&instrumentedTransport{next: rest.Transport, metrics: m}, cfg.AppID, cfg.InstallationID, privateKey)
+	var apiURL *url.URL
+	if cfg.APIURL != "" {
+		apiURL, err = cfg.ParseAPIURL()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Below the transport that adds the token, so that the limit covers the request
+	// for the token too. That one does not follow redirects.
+	restTransport := &redirectTransport{apiURL: apiURL, next: &limitedTransport{
+		next:    &instrumentedTransport{next: rest.Transport, metrics: m},
+		applies: func(*http.Request) bool { return true },
+	}}
+	transport, err := ghinstallation.New(restTransport, cfg.AppID, cfg.InstallationID, privateKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitHub transport: %w", err)
 	}
 
-	httpClient := &http.Client{Transport: &limitedTransport{next: transport}, Timeout: rest.Timeout, CheckRedirect: checkRedirect}
+	httpClient := &http.Client{Transport: transport, Timeout: rest.Timeout}
 
 	var ghClient *github.Client
-	if cfg.APIURL != "" {
-		// The client only recognizes api.github.com in lowercase
-		apiURL, err := cfg.ParseAPIURL()
-		if err != nil {
-			return nil, err
-		}
+	if apiURL != nil {
+		// The client only recognizes api.github.com in lowercase, as it is here
 		ghClient, err = github.NewClient(httpClient).WithEnterpriseURLs(apiURL.String(), apiURL.String())
 		if err != nil {
 			return nil, fmt.Errorf("failed to create enterprise GitHub client: %w", err)
@@ -117,8 +128,11 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 			CommitSHA: version.Commit,
 		},
 	}, scaleset.WithHTTPClient(&http.Client{
-		Transport: &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m},
-		Timeout:   scaleSetHTTP.Timeout,
+		Transport: &redirectTransport{apiURL: apiURL, next: &limitedTransport{
+			next:    &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m},
+			applies: asksForToken,
+		}},
+		Timeout: scaleSetHTTP.Timeout,
 	}), scaleset.WithRetry(retryConfig()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create scale set client: %w", err)
@@ -138,12 +152,17 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 // maxRESTAnswer limits how much of an answer of the REST API is read.
 const maxRESTAnswer = 1 << 20
 
-// limitedTransport cuts off answers after maxRESTAnswer.
-type limitedTransport struct{ next http.RoundTripper }
+// limitedTransport cuts off answers after maxRESTAnswer, for requests that the
+// limit applies to.
+type limitedTransport struct {
+	next    http.RoundTripper
+	applies func(*http.Request) bool
+}
 
 func (t *limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	applies := t.applies(r)
 	resp, err := t.next.RoundTrip(r)
-	if resp != nil && resp.Body != nil {
+	if applies && resp != nil && resp.Body != nil {
 		resp.Body = struct {
 			io.Reader
 			io.Closer
@@ -152,19 +171,77 @@ func (t *limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// checkRedirect only follows redirects to the same server, since the transport
-// adds the token to every request. http.Client only removes headers of its own.
-func checkRedirect(r *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
+// asksForToken reports whether the scale set client sends a request to the REST
+// API, which it only asks for tokens. Its other answers, such as messages, have
+// no limit, since they can have many jobs.
+func asksForToken(r *http.Request) bool {
+	// After a redirect, the first request says what the answer is
+	for r.Response != nil && r.Response.Request != nil {
+		r = r.Response.Request
 	}
-	from, to := via[len(via)-1].URL, r.URL
-	upgrade := from.Scheme == "http" && to.Scheme == "https"
-	if !strings.EqualFold(from.Hostname(), to.Hostname()) ||
-		!upgrade && (from.Scheme != to.Scheme || port(from) != port(to)) {
-		return errors.New("refused a redirect to another server")
+	switch endpointName(r) {
+	case "access_token", "registration_token", "runner_registration":
+		return true
 	}
-	return nil
+	return false
+}
+
+var errRefusedRedirect = errors.New("refused a redirect to another server")
+
+// redirectTransport refuses redirects to another server, since requests have
+// tokens. http.Client itself only removes them for some servers. The errors of
+// its own check would contain the whole address, which can have secrets.
+type redirectTransport struct {
+	next   http.RoundTripper
+	apiURL *url.URL // Can be nil
+}
+
+func (t *redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil {
+		return resp, err
+	}
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return resp, nil
+	}
+	location := resp.Header.Get("Location")
+	if location == "" {
+		return resp, nil // http.Client does not follow it
+	}
+	to, err := r.URL.Parse(location)
+	if err == nil && t.sameServer(r.URL, to) {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("%w with an invalid address", errRefusedRedirect)
+	}
+	return nil, fmt.Errorf("%w: %q", errRefusedRedirect, to.Scheme+"://"+to.Host)
+}
+
+// sameServer reports whether a redirect stays on the same server. From http to
+// https, the port can change to the default one or the one of the API.
+func (t *redirectTransport) sameServer(from, to *url.URL) bool {
+	if !sameHost(from.Hostname(), to.Hostname()) {
+		return false
+	}
+	if from.Scheme == to.Scheme {
+		return port(from) == port(to)
+	}
+	return from.Scheme == "http" && to.Scheme == "https" &&
+		(port(to) == "443" || t.apiURL != nil && port(to) == port(t.apiURL))
+}
+
+// sameHost compares host names without regard to case, but only in ASCII. Some
+// other letters count as the same without being the same host.
+func sameHost(a, b string) bool {
+	return a == b || isASCII(a) && isASCII(b) && strings.EqualFold(a, b)
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
 }
 
 // port returns the port of a URL, also if it is the default one.
