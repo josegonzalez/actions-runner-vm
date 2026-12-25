@@ -98,7 +98,7 @@ global:
 | `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state. |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools. Jobs above the limit wait on GitHub. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
-| `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. |
+| `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. A runner in the image is only used if it [has this version](backends.md#images-that-contain-the-runner). |
 | `job_log_details` | `false` | Show the pool and the image of a runner in the [log of its job](#details-in-the-log-of-a-job) on GitHub. |
 
 ### Details in the log of a job

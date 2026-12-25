@@ -19,9 +19,91 @@ The backends on Linux can also be used from another machine through `remote`, ex
 
 ## Image requirements
 
-arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to contain it. It must provide `bash`, `curl` and `tar`, and have internet access. Commands and jobs run as root, in `/home/runner` if that directory exists and in `/root` otherwise.
+arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to [contain it](#images-that-contain-the-runner). It must provide `bash`, `curl` and `tar`, and have internet access. Commands and jobs run as root, in `/home/runner` if that directory exists and in `/root` otherwise.
 
 Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them, or [install them with cloud-init](#installing-packages-with-cloud-init). On Orbstack, [cloning](#cloning-runners-from-a-base) installs everything only once.
+
+### Images that contain the runner
+
+Without cloning, arvm downloads the Actions runner into every new instance. To avoid that, add the runner to the image. arvm uses it if it has exactly the version that arvm would install, which is [`global.runner_version`](configuration.md#global) or the one that the arvm release pins. There is nothing to set. This is only for GitHub pools, not for Gitea's runner.
+
+arvm looks in the directory that it installs the runner into: `/home/runner/actions-runner` if `/home/runner` exists, and `/root/actions-runner` otherwise. The runner's [logs](http-api.md#runner-logs) say what it found:
+
+| Runner in the image | What arvm does | Line in the logs |
+|---|---|---|
+| None | Downloads the wanted version | None |
+| The wanted version | Uses it, and downloads and installs nothing | `Actions runner 2.339.1 is already installed` |
+| Another version, older or newer | Replaces it with the wanted version | `Replacing Actions runner 2.338.0 with 2.339.1` |
+| One that does not start | Replaces it with the wanted version | `Replacing an Actions runner that does not start with 2.339.1` |
+| The wanted version, but without all of its files, for example since copying it was interrupted | Replaces it with the wanted version | `Replacing an incomplete Actions runner with 2.339.1` |
+
+- **Outdated images:** they only make runners start slower. Each arvm release can pin another version, so rebuild the image after an update, and keep `curl` and `tar` in it. arvm deletes `bin` and `externals` of the old runner, and keeps everything else in its directory.
+- **Same version:** to keep the image and arvm together, set `global.runner_version` to the version in the image. It applies to all GitHub pools. Update both from time to time, since GitHub stops sending jobs to [versions that are too old](configuration.md#old-runner-versions).
+- **Packages:** run the runner's `installdependencies.sh` when you build the image. If the runner starts, arvm does not check whether all of its packages are there.
+- **Architecture:** a runner for another architecture does not start, so arvm replaces it with the right one.
+- **Official image:** `ghcr.io/actions/actions-runner` has its runner in `/home/runner` itself, where arvm does not look. Copy it to the right place, as below.
+- **Fresh runner:** use one that was never registered and never ran a job, and do not run `config.sh` in the image. arvm registers each runner itself. Files such as `.env`, `_work` and `_diag` stay in the runner's directory and affect every job.
+- **Trust:** arvm only checks the version that the runner reports and whether its main files exist, not what they contain. Only use images that you trust.
+
+Each backend needs an image in its own format:
+
+| Type | How to add the runner |
+|---|---|
+| `docker` | With a [Dockerfile](#with-a-dockerfile). The image must run as root, and needs what [Nested containers](nested-containers.md) asks for. |
+| `firecracker` | With the same lines in the Dockerfile of an [OCI image](firecracker.md#images), or by unpacking the runner into the ext4 file. |
+| `incus-container`, `incus-vm`, `lxd` | By [publishing an instance](#with-incus-or-lxd) as an image. |
+| `orbstack` | Not possible, since Orbstack does not support custom images. Use [cloning](#cloning-runners-from-a-base). A clone uses the runner of its base, so its logs have the line about an installed runner too. |
+
+#### With a Dockerfile
+
+Take the runner from the official image, so that Dependabot can update its version:
+
+```dockerfile
+FROM ghcr.io/actions/actions-runner:2.339.1 AS runner
+
+# The image that the pool uses without this
+FROM my-runner-image
+RUN useradd --create-home --shell /bin/bash --uid 1001 runner
+COPY --from=runner --chown=runner /home/runner /home/runner/actions-runner
+RUN /home/runner/actions-runner/bin/installdependencies.sh
+```
+
+The `useradd` line, here and below, is for an image without a user or group `runner`, in which the ID 1001 is free. Leave it out if the image has a user `runner` with the home `/home/runner`.
+
+#### With Incus or LXD
+
+Start an instance, install the runner in it, and publish it as an image. For `incus-vm`, add `--vm` to the first command. Wait until the instance has a network before the second one:
+
+```bash
+incus launch images:ubuntu/24.04 runner-image
+incus exec runner-image -- bash
+```
+
+In the instance, with `linux-arm64` instead of `linux-x64` on an ARM host:
+
+```bash
+apt-get update && apt-get install -y curl
+useradd --create-home --shell /bin/bash --uid 1001 runner
+mkdir -p /home/runner/actions-runner && cd /home/runner/actions-runner
+curl -fsSL https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-linux-x64-2.339.1.tar.gz | tar xz --no-same-owner
+./bin/installdependencies.sh
+chown -R runner: /home/runner/actions-runner
+truncate -s 0 /etc/machine-id
+exit
+```
+
+Without an empty `/etc/machine-id`, all runners would have the same machine ID. Then publish the image:
+
+```bash
+incus stop runner-image
+incus publish runner-image --alias my-runner
+incus delete runner-image
+```
+
+- The pool then has `image: my-runner`. If the backend has a `remote`, create and publish the instance there, and write `image: <remote>:my-runner`.
+- If the backend has a `project`, add `--project <project>` to each command.
+- For pools with [`user_data`](#installing-packages-with-cloud-init), start from `images:ubuntu/24.04/cloud`, which has cloud-init.
+- LXD works in the same way with `lxc`, `ubuntu:24.04` as the image, which also has cloud-init, and `--vm` in the first command. Without a `remote`, write `image: local:my-runner`, since arvm takes names without a server from `images:`.
 
 ## Resource limits
 

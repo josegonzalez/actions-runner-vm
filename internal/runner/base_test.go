@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -716,31 +717,86 @@ func TestDockerInstallScript(t *testing.T) {
 	}
 }
 
-// runInstallScript runs the script with commands that stand in for those of an
-// instance. The downloaded runner runs unpacked. It returns whether it downloaded the
-// runner, and what the script printed to stdout and stderr.
-func runInstallScript(t *testing.T, installed, unpacked string, depsExit int, args ...string) (downloaded bool, stdout, stderr string, err error) {
-	t.Helper()
-	home, bin := t.TempDir(), t.TempDir()
-	write := func(path, script string) { t.Helper(); writeScript(t, path, script) }
-	write(filepath.Join(bin, "uname"), "echo x86_64")
-	write(filepath.Join(bin, "curl"), "touch "+filepath.Join(home, "downloaded"))
-	write(filepath.Join(bin, "tar"), fmt.Sprintf("printf '#!/bin/sh\\n%%s\\n' '%s' >bin/Runner.Listener; chmod +x bin/Runner.Listener", unpacked))
-	write(filepath.Join(home, "actions-runner/bin/installdependencies.sh"), fmt.Sprintf("echo packages >&2; exit %d", depsExit))
-	if installed != "" {
-		write(filepath.Join(home, "actions-runner/bin/Runner.Listener"), `[ "$1" = --version ] && echo `+installed)
-	}
+// installTest is an instance in which the install script for the Actions runner runs,
+// with commands that stand in for those that need the network.
+type installTest struct {
+	// Directories that take the place of /home/runner, which does not exist unless a
+	// test creates it, and of /root
+	home, root string
+	download   string // Has the files of the downloaded runner
+	bin        string // The only directory in PATH
+	env        []string
+	script     string // installScript unless a test changes it
+}
 
-	script := strings.ReplaceAll(installScript, "/home/runner", home)
-	cmd := exec.Command("bash", append([]string{"-c", script, "install"}, args...)...)
-	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+func newInstallTest(t *testing.T) *installTest {
+	t.Helper()
+	dir := t.TempDir()
+	it := &installTest{script: installScript, home: filepath.Join(dir, "home"), root: filepath.Join(dir, "root"), download: filepath.Join(dir, "download"), bin: filepath.Join(dir, "bin")}
+	for _, d := range []string{it.root, it.bin} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"bash", "cp", "mkdir", "rm", "touch"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(it.bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	it.command(t, "uname", "echo x86_64")
+	it.command(t, "curl", `echo "$PWD $*" >>"`+dir+`/downloads"`)
+	it.command(t, "tar", `cp -R "`+it.download+`/." .`)
+	writeRunner(t, it.download, "echo 9.9.9; echo a warning >&2")
+	return it
+}
+
+func (it *installTest) command(t *testing.T, name, script string) {
+	t.Helper()
+	writeScript(t, filepath.Join(it.bin, name), script)
+}
+
+// writeRunner writes a complete runner to dir, whose listener runs a script.
+func writeRunner(t *testing.T, dir, listener string) {
+	t.Helper()
+	writeScript(t, filepath.Join(dir, "bin/Runner.Listener"), listener)
+	writeScript(t, filepath.Join(dir, "bin/installdependencies.sh"), "touch dependencies")
+	writeScript(t, filepath.Join(dir, "externals/node24/bin/node"), "")
+	writeScript(t, filepath.Join(dir, "bin/Runner.Worker"), "")
+	writeScript(t, filepath.Join(dir, "run.sh"), "")
+	writeScript(t, filepath.Join(dir, "run-helper.sh.template"), "")
+}
+
+// run runs the script. It returns the downloads, each with the directory in which it
+// ran, and what the script printed to stdout and stderr.
+func (it *installTest) run(t *testing.T, args ...string) (downloads []string, stdout, stderr string, err error) {
+	t.Helper()
+	script := strings.NewReplacer("/home/runner", it.home, "/root", it.root).Replace(it.script)
+	cmd := exec.Command("bash", append([]string{"-c", script, "install", "9.9.9"}, args...)...)
+	cmd.Env = append([]string{"PATH=" + it.bin}, it.env...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
-	_, statErr := os.Stat(filepath.Join(home, "downloaded"))
-	return statErr == nil, out.String(), errOut.String(), err
+	recorded, readErr := os.ReadFile(filepath.Join(filepath.Dir(it.bin), "downloads"))
+	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+		t.Fatal(readErr)
+	}
+	return strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")[:strings.Count(string(recorded), "\n")], out.String(), errOut.String(), err
 }
 
+func exists(t *testing.T, path string) bool {
+	t.Helper()
+	_, err := os.Stat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// The end of the script, after a download.
 func TestInstallScript(t *testing.T) {
 	const (
 		works  = "echo 9.9.9; echo a warning >&2"
@@ -751,40 +807,231 @@ func TestInstallScript(t *testing.T) {
 		missing = "could not install the packages that the Actions runner needs: packages\n"
 	)
 	tests := []struct {
-		name       string
-		installed  string
-		unpacked   string
-		depsExit   int
-		args       []string
-		downloaded bool
-		fails      bool
-		stderr     string
+		name     string
+		unpacked string
+		depsExit int
+		args     []string
+		fails    bool
+		stderr   string
 	}{
-		{"new", "", works, 0, []string{"9.9.9"}, true, false, ""},
-		{"new base", "", works, 0, []string{"9.9.9", "strict"}, true, false, ""},
-		{"dependencies fail", "", works, 1, []string{"9.9.9"}, true, false, ""},
-		{"dependencies of a base fail", "", works, 1, []string{"9.9.9", "strict"}, true, true, missing},
-		{"does not start", "", broken, 0, []string{"9.9.9"}, true, true, message},
-		{"dependencies fail and does not start", "", broken, 1, []string{"9.9.9"}, true, true, message},
-		{"runner of a base does not start", "", broken, 0, []string{"9.9.9", "strict"}, true, true, message},
-		{"installed", "9.9.9", broken, 0, []string{"9.9.9"}, false, false, ""},
-		{"other version installed", "9.9.8", works, 0, []string{"9.9.9"}, true, false, ""},
+		{"new", works, 0, nil, false, ""},
+		{"new base", works, 0, []string{"strict"}, false, ""},
+		{"dependencies fail", works, 1, nil, false, ""},
+		{"dependencies of a base fail", works, 1, []string{"strict"}, true, missing},
+		{"does not start", broken, 0, nil, true, message},
+		{"dependencies fail and does not start", broken, 1, nil, true, message},
+		{"runner of a base does not start", broken, 0, []string{"strict"}, true, message},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			downloaded, stdout, stderr, err := runInstallScript(t, tt.installed, tt.unpacked, tt.depsExit, tt.args...)
-			if downloaded != tt.downloaded || (err != nil) != tt.fails {
-				t.Errorf("Expected downloaded=%v fails=%v, got %v and %v", tt.downloaded, tt.fails, downloaded, err)
+			it := newInstallTest(t)
+			writeRunner(t, it.download, tt.unpacked)
+			writeScript(t, filepath.Join(it.download, "bin/installdependencies.sh"), fmt.Sprintf("echo packages >&2; exit %d", tt.depsExit))
+			downloads, stdout, stderr, err := it.run(t, tt.args...)
+			if len(downloads) != 1 || (err != nil) != tt.fails {
+				t.Errorf("Expected a download and fails=%v, got %v and %v", tt.fails, downloads, err)
 			}
 			// Only the reason is on stderr, since the error has all of that
-			wantOut := ""
-			if tt.downloaded && tt.stderr != missing {
-				wantOut = "packages\n"
+			wantOut := "packages\n"
+			if tt.stderr == missing {
+				wantOut = ""
 			}
 			if stdout != wantOut || stderr != tt.stderr {
 				t.Errorf("Expected %q and %q on stderr, got %q and %q", wantOut, tt.stderr, stdout, stderr)
 			}
 		})
+	}
+}
+
+// An image can have a runner. It is used if it is the one that arvm would install.
+func TestInstallScript_RunnerInImage(t *testing.T) {
+	const (
+		installed  = "Actions runner 9.9.9 is already installed\n"
+		incomplete = "Replacing an incomplete Actions runner with 9.9.9\n"
+		broken     = "Replacing an Actions runner that does not start with 9.9.9\n"
+		// Prints its log around the version, as the runner does
+		logs = `[ "$ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT" != 1 ] || echo before
+echo 9.9.9
+[ "$ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT" != 1 ] || echo after`
+	)
+	remove := func(name string) func(*testing.T, *installTest, string) {
+		return func(t *testing.T, _ *installTest, dir string) {
+			t.Helper()
+			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	notExecutable := func(name string) func(*testing.T, *installTest, string) {
+		return func(t *testing.T, _ *installTest, dir string) {
+			t.Helper()
+			if err := os.Chmod(filepath.Join(dir, name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tests := []struct {
+		name     string
+		listener string
+		// change changes the instance, whose runner is in dir
+		change   func(t *testing.T, it *installTest, dir string)
+		args     []string
+		download bool
+		stdout   string
+	}{
+		{"wanted version", "echo 9.9.9", nil, nil, false, installed},
+		{"wanted version for a base", "echo 9.9.9", nil, []string{"strict"}, false, installed},
+		{"older", "echo 9.9.8", nil, nil, true, "Replacing Actions runner 9.9.8 with 9.9.9\n"},
+		{"newer", "echo 9.10.0", nil, nil, true, "Replacing Actions runner 9.10.0 with 9.9.9\n"},
+		{"log on stdout", logs, func(_ *testing.T, it *installTest, _ string) {
+			it.env = append(it.env, "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1")
+		}, nil, false, installed},
+		{"no run.sh", "echo 9.9.9", remove("run.sh"), nil, true, incomplete},
+		{"run.sh not executable", "echo 9.9.9", notExecutable("run.sh"), nil, true, incomplete},
+		{"no template of the helper", "echo 9.9.9", remove("run-helper.sh.template"), nil, true, incomplete},
+		{"no worker", "echo 9.9.9", remove("bin/Runner.Worker"), nil, true, incomplete},
+		{"worker not executable", "echo 9.9.9", notExecutable("bin/Runner.Worker"), nil, true, incomplete},
+		{"no file in externals", "echo 9.9.9", remove("externals/node24/bin/node"), nil, true, incomplete},
+		{"no externals", "echo 9.9.9", remove("externals"), nil, true, incomplete},
+		{"library missing", "echo no ICU package >&2; exit 134", nil, nil, true, broken},
+		{"killed by a signal", "kill -ABRT $$", nil, nil, true, broken},
+		{"no curl and tar", "echo 9.9.9", func(t *testing.T, it *installTest, _ string) {
+			remove("curl")(t, it, it.bin)
+			remove("tar")(t, it, it.bin)
+		}, nil, false, installed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			it := newInstallTest(t)
+			dir := filepath.Join(it.home, "actions-runner")
+			writeRunner(t, dir, tt.listener)
+			if tt.change != nil {
+				tt.change(t, it, dir)
+			}
+			downloads, stdout, stderr, err := it.run(t, tt.args...)
+			if err != nil || stderr != "" {
+				t.Errorf("Unexpected error %v, %q", err, stderr)
+			}
+			if stdout != tt.stdout {
+				t.Errorf("Expected %q, got %q", tt.stdout, stdout)
+			}
+			if (len(downloads) == 1) != tt.download || exists(t, filepath.Join(dir, "dependencies")) != tt.download {
+				t.Errorf("Expected a download and its packages: %v, got %v", tt.download, downloads)
+			}
+			for _, name := range []string{"run.sh", "run-helper.sh.template", "bin/Runner.Worker", "externals/node24/bin/node"} {
+				if !exists(t, filepath.Join(dir, name)) {
+					t.Errorf("Expected a complete runner, but %s is missing", name)
+				}
+			}
+		})
+	}
+}
+
+func TestInstallScript_Location(t *testing.T) {
+	it := newInstallTest(t)
+	writeRunner(t, filepath.Join(it.root, "actions-runner"), "echo 9.9.9")
+	if downloads, _, _, err := it.run(t); err != nil || len(downloads) != 0 {
+		t.Errorf("Expected the runner in /root to be used, got %v, %v", downloads, err)
+	}
+
+	// It is not used if jobs run in /home/runner, also if that has a runner itself
+	writeRunner(t, it.home, "echo 9.9.9")
+	downloads, stdout, _, err := it.run(t)
+	if err != nil || stdout != "" {
+		t.Errorf("Expected no output, got %q, %v", stdout, err)
+	}
+	want := filepath.Join(it.home, "actions-runner") + " "
+	if len(downloads) != 1 || !strings.HasPrefix(downloads[0], want) {
+		t.Errorf("Expected a download in %s, got %v", want, downloads)
+	}
+}
+
+// The kernel cannot run a file for another architecture. It must not run as a script.
+func TestInstallScript_OtherArchitecture(t *testing.T) {
+	it := newInstallTest(t)
+	it.command(t, "uname", "echo aarch64")
+	dir := filepath.Join(it.home, "actions-runner")
+	writeRunner(t, dir, "")
+	marker := filepath.Join(it.root, "marker")
+	header := make([]byte, 64)
+	copy(header, "\x7fELF\x02\x01\x01")
+	header[16], header[18], header[19], header[20] = 2, 0xfe, 0xfe, 1 // An executable for an unknown machine
+	if err := os.WriteFile(filepath.Join(dir, "bin/Runner.Listener"), append(header, "\ntouch "+marker+"\n"...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	downloads, stdout, stderr, err := it.run(t)
+	if err != nil || stderr != "" || stdout != "Replacing an Actions runner that does not start with 9.9.9\n" {
+		t.Errorf("Unexpected result %q, %q, %v", stdout, stderr, err)
+	}
+	if len(downloads) != 1 || !strings.HasSuffix(downloads[0], "/actions-runner-linux-arm64-9.9.9.tar.gz") {
+		t.Errorf("Expected a download for arm64, got %v", downloads)
+	}
+	if exists(t, marker) {
+		t.Error("Expected the file not to run as a script")
+	}
+}
+
+func TestInstallScript_Replace(t *testing.T) {
+	it := newInstallTest(t)
+	dir := filepath.Join(it.home, "actions-runner")
+	writeRunner(t, dir, "echo 9.9.8")
+	for _, name := range []string{"bin/old", "externals/old", "keep"} {
+		writeScript(t, filepath.Join(dir, name), "")
+	}
+	check := func(old bool) {
+		t.Helper()
+		for name, want := range map[string]bool{"bin/old": old, "externals/old": old, "keep": true} {
+			if got := exists(t, filepath.Join(dir, name)); got != want {
+				t.Errorf("Expected %s to exist: %v, got %v", name, want, got)
+			}
+		}
+	}
+
+	curl, err := os.ReadFile(filepath.Join(it.bin, "curl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	it.command(t, "curl", "exit 22")
+	if _, _, _, err := it.run(t); err == nil {
+		t.Error("Expected an error without a download")
+	}
+	check(true)
+
+	it.command(t, "curl", strings.TrimPrefix(string(curl), "#!/bin/sh\n"))
+	if _, _, _, err := it.run(t); err != nil {
+		t.Error(err)
+	}
+	check(false)
+}
+
+// The scripts change files in their directory, so they must not go on in another one.
+func TestInstallScript_NoDirectory(t *testing.T) {
+	for script, name := range map[string]string{installScript: "actions-runner", giteaInstallScript: "gitea-runner"} {
+		for kind, prepare := range map[string]func(path string) error{
+			"file":        func(path string) error { return os.WriteFile(path, nil, 0o600) },
+			"broken link": func(path string) error { return os.Symlink("missing", path) },
+		} {
+			t.Run(name+" is a "+kind, func(t *testing.T) {
+				it := newInstallTest(t)
+				it.script = script
+				for _, file := range []string{"bin/tool", "externals/file"} {
+					writeScript(t, filepath.Join(it.root, file), "")
+				}
+				if err := prepare(filepath.Join(it.root, name)); err != nil {
+					t.Fatal(err)
+				}
+				downloads, _, stderr, err := it.run(t)
+				if err == nil || !strings.Contains(stderr, name) || len(downloads) != 0 {
+					t.Errorf("Expected an error about %s and no download, got %v, %q, %v", name, err, stderr, downloads)
+				}
+				for _, file := range []string{"bin/tool", "externals/file"} {
+					if !exists(t, filepath.Join(it.root, file)) {
+						t.Errorf("Expected %s to stay", file)
+					}
+				}
+			})
+		}
 	}
 }
 

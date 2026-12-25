@@ -288,7 +288,7 @@ Each line starts with where it comes from:
 
 | Source | Content |
 |--------|---------|
-| `setup` | Output of the scripts that install the Actions runner and, with `nested`, Docker. |
+| `setup` | Output of the scripts that install the Actions runner and, with `nested`, Docker. Also says whether the [runner of the image](backends.md#images-that-contain-the-runner) was used or replaced, if there is one. |
 | `error` | Why the runner could not be provisioned or did not connect, or why its output could not be read. |
 | `console` | Console log of the instance. Only stored when provisioning fails, and empty on Orbstack. |
 | `runner` | Output of the Actions runner. It has its own times. |
