@@ -698,26 +698,38 @@ func TestLimitConsoleLogs_Errors(t *testing.T) {
 	}
 }
 
-func TestMaintain_Repeats(t *testing.T) {
-	b := newTestBackend(t)
-	path := writeConsoleLog(t, b, "vm", 2048)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		b.maintain(ctx, testConsoleLimit, 5*time.Millisecond)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-
-	waitForSize(t, path, 0)
-	if err := os.WriteFile(path, make([]byte, 2048), 0o600); err != nil {
-		t.Fatal(err)
+func TestMaintain(t *testing.T) {
+	// start checks in the background until the test ends
+	start := func(t *testing.T, b *Backend, interval time.Duration) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			b.maintain(ctx, testConsoleLimit, interval)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
 	}
-	waitForSize(t, path, 0)
+
+	t.Run("checks at the start", func(t *testing.T) {
+		b := newTestBackend(t)
+		path := writeConsoleLog(t, b, "vm", 2048)
+		start(t, b, time.Hour)
+		waitForSize(t, path, 0)
+	})
+
+	t.Run("repeats", func(t *testing.T) {
+		b := newTestBackend(t)
+		path := writeConsoleLog(t, b, "vm", 2048)
+		start(t, b, 5*time.Millisecond)
+		waitForSize(t, path, 0)
+		if err := os.WriteFile(path, make([]byte, 2048), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitForSize(t, path, 0)
+	})
 }
 
 func TestMain(m *testing.M) {
