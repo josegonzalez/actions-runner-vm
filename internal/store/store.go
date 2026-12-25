@@ -168,17 +168,26 @@ func (s *Store) migrate() error {
 
 // addColumn adds a column to a table that does not have it yet.
 func (s *Store) addColumn(table, name, definition string) error {
-	var found bool
-	if err := s.db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info(?) WHERE name = ?`, table, name).Scan(&found); err != nil {
-		return fmt.Errorf("failed to inspect %s: %w", table, err)
-	}
-	if found {
-		return nil
+	found, err := s.hasColumn(table, name)
+	if err != nil || found {
+		return err
 	}
 	if _, err := s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + definition); err != nil {
+		// Another process that opened the database may have just added it
+		if found, checkErr := s.hasColumn(table, name); checkErr == nil && found {
+			return nil
+		}
 		return fmt.Errorf("failed to extend %s: %w", table, err)
 	}
 	return nil
+}
+
+func (s *Store) hasColumn(table, name string) (bool, error) {
+	var found bool
+	if err := s.db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info(?) WHERE name = ?`, table, name).Scan(&found); err != nil {
+		return false, fmt.Errorf("failed to inspect %s: %w", table, err)
+	}
+	return found, nil
 }
 
 // Runner represents a runner in the database.

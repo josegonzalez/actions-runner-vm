@@ -2,6 +2,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -780,13 +781,23 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// runnerOf returns the runner that an event names, or nil if there is none. A
+// runner of another provider can only have the same name by chance.
+func (m *Manager) runnerOf(event types.JobEvent) (*store.Runner, error) {
+	r, err := m.store.GetRunnerByName(event.RunnerName)
+	if err != nil || r == nil || r.Provider != cmp.Or(event.Provider, config.ProviderGitHub) {
+		return nil, err
+	}
+	return r, nil
+}
+
 // JobStarted records a job and marks its runner as busy. It can be called more
 // than once for the same job.
 func (m *Manager) JobStarted(event types.JobEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	r, err := m.store.GetRunnerByName(event.RunnerName)
+	r, err := m.runnerOf(event)
 	if err != nil {
 		return fmt.Errorf("failed to load runner %s: %w", event.RunnerName, err)
 	}
@@ -866,7 +877,7 @@ func (m *Manager) JobCompleted(ctx context.Context, event types.JobEvent) error 
 	defer m.mu.Unlock()
 	received := time.Now()
 
-	r, err := m.store.GetRunnerByName(event.RunnerName)
+	r, err := m.runnerOf(event)
 	if err != nil {
 		return fmt.Errorf("failed to load runner %s: %w", event.RunnerName, err)
 	}

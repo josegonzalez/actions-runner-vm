@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -756,9 +757,10 @@ const oldSchema = `
 		VALUES (7, 8, 'r1', 'p', 'o/r', 'build', 'in_progress');
 `
 
-func TestNew_AddsProviderToOldRows(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "test.db")
-	db, err := sql.Open("sqlite", path)
+func createOldDatabase(t *testing.T, path string) {
+	t.Helper()
+	// With the options that older versions used, since the journal mode is saved
+	db, err := sql.Open("sqlite", path+dsnOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -768,6 +770,18 @@ func TestNew_AddsProviderToOldRows(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func closeStore(t *testing.T, s *Store) {
+	t.Helper()
+	if err := s.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNew_AddsProviderToOldRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	createOldDatabase(t, path)
 
 	// The second start finds the columns, and must not change rows again
 	for i := range 2 {
@@ -807,7 +821,7 @@ func TestNew_AddsProviderToOldRows(t *testing.T) {
 		if j, err := s.GetJobByProviderID("gitea", 7); err != nil || j == nil || j.Provider != "gitea" {
 			t.Errorf("Expected a Gitea job, got %+v, %v", j, err)
 		}
-		s.Close()
+		closeStore(t, s)
 	}
 }
 
@@ -816,7 +830,7 @@ func TestJobsByProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeStore(t, s)
 
 	// The IDs of two providers, and of one that was reinstalled, can be the same
 	add := func(provider, name string, completed bool) {
@@ -868,12 +882,13 @@ func TestGetRunnerByProviderID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer closeStore(t, s)
 
 	now := time.Now()
 	for _, r := range []*Runner{
 		{ID: "gitea-new", Provider: "gitea", CreatedAt: now},
 		{ID: "gitea-old", Provider: "gitea", CreatedAt: now.Add(-time.Hour)},
+		{ID: "gitea-newest", Provider: "gitea", CreatedAt: now}, // Created at the same time, but added later
 		{ID: "github", CreatedAt: now.Add(-2 * time.Hour)},
 	} {
 		r.Name = r.ID
@@ -886,7 +901,7 @@ func TestGetRunnerByProviderID(t *testing.T) {
 		}
 	}
 
-	for provider, want := range map[string]string{"gitea": "gitea-new", "github": "github", "": "github"} {
+	for provider, want := range map[string]string{"gitea": "gitea-newest", "github": "github", "": "github"} {
 		r, err := s.GetRunnerByProviderID(provider, 42)
 		if err != nil || r == nil || r.ID != want {
 			t.Errorf("Expected runner %s of %q, got %+v, %v", want, provider, r, err)
@@ -894,6 +909,34 @@ func TestGetRunnerByProviderID(t *testing.T) {
 	}
 	if r, err := s.GetRunnerByProviderID("gitea", 43); r != nil || err != nil {
 		t.Errorf("Expected no runner, got %+v, %v", r, err)
+	}
+}
+
+// The server and a command such as arvm token list can open an old database at
+// the same time.
+func TestNew_ConcurrentUpgrades(t *testing.T) {
+	for i := range 10 {
+		path := filepath.Join(t.TempDir(), "test.db")
+		createOldDatabase(t, path)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				<-start
+				s, err := New(path)
+				if err != nil {
+					t.Errorf("Upgrade %d: %v", i, err)
+					return
+				}
+				closeStore(t, s)
+			})
+		}
+		close(start)
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
 	}
 }
 

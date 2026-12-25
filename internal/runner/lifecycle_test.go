@@ -176,7 +176,7 @@ func TestJobsOfProvidersAreSeparate(t *testing.T) {
 	m, s, _, _ := setupLifecycle(t)
 	ctx := context.Background()
 	addStored(t, s, "on-github", StateIdle, 0)
-	addStored(t, s, "on-gitea", StateIdle, 0)
+	addGitea(t, s, "on-gitea", StateIdle)
 
 	// Both providers can give a job the same ID
 	events := []types.JobEvent{
@@ -209,6 +209,46 @@ func TestJobsOfProvidersAreSeparate(t *testing.T) {
 	}
 	if want := map[string]string{"github": "on-github succeeded", "gitea": "on-gitea failed"}; len(jobs) != 2 || !maps.Equal(got, want) {
 		t.Errorf("Expected jobs %v, got %v", want, got)
+	}
+}
+
+func addGitea(t *testing.T, s *store.Store, name string, state State) {
+	t.Helper()
+	now := time.Now()
+	if err := s.CreateRunner(&store.Runner{ID: name, Name: name, PoolID: "test-pool", BackendType: "b", Provider: "gitea", State: string(state), CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJobEventsOfAnotherProviderAreIgnored(t *testing.T) {
+	m, s, b, _ := setupLifecycle(t)
+	addStored(t, s, "on-github", StateIdle, 0)
+	addGitea(t, s, "on-gitea", StateIdle)
+
+	for _, event := range []types.JobEvent{
+		{Provider: "gitea", RequestID: 7, RunnerName: "on-github", Result: "succeeded"},
+		{Provider: "github", RequestID: 8, RunnerName: "on-gitea", Result: "succeeded"},
+		{RequestID: 9, RunnerName: "on-gitea", Result: "succeeded"}, // Means GitHub
+	} {
+		if err := m.JobStarted(event); err != nil {
+			t.Fatal(err)
+		}
+		if r := m.Get(event.RunnerName); r == nil || r.State != StateIdle || r.CurrentJobID != 0 {
+			t.Errorf("Expected %+v not to start on the runner, got %+v", event, r)
+		}
+		if err := m.JobCompleted(context.Background(), event); err != nil {
+			t.Fatal(err)
+		}
+		m.wg.Wait()
+		if r := m.Get(event.RunnerName); r == nil || r.State != StateIdle {
+			t.Errorf("Expected %+v to keep the runner, got %+v", event, r)
+		}
+	}
+	if len(b.deleted) > 0 {
+		t.Errorf("Expected no instance to be deleted, got %v", b.deleted)
+	}
+	if jobs, err := s.ListJobs(time.Now().Add(-time.Hour), ""); err != nil || len(jobs) > 0 {
+		t.Errorf("Expected no jobs, got %+v, %v", jobs, err)
 	}
 }
 
