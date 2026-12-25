@@ -47,6 +47,49 @@ const (
 	gib             = int64(1) << 30
 )
 
+var (
+	kernelSetting = types.BackendSetting{
+		Name:        "kernel",
+		Description: "Path to the guest kernel.",
+		Required:    true,
+	}
+	binarySetting = types.BackendSetting{
+		Name:        "firecracker",
+		Description: "Path to the Firecracker binary.",
+		Default:     "firecracker",
+	}
+	bootArgsSetting = types.BackendSetting{
+		Name:        "boot_args",
+		Description: "Kernel arguments. arvm appends ip=.",
+		Default:     DefaultBootArgs,
+	}
+	subnetSetting = types.BackendSetting{
+		Name:        "subnet",
+		Description: "IPv4 subnet, split into one /30 per VM. Change it if it overlaps with your network.",
+		Default:     DefaultSubnet,
+	}
+	nameserverSetting = types.BackendSetting{
+		Name:        "nameserver",
+		Description: "DNS server for the guests.",
+		Default:     DefaultNameserver,
+	}
+	natSetting = types.BackendSetting{
+		Name:        "nat",
+		Description: "Enable IP forwarding and NAT for the subnet.",
+		Default:     "true",
+		Bool:        true,
+	}
+	dataDirSetting = types.BackendSetting{
+		Name:        "data_dir",
+		Description: "Where keys, cached images and VM files are kept. Defaults to the directory firecracker in global.data_dir.",
+	}
+)
+
+// Settings are the backend settings that the configuration can contain.
+var Settings = []types.BackendSetting{
+	kernelSetting, binarySetting, bootArgsSetting, subnetSetting, nameserverSetting, natSetting, dataDirSetting,
+}
+
 // Backend implements the Firecracker backend.
 type Backend struct {
 	name       string
@@ -84,33 +127,31 @@ func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
 		return nil, fmt.Errorf("firecracker backend does not support remote hosts")
 	}
 
-	setting := func(key, def string) string {
-		if v := cfg.Settings[key]; v != "" {
-			return v
-		}
-		return def
-	}
-
-	kernel := cfg.Settings["kernel"]
+	kernel := kernelSetting.Get(cfg.Settings)
 	if kernel == "" {
 		return nil, fmt.Errorf("firecracker backend requires settings.kernel")
 	}
 
-	_, subnet, err := net.ParseCIDR(setting("subnet", DefaultSubnet))
+	cidr := subnetSetting.Get(cfg.Settings)
+	_, subnet, err := net.ParseCIDR(cidr)
 	if err != nil || subnet.IP.To4() == nil {
-		return nil, fmt.Errorf("invalid firecracker subnet: %s", setting("subnet", DefaultSubnet))
+		return nil, fmt.Errorf("invalid firecracker subnet: %s", cidr)
 	}
 	// Keep TAP names under the 15 character interface name limit
 	if ones, _ := subnet.Mask.Size(); ones < 8 || ones > 30 {
 		return nil, fmt.Errorf("firecracker subnet prefix must be between /8 and /30: %s", subnet)
 	}
 
-	nat, err := strconv.ParseBool(setting("nat", "true"))
+	nat, err := strconv.ParseBool(natSetting.Get(cfg.Settings))
 	if err != nil {
 		return nil, fmt.Errorf("invalid firecracker nat setting: %w", err)
 	}
 
-	dataDir, err := filepath.Abs(setting("data_dir", DefaultDataDir))
+	dataDir := dataDirSetting.Get(cfg.Settings)
+	if dataDir == "" {
+		dataDir = DefaultDataDir
+	}
+	dataDir, err = filepath.Abs(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("invalid firecracker data_dir: %w", err)
 	}
@@ -118,9 +159,9 @@ func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
 	return &Backend{
 		name:       cfg.Name,
 		kernel:     kernel,
-		binary:     setting("firecracker", "firecracker"),
-		bootArgs:   setting("boot_args", DefaultBootArgs),
-		nameserver: setting("nameserver", DefaultNameserver),
+		binary:     binarySetting.Get(cfg.Settings),
+		bootArgs:   bootArgsSetting.Get(cfg.Settings),
+		nameserver: nameserverSetting.Get(cfg.Settings),
 		dataDir:    dataDir,
 		subnet:     subnet,
 		nat:        nat,

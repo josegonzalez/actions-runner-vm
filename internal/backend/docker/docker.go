@@ -22,6 +22,15 @@ import (
 // DefaultRuntime is the container runtime used when none is configured.
 const DefaultRuntime = "sysbox-runc"
 
+var runtimeSetting = types.BackendSetting{
+	Name:        "runtime",
+	Description: "Container runtime, which must support nested containers, such as Sysbox or Kata Containers.",
+	Default:     DefaultRuntime,
+}
+
+// Settings are the backend settings that the configuration can contain.
+var Settings = []types.BackendSetting{runtimeSetting}
+
 // Backend implements the Docker backend using the docker CLI.
 type Backend struct {
 	name    string
@@ -33,15 +42,10 @@ type Backend struct {
 
 // New creates a new Docker backend.
 func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
-	runtime := cfg.Settings["runtime"]
-	if runtime == "" {
-		runtime = DefaultRuntime
-	}
-
 	return &Backend{
 		name:    cfg.Name,
 		host:    cfg.Remote,
-		runtime: runtime,
+		runtime: runtimeSetting.Get(cfg.Settings),
 		cfg:     cfg,
 		log:     log,
 	}, nil

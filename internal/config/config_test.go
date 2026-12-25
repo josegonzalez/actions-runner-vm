@@ -226,7 +226,7 @@ func TestValidate_Valid(t *testing.T) {
 			{Name: "b1", Type: "orbstack"},
 		},
 		Pools: []PoolConfig{
-			{Name: "p1", Backend: "b1", Labels: []string{"test"}},
+			{Name: "p1", Backend: "b1", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}},
 		},
 		API: APIConfig{
 			Auth: AuthConfig{Mode: "none"},
@@ -248,7 +248,7 @@ func TestValidate_NegativeLimits(t *testing.T) {
 				Scope:          ScopeConfig{Type: "organization", Name: "test-org"},
 			},
 			Backends: []BackendConfig{{Name: "b1", Type: "orbstack"}},
-			Pools:    []PoolConfig{{Name: "p1", Backend: "b1", Labels: []string{"test"}}},
+			Pools:    []PoolConfig{{Name: "p1", Backend: "b1", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}}},
 			API:      APIConfig{Auth: AuthConfig{Mode: "none"}},
 		}
 	}
@@ -352,7 +352,7 @@ func TestValidate_DuplicateBackendName(t *testing.T) {
 			{Name: "same", Type: "lxd"},
 		},
 		Pools: []PoolConfig{
-			{Name: "p1", Backend: "same", Labels: []string{"test"}},
+			{Name: "p1", Backend: "same", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}},
 		},
 	}
 
@@ -373,7 +373,7 @@ func TestValidate_PoolReferencesUnknownBackend(t *testing.T) {
 			{Name: "b1", Type: "orbstack"},
 		},
 		Pools: []PoolConfig{
-			{Name: "p1", Backend: "unknown", Labels: []string{"test"}},
+			{Name: "p1", Backend: "unknown", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}},
 		},
 	}
 
@@ -394,7 +394,7 @@ func TestValidate_InvalidAuthMode(t *testing.T) {
 			{Name: "b1", Type: "orbstack"},
 		},
 		Pools: []PoolConfig{
-			{Name: "p1", Backend: "b1", Labels: []string{"test"}},
+			{Name: "p1", Backend: "b1", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}},
 		},
 		API: APIConfig{
 			Auth: AuthConfig{Mode: "invalid"},
@@ -630,7 +630,7 @@ func TestValidate_PoolWithoutName(t *testing.T) {
 			{Name: "b1", Type: "orbstack"},
 		},
 		Pools: []PoolConfig{
-			{Backend: "b1", Labels: []string{"test"}},
+			{Backend: "b1", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}},
 		},
 	}
 
@@ -651,8 +651,8 @@ func TestValidate_DuplicatePoolName(t *testing.T) {
 			{Name: "b1", Type: "orbstack"},
 		},
 		Pools: []PoolConfig{
-			{Name: "same", Backend: "b1", Labels: []string{"test"}},
-			{Name: "same", Backend: "b1", Labels: []string{"test"}},
+			{Name: "same", Backend: "b1", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}},
+			{Name: "same", Backend: "b1", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}},
 		},
 	}
 
@@ -673,7 +673,7 @@ func TestValidate_PoolWithoutBackend(t *testing.T) {
 			{Name: "b1", Type: "orbstack"},
 		},
 		Pools: []PoolConfig{
-			{Name: "p1", Labels: []string{"test"}},
+			{Name: "p1", Labels: []string{"test"}, Instance: InstanceConfig{Image: "i"}},
 		},
 	}
 
@@ -760,7 +760,7 @@ func TestValidateRunnerOptions(t *testing.T) {
 		c := &Config{
 			GitHub:   GitHubConfig{AppID: 1, InstallationID: 1, PrivateKey: "k", Scope: ScopeConfig{Type: "organization", Name: "o"}},
 			Backends: []BackendConfig{{Name: "b", Type: "docker"}},
-			Pools:    []PoolConfig{{Name: "p", Backend: "b", Labels: []string{"linux"}, MinRunners: 2}},
+			Pools:    []PoolConfig{{Name: "p", Backend: "b", Labels: []string{"linux"}, Instance: InstanceConfig{Image: "i"}, MinRunners: 2}},
 		}
 		c.setDefaults()
 		return c
@@ -791,8 +791,8 @@ func TestValidate_PoolName(t *testing.T) {
 	base := func(backendType, pool string) *Config {
 		c := &Config{
 			GitHub:   GitHubConfig{AppID: 1, InstallationID: 1, PrivateKey: "k", Scope: ScopeConfig{Type: "organization", Name: "o"}},
-			Backends: []BackendConfig{{Name: "b", Type: backendType}},
-			Pools:    []PoolConfig{{Name: pool, Backend: "b", Labels: []string{"linux"}}},
+			Backends: []BackendConfig{{Name: "b", Type: backendType, Settings: map[string]string{"kernel": "/vmlinux"}}},
+			Pools:    []PoolConfig{{Name: pool, Backend: "b", Labels: []string{"linux"}, Instance: InstanceConfig{Image: "i"}}},
 		}
 		c.setDefaults()
 		return c
@@ -833,6 +833,7 @@ pools:
   - name: linux
     backend: docker
     labels: [self-hosted]
+    instance: {image: ubuntu}
 api:
   auth:
     mode: required
@@ -917,7 +918,7 @@ func TestCloneConfig(t *testing.T) {
 		cfg, err := Parse([]byte(`
 github: {app_id: 1, installation_id: 2, private_key: key, scope: {type: organization, name: o}}
 backends: [{name: b1, type: `+backendType+`, clone: `+clone+`}]
-pools: [{name: p1, backend: b1, labels: [linux]}]
+pools: [{name: p1, backend: b1, labels: [linux], instance: {image: i}}]
 `), "yaml")
 		if err != nil {
 			t.Fatal(err)

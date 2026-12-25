@@ -9,7 +9,7 @@ The server can serve a web dashboard on the same address as the [HTTP API](http-
 | Pools | List pools with their runner counts. Enable and disable them. |
 | Jobs | List jobs, filtered by pool and by `since`, a duration such as `24h`, the default, `7d` or `1d12h`. |
 | Tokens | List, create and revoke [tokens](http-api.md#authentication). A new token is shown once. |
-| Configuration check | Paste a configuration in YAML, TOML or JSON to check it, like [`arvmctl config validate`](command-reference.md#configuration-files). It is not saved, and files that it names are not read. |
+| Configuration check | Paste a configuration in YAML, TOML or JSON to list its mistakes, like [`arvmctl config validate`](command-reference.md#configuration-files). It is not saved, and files that it names are not read. |
 
 The overview, runner, pool and job tables reload every 5 seconds while the page is visible. Every page shows the server's version and health at the bottom.
 

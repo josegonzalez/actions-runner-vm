@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 // TestMain keeps the tests away from the configuration of the developer.
@@ -312,4 +314,56 @@ pools:
 		t.Errorf("Expected an error for the user data file, got %v", err)
 	}
 	checkPrivateDir(t, filepath.Join(home, ".local/share/arvm"))
+}
+
+// checkNoUsage runs a command whose configuration is invalid, and expects the
+// error without the usage text.
+func checkNoUsage(t *testing.T, cmd *cobra.Command, path, want string, args ...string) {
+	t.Helper()
+	cmd.SilenceUsage = false
+	defer func() { cmd.SilenceUsage = false }()
+	out, err := execute(t, append(args, "--config", path)...)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("%v: expected an error with %q, got %v", args, want, err)
+	}
+	if !strings.Contains(out, want) || strings.Contains(out, "Usage:") {
+		t.Errorf("%v: expected %q without the usage text, got %q", args, want, out)
+	}
+}
+
+func TestInvalidConfig(t *testing.T) {
+	home := isolate(t)
+	fakeOwnership(t, 1000, nil, nil)
+	database := filepath.Join(home, "state.db")
+
+	unknown := writeFile(t, databaseConfig(database)+"databse: {}\napi: {atuh: {}}\n", home, "unknown.yaml")
+	const want = "2 problems:\napi.atuh: unknown setting, did you mean auth?\ndatabse: unknown setting, did you mean database?"
+	checkNoUsage(t, serveCmd, unknown, want, "serve")
+	checkNoUsage(t, tokenCreateCmd, unknown, want, "token", "create")
+	checkNoUsage(t, tokenListCmd, unknown, want, "token", "list")
+	checkMissing(t, database)
+
+	// Validate finds this one
+	incomplete := writeFile(t, databaseConfig(database), home, "incomplete.yaml")
+	checkNoUsage(t, serveCmd, incomplete, "a github or gitea section is required", "serve")
+
+	// Other mistakes still print it
+	if out, err := execute(t, "serve", "--unknown"); err == nil || !strings.Contains(out, "Usage:") {
+		t.Errorf("Expected the usage text for an unknown flag, got %q and %v", out, err)
+	}
+}
+
+// Only the database path matters to the token commands.
+func TestTokenList_IncompleteConfig(t *testing.T) {
+	home := isolate(t)
+	fakeOwnership(t, 1000, nil, nil)
+	path := writeFile(t, databaseConfig(filepath.Join(home, "state.db")), home, "config.yaml")
+	empty := writeFile(t, "", home, ".config/arvm/config.yaml")
+	for _, path := range []string{path, empty} {
+		for _, command := range []string{"create", "list"} {
+			if _, err := execute(t, "token", command, "--config", path); err != nil {
+				t.Errorf("%s with %s: unexpected error: %v", command, path, err)
+			}
+		}
+	}
 }

@@ -51,6 +51,7 @@ func loadConfig(cmd *cobra.Command) (*config.Config, string, error) {
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
+		cmd.SilenceUsage = true
 		return nil, "", fmt.Errorf("failed to load config: %w", err)
 	}
 	return cfg, path, nil

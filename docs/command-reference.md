@@ -105,7 +105,12 @@ The output has the same [fields](http-api.md#job-fields) as the API.
 
 ### Configuration files
 
-`arvmctl config validate <config-file>` checks a file without contacting the server. It finds missing or contradictory settings, but does not test credentials or backends.
+These commands do not contact the server, and need no token.
+
+| Command | Description |
+|---------|-------------|
+| `arvmctl config validate <config-file>` | Check a file. It finds unknown, missing and contradictory settings and wrong values, but does not test credentials or backends. |
+| `arvmctl config schema` | Print the JSON Schema that this version checks files with, for [editors](configuration.md#editor-support). |
 
 ```bash
 arvmctl config validate config.yaml

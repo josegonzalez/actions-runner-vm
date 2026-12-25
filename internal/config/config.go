@@ -2,7 +2,6 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,9 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BurntSushi/toml"
-	"gopkg.in/yaml.v3"
-
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -21,14 +17,24 @@ import (
 
 // Config represents the complete application configuration.
 type Config struct {
-	Global   GlobalConfig    `yaml:"global" toml:"global" json:"global"`
-	GitHub   GitHubConfig    `yaml:"github" toml:"github" json:"github"`
-	Gitea    GiteaConfig     `yaml:"gitea" toml:"gitea" json:"gitea"`
-	Backends []BackendConfig `yaml:"backends" toml:"backends" json:"backends"`
-	Pools    []PoolConfig    `yaml:"pools" toml:"pools" json:"pools"`
-	API      APIConfig       `yaml:"api" toml:"api" json:"api"`
-	Database DatabaseConfig  `yaml:"database" toml:"database" json:"database"`
-	Logging  LoggingConfig   `yaml:"logging" toml:"logging" json:"logging"`
+	// Limits and settings for the whole server
+	Global GlobalConfig `yaml:"global" toml:"global" json:"global"`
+	// The GitHub App that arvm signs in as, and where its runners are
+	// registered
+	GitHub GitHubConfig `yaml:"github" toml:"github" json:"github"`
+	// The self-hosted Gitea server that arvm gets jobs from, and where its
+	// runners are registered
+	Gitea GiteaConfig `yaml:"gitea" toml:"gitea" json:"gitea"`
+	// The places where instances are created, one per host or cluster
+	Backends []BackendConfig `yaml:"backends" toml:"backends" json:"backends" jsonschema:"required,minItems=1"`
+	// The kinds of runners: their labels, their image and how many may run
+	Pools []PoolConfig `yaml:"pools" toml:"pools" json:"pools" jsonschema:"required,minItems=1"`
+	// The HTTP API that arvmctl uses
+	API APIConfig `yaml:"api" toml:"api" json:"api"`
+	// The SQLite database that arvm keeps its state in
+	Database DatabaseConfig `yaml:"database" toml:"database" json:"database"`
+	// How long logs and jobs are kept
+	Logging LoggingConfig `yaml:"logging" toml:"logging" json:"logging"`
 
 	// createDataDir is set if data_dir defaults to the user's data directory
 	// and something is kept in it
@@ -37,41 +43,66 @@ type Config struct {
 
 // GlobalConfig contains global settings.
 type GlobalConfig struct {
-	LogLevel             string `yaml:"log_level" toml:"log_level" json:"log_level"`
-	DataDir              string `yaml:"data_dir" toml:"data_dir" json:"data_dir"`
-	MaxConcurrentRunners int    `yaml:"max_concurrent_runners" toml:"max_concurrent_runners" json:"max_concurrent_runners"`
-	DispatchConcurrency  int    `yaml:"dispatch_concurrency" toml:"dispatch_concurrency" json:"dispatch_concurrency"`
-	// RunnerVersion overrides the default Actions runner version
-	RunnerVersion string `yaml:"runner_version" toml:"runner_version" json:"runner_version"`
+	// The least severe messages to log
+	LogLevel string `yaml:"log_level" toml:"log_level" json:"log_level" jsonschema:"enum=trace,enum=debug,enum=info,enum=warn,enum=warning,enum=error,enum=fatal,default=info"`
+	// Where arvm keeps its state. Defaults to $XDG_DATA_HOME/arvm or
+	// ~/.local/share/arvm if the configuration file is in the user's config
+	// directory, and to /var/lib/arvm otherwise
+	DataDir string `yaml:"data_dir" toml:"data_dir" json:"data_dir"`
+	// Maximum runners across all pools
+	MaxConcurrentRunners int `yaml:"max_concurrent_runners" toml:"max_concurrent_runners" json:"max_concurrent_runners" jsonschema:"minimum=0,default=50"`
+	// How many runners are provisioned at once
+	DispatchConcurrency int `yaml:"dispatch_concurrency" toml:"dispatch_concurrency" json:"dispatch_concurrency" jsonschema:"minimum=0,default=50"`
+	// The Actions runner version to install, such as 2.339.1. Defaults to the
+	// version that this release of arvm ships with
+	RunnerVersion string `yaml:"runner_version" toml:"runner_version" json:"runner_version" jsonschema:"pattern=^\\d+\\.\\d+\\.\\d+$,example=2.339.1"`
 }
 
 // GitHubConfig contains GitHub App authentication settings.
 type GitHubConfig struct {
-	AppID          int64       `yaml:"app_id" toml:"app_id" json:"app_id"`
-	InstallationID int64       `yaml:"installation_id" toml:"installation_id" json:"installation_id"`
-	PrivateKeyPath string      `yaml:"private_key_path" toml:"private_key_path" json:"private_key_path"`
-	PrivateKey     string      `yaml:"private_key" toml:"private_key" json:"private_key"`
-	Scope          ScopeConfig `yaml:"scope" toml:"scope" json:"scope"`
-	APIURL         string      `yaml:"api_url" toml:"api_url" json:"api_url"`
-	// ScaleSetPrefix starts the names of the scale sets arvm creates. It must
-	// differ between arvm instances that share a scope.
-	ScaleSetPrefix string `yaml:"scale_set_prefix" toml:"scale_set_prefix" json:"scale_set_prefix"`
+	// The GitHub App's ID
+	AppID int64 `yaml:"app_id" toml:"app_id" json:"app_id" jsonschema:"required"`
+	// The ID of the app's installation on the organization or repository
+	InstallationID int64 `yaml:"installation_id" toml:"installation_id" json:"installation_id" jsonschema:"required"`
+	// Path to the app's private key in PEM format. Either this or private_key
+	// is required
+	PrivateKeyPath string `yaml:"private_key_path" toml:"private_key_path" json:"private_key_path"`
+	// The app's private key itself. It takes precedence over private_key_path
+	PrivateKey string `yaml:"private_key" toml:"private_key" json:"private_key"`
+	// Where the runners are registered
+	Scope ScopeConfig `yaml:"scope" toml:"scope" json:"scope" jsonschema:"required"`
+	// API address of a GitHub Enterprise Server, such as
+	// https://github.mycompany.com/api/v3. Defaults to github.com
+	APIURL string `yaml:"api_url" toml:"api_url" json:"api_url"`
+	// Start of the names of the scale sets arvm creates. It must differ between
+	// arvm servers that share a scope
+	ScaleSetPrefix string `yaml:"scale_set_prefix" toml:"scale_set_prefix" json:"scale_set_prefix" jsonschema:"default=arvm"`
 }
 
 // ScopeConfig defines the runner scope.
 type ScopeConfig struct {
-	Type string `yaml:"type" toml:"type" json:"type"` // "organization" or "repository", for Gitea also "instance"
-	Name string `yaml:"name" toml:"name" json:"name"` // org name or owner/repo
+	// What the runners are registered for
+	Type string `yaml:"type" toml:"type" json:"type" jsonschema:"required"`
+	// The organization's name, or owner/repo for a repository
+	Name string `yaml:"name" toml:"name" json:"name" jsonschema:"required"`
 }
 
 // BackendConfig defines a backend configuration.
 type BackendConfig struct {
-	Name     string            `yaml:"name" toml:"name" json:"name"`
-	Type     string            `yaml:"type" toml:"type" json:"type"` // incus-vm, incus-container, orbstack, lxd, docker, firecracker
-	Remote   string            `yaml:"remote" toml:"remote" json:"remote"`
-	Project  string            `yaml:"project" toml:"project" json:"project"`
+	// Unique name that pools refer to
+	Name string `yaml:"name" toml:"name" json:"name" jsonschema:"required"`
+	// What creates the instances
+	Type string `yaml:"type" toml:"type" json:"type" jsonschema:"required,enum=orbstack,enum=incus-vm,enum=incus-container,enum=lxd,enum=docker,enum=firecracker"`
+	// Where to connect to: an Incus or LXD remote, or a Docker host such as
+	// ssh://pi@pi1. Defaults to the local host
+	Remote string `yaml:"remote" toml:"remote" json:"remote"`
+	// Incus or LXD project
+	Project string `yaml:"project" toml:"project" json:"project"`
+	// Options that depend on the type. Those of incus-vm, incus-container and lxd
+	// are passed on as instance configuration
 	Settings map[string]string `yaml:"settings" toml:"settings" json:"settings"`
-	Clone    CloneConfig       `yaml:"clone" toml:"clone" json:"clone"`
+	// Cloning runners from a prepared base. Only for orbstack
+	Clone CloneConfig `yaml:"clone" toml:"clone" json:"clone"`
 }
 
 // defaultBaseMaxAge is how old a base may get unless the configuration says
@@ -80,8 +111,11 @@ const defaultBaseMaxAge = "7d"
 
 // CloneConfig defines whether runners are clones of a prepared base.
 type CloneConfig struct {
-	Enabled    bool   `yaml:"enabled" toml:"enabled" json:"enabled"`
-	BaseMaxAge string `yaml:"base_max_age" toml:"base_max_age" json:"base_max_age"`
+	// Clone runners from a prepared base, so that they start faster. Only for
+	// orbstack
+	Enabled bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=false"`
+	// Age after which a base is rebuilt, such as 12h or 7d
+	BaseMaxAge string `yaml:"base_max_age" toml:"base_max_age" json:"base_max_age" jsonschema:"default=7d"`
 }
 
 // MaxAge parses the age after which a base is rebuilt.
@@ -101,73 +135,110 @@ func (c CloneConfig) MaxAge() (time.Duration, error) {
 
 // PoolConfig defines a runner pool.
 type PoolConfig struct {
-	Name       string         `yaml:"name" toml:"name" json:"name"`
-	Provider   string         `yaml:"provider" toml:"provider" json:"provider"` // github or gitea, empty means github
-	Backend    string         `yaml:"backend" toml:"backend" json:"backend"`
-	Labels     []string       `yaml:"labels" toml:"labels" json:"labels"`
-	Instance   InstanceConfig `yaml:"instance" toml:"instance" json:"instance"`
-	MaxRunners int            `yaml:"max_runners" toml:"max_runners" json:"max_runners"`
-	MinRunners int            `yaml:"min_runners" toml:"min_runners" json:"min_runners"`
-	Ephemeral  bool           `yaml:"ephemeral" toml:"ephemeral" json:"ephemeral"`
-	Enabled    bool           `yaml:"enabled" toml:"enabled" json:"enabled"`
+	// Unique name. It becomes part of runner and instance names, so its backend
+	// limits it
+	Name string `yaml:"name" toml:"name" json:"name" jsonschema:"required"`
+	// Where the jobs come from. Defaults to gitea if only Gitea is configured,
+	// and to github otherwise
+	Provider string `yaml:"provider" toml:"provider" json:"provider" jsonschema:"enum=github,enum=gitea"`
+	// Name of the backend to use
+	Backend string `yaml:"backend" toml:"backend" json:"backend" jsonschema:"required"`
+	// Labels that jobs can ask for
+	Labels []string `yaml:"labels" toml:"labels" json:"labels" jsonschema:"required,minItems=1"`
+	// What each instance looks like
+	Instance InstanceConfig `yaml:"instance" toml:"instance" json:"instance" jsonschema:"required"`
+	// Maximum runners in the pool
+	MaxRunners int `yaml:"max_runners" toml:"max_runners" json:"max_runners" jsonschema:"minimum=0,default=10"`
+	// Runners kept waiting for a job. They count towards max_runners
+	MinRunners int `yaml:"min_runners" toml:"min_runners" json:"min_runners" jsonschema:"minimum=0,default=0"`
+	// Has no effect other than a warning at startup unless it is true. Runners
+	// are always deleted after one job
+	Ephemeral bool `yaml:"ephemeral" toml:"ephemeral" json:"ephemeral" jsonschema:"default=false"`
+	// Has no effect. Every pool is enabled when arvm starts, and can be disabled
+	// with arvmctl pool disable
+	Enabled bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=true"`
 }
 
 // InstanceConfig defines instance specifications.
 type InstanceConfig struct {
-	Image    string `yaml:"image" toml:"image" json:"image"`
-	Arch     string `yaml:"arch" toml:"arch" json:"arch"`
-	CPUs     int    `yaml:"cpus" toml:"cpus" json:"cpus"`
-	MemoryMB int    `yaml:"memory_mb" toml:"memory_mb" json:"memory_mb"`
-	DiskGB   int    `yaml:"disk_gb" toml:"disk_gb" json:"disk_gb"`
-	UserData string `yaml:"user_data" toml:"user_data" json:"user_data"` // Path of a cloud-init file
-	Nested   bool   `yaml:"nested" toml:"nested" json:"nested"`
+	// Image to create instances from. Its format depends on the backend
+	Image string `yaml:"image" toml:"image" json:"image" jsonschema:"required"`
+	// Architecture, such as amd64 or arm64. Only orbstack uses it
+	Arch string `yaml:"arch" toml:"arch" json:"arch"`
+	// Number of CPUs. Defaults to the backend's own default
+	CPUs int `yaml:"cpus" toml:"cpus" json:"cpus" jsonschema:"minimum=0"`
+	// Memory in MB. Defaults to the backend's own default
+	MemoryMB int `yaml:"memory_mb" toml:"memory_mb" json:"memory_mb" jsonschema:"minimum=0"`
+	// Disk size in GB. Defaults to the backend's own default. docker ignores it
+	DiskGB int `yaml:"disk_gb" toml:"disk_gb" json:"disk_gb" jsonschema:"minimum=0"`
+	// Path of a cloud-init file that sets up each runner, or the base it is
+	// cloned from. docker ignores it
+	UserData string `yaml:"user_data" toml:"user_data" json:"user_data"`
+	// Install Docker in the instance
+	Nested bool `yaml:"nested" toml:"nested" json:"nested" jsonschema:"default=false"`
 }
 
 // APIConfig contains HTTP API settings.
 type APIConfig struct {
-	Listen    string          `yaml:"listen" toml:"listen" json:"listen"`
-	Auth      AuthConfig      `yaml:"auth" toml:"auth" json:"auth"`
-	TLS       TLSConfig       `yaml:"tls" toml:"tls" json:"tls"`
+	// Address and port
+	Listen string `yaml:"listen" toml:"listen" json:"listen" jsonschema:"default=127.0.0.1:8443"`
+	// Authentication of API requests
+	Auth AuthConfig `yaml:"auth" toml:"auth" json:"auth"`
+	// HTTPS
+	TLS TLSConfig `yaml:"tls" toml:"tls" json:"tls"`
+	// The web dashboard
 	Dashboard DashboardConfig `yaml:"dashboard" toml:"dashboard" json:"dashboard"`
 }
 
 // DashboardConfig contains web dashboard settings.
 type DashboardConfig struct {
-	// Enabled serves the dashboard at / on the API's listener
-	Enabled bool `yaml:"enabled" toml:"enabled" json:"enabled"`
+	// Serve the dashboard at / on the API's listener
+	Enabled bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=false"`
 }
 
 // AuthConfig contains API authentication settings.
 type AuthConfig struct {
-	Mode string `yaml:"mode" toml:"mode" json:"mode"` // none, optional, required
+	// When requests need a token. Only required protects the API
+	Mode string `yaml:"mode" toml:"mode" json:"mode" jsonschema:"enum=none,enum=optional,enum=required,default=optional"`
 }
 
 // TLSConfig contains TLS settings.
 type TLSConfig struct {
-	Enabled  bool   `yaml:"enabled" toml:"enabled" json:"enabled"`
+	// Serve HTTPS
+	Enabled bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=false"`
+	// Path to the certificate, needed when TLS is enabled
 	CertFile string `yaml:"cert_file" toml:"cert_file" json:"cert_file"`
-	KeyFile  string `yaml:"key_file" toml:"key_file" json:"key_file"`
+	// Path to the certificate's key, needed when TLS is enabled
+	KeyFile string `yaml:"key_file" toml:"key_file" json:"key_file"`
 }
 
 // DatabaseConfig contains database settings.
 type DatabaseConfig struct {
+	// Path of the database. Defaults to state.db in global.data_dir
 	Path string `yaml:"path" toml:"path" json:"path"`
 }
 
 // LoggingConfig contains log retention settings.
 type LoggingConfig struct {
+	// Logs of runners
 	RunnerLogs RetentionConfig `yaml:"runner_logs" toml:"runner_logs" json:"runner_logs"`
+	// Completed jobs, and events such as runner failures
 	JobHistory RetentionConfig `yaml:"job_history" toml:"job_history" json:"job_history"`
 }
 
 // RetentionConfig defines retention settings.
 type RetentionConfig struct {
-	RetentionDays int `yaml:"retention_days" toml:"retention_days" json:"retention_days"`
+	// Days to keep them
+	RetentionDays int `yaml:"retention_days" toml:"retention_days" json:"retention_days" jsonschema:"minimum=0"`
 }
 
 // ErrUnsupportedFormat is returned for a configuration format other than
 // yaml, toml or json.
 var ErrUnsupportedFormat = errors.New("unsupported config format")
+
+// The generator writes the schema of this package's types.
+//
+//go:generate go run ./genschema
 
 // Load reads and parses a configuration file. Its extension gives the format.
 // If the file is in the user's config directory, data_dir defaults to the
@@ -216,27 +287,6 @@ func Parse(data []byte, format string) (*Config, error) {
 		return nil, err
 	}
 	cfg.setDefaults()
-	return cfg, nil
-}
-
-func decode(data []byte, format string) (*Config, error) {
-	cfg := &Config{}
-	switch format {
-	case "yaml":
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse YAML config: %w", err)
-		}
-	case "toml":
-		if err := toml.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse TOML config: %w", hideGiteaValue(err))
-		}
-	case "json":
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse JSON config: %w", err)
-		}
-	default:
-		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, format)
-	}
 	return cfg, nil
 }
 
@@ -324,6 +374,9 @@ func (c *Config) Validate() error {
 		if b.Type == "" {
 			return fmt.Errorf("backend type is required for %s", b.Name)
 		}
+		if types.BackendType(b.Type) == types.BackendFirecracker && b.Settings["kernel"] == "" {
+			return fmt.Errorf("backend %s must have settings.kernel, since its type is firecracker", b.Name)
+		}
 		if _, err := b.Clone.MaxAge(); err != nil {
 			return fmt.Errorf("backend %s has an invalid clone.base_max_age: %w", b.Name, err)
 		}
@@ -356,6 +409,9 @@ func (c *Config) Validate() error {
 		}
 		if len(p.Labels) == 0 {
 			return fmt.Errorf("pool %s must have at least one label", p.Name)
+		}
+		if p.Instance.Image == "" {
+			return fmt.Errorf("pool %s must have an instance.image", p.Name)
 		}
 		if err := c.validatePoolProvider(p); err != nil {
 			return err

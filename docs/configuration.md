@@ -2,13 +2,68 @@
 
 arvm reads one file. Its extension selects the format: `.yaml`, `.yml`, `.toml` or `.json`. The setting names are the same in all three formats, and these docs use YAML.
 
-arvm reads the file once, at startup, so restart it after a change. Unknown settings are ignored without an error, so check the spelling if one seems to have no effect.
+arvm reads the file once, at startup, so restart it after a change. It refuses to start if the file has a mistake, such as an unknown setting. Check a file before you use it:
 
 ```bash
 arvmctl config validate config.yaml
 ```
 
+The errors have a line for each mistake, and do not show values such as keys and tokens:
+
+```
+Error: configuration invalid: 2 problems:
+global.log_level: must be one of trace, debug, info, warn, warning, error, fatal
+pools[0].max_runner: unknown setting, did you mean max_runners?
+```
+
 [`configs/config.example.yaml`](../configs/config.example.yaml) is a commented example that covers most settings.
+
+## Rules for all settings
+
+- **Names** must be spelled as they are here, also in upper and lower case. Unknown names are errors.
+- **Empty settings** count as not set, so they get their default. That applies to `database:` without a value and to `log_level: ""`.
+- **Text** that looks like a number, `true`, `false` or a date needs quotes, such as `labels: ["24.04"]`. In YAML, the `settings` of a backend do not need them.
+- **Booleans** are `true` or `false`. YAML's `yes`, `no`, `on` and `off` are errors.
+- **Numbers** must be whole.
+
+Top-level names that start with `x-` are ignored. Use them in YAML for anchors that several pools share:
+
+```yaml
+x-pool: &pool
+  backend: orbstack-local
+  max_runners: 4
+  ephemeral: true
+
+pools:
+  - <<: *pool
+    name: linux-22
+    labels: [self-hosted, linux, ubuntu-22.04]
+    instance:
+      image: ubuntu:22.04
+  - <<: *pool
+    name: linux-24
+    labels: [self-hosted, linux, ubuntu-24.04]
+    instance:
+      image: ubuntu:24.04
+```
+
+## Editor support
+
+A [JSON Schema](https://json-schema.org/) describes every setting. Editors that support it complete names, show descriptions and defaults, and mark mistakes. Name the schema in the first line of the file, or in JSON as the first setting:
+
+| Format | Line |
+|--------|------|
+| YAML | `# yaml-language-server: $schema=<url>` |
+| TOML | `#:schema <url>` |
+| JSON | `"$schema": "<url>"` |
+
+Use one of these for `<url>`:
+
+- **A release:** `https://github.com/josegonzalez/actions-runner-vm/releases/download/<tag>/config.schema.json`. The tag is `v` and the version that `arvm version` prints, such as `v0.2.0`. Releases from before arvm had a schema do not have the file.
+- **The `main` branch:** `https://raw.githubusercontent.com/josegonzalez/actions-runner-vm/main/configs/config.schema.json`.
+- **Your version, without network access:** the path of a file that you write with `arvmctl config schema > config.schema.json`.
+
+arvm itself always uses the schema that is built into it, and ignores this line. Some mistakes are only found by `arvmctl config validate`, such as a pool that names a missing backend.
 
 ## Where arvm looks for the file
 
@@ -34,7 +89,7 @@ global:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `log_level` | `info` | `trace`, `debug`, `info`, `warn` or `error`. |
+| `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`, in lowercase. `warning` is the same as `warn`. |
 | `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state. |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools. Jobs above the limit wait on GitHub. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |

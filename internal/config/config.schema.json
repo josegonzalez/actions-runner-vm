@@ -1,0 +1,963 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/josegonzalez/actions-runner-vm/main/configs/config.schema.json",
+  "anyOf": [
+    {
+      "properties": {
+        "github": {
+          "type": "object",
+          "required": [
+            "app_id",
+            "installation_id",
+            "scope"
+          ]
+        }
+      },
+      "required": [
+        "github"
+      ]
+    },
+    {
+      "properties": {
+        "gitea": {
+          "type": "object",
+          "required": [
+            "url",
+            "scope"
+          ]
+        }
+      },
+      "required": [
+        "gitea"
+      ]
+    }
+  ],
+  "properties": {
+    "global": {
+      "properties": {
+        "log_level": {
+          "enum": [
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "warning",
+            "error",
+            "fatal",
+            "",
+            null
+          ],
+          "description": "The least severe messages to log.",
+          "default": "info",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_dir": {
+          "description": "Where arvm keeps its state. Defaults to $XDG_DATA_HOME/arvm or ~/.local/share/arvm if the configuration file is in the user's config directory, and to /var/lib/arvm otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_concurrent_runners": {
+          "minimum": 0,
+          "description": "Maximum runners across all pools.",
+          "default": 50,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dispatch_concurrency": {
+          "minimum": 0,
+          "description": "How many runners are provisioned at once.",
+          "default": 50,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "runner_version": {
+          "pattern": "^$|^\\d+\\.\\d+\\.\\d+$",
+          "description": "The Actions runner version to install, such as 2.339.1. Defaults to the version that this release of arvm ships with.",
+          "examples": [
+            "2.339.1"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "Limits and settings for the whole server.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "github": {
+      "if": {
+        "propertyNames": {
+          "enum": [
+            "scale_set_prefix"
+          ]
+        }
+      },
+      "then": true,
+      "else": {
+        "anyOf": [
+          {
+            "required": [
+              "private_key_path"
+            ]
+          },
+          {
+            "required": [
+              "private_key"
+            ]
+          }
+        ],
+        "required": [
+          "app_id",
+          "installation_id",
+          "scope"
+        ]
+      },
+      "properties": {
+        "app_id": {
+          "type": "integer",
+          "description": "The GitHub App's ID."
+        },
+        "installation_id": {
+          "type": "integer",
+          "description": "The ID of the app's installation on the organization or repository."
+        },
+        "private_key_path": {
+          "description": "Path to the app's private key in PEM format. Either this or private_key is required.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "private_key": {
+          "description": "The app's private key itself. It takes precedence over private_key_path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "organization",
+                "repository"
+              ],
+              "description": "What the runners are registered for."
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The organization's name, or owner/repo for a repository."
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "type",
+            "name"
+          ],
+          "description": "Where the runners are registered."
+        },
+        "api_url": {
+          "description": "API address of a GitHub Enterprise Server, such as https://github.mycompany.com/api/v3. Defaults to github.com.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scale_set_prefix": {
+          "description": "Start of the names of the scale sets arvm creates. It must differ between arvm servers that share a scope.",
+          "default": "arvm",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "The GitHub App that arvm signs in as, and where its runners are registered.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "gitea": {
+      "if": {
+        "propertyNames": {
+          "enum": [
+            "poll_interval"
+          ]
+        }
+      },
+      "then": true,
+      "else": {
+        "anyOf": [
+          {
+            "required": [
+              "token_path"
+            ]
+          },
+          {
+            "required": [
+              "token"
+            ]
+          }
+        ],
+        "required": [
+          "url",
+          "scope"
+        ]
+      },
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Address of the Gitea server, such as https://gitea.example.com."
+        },
+        "token": {
+          "description": "Access token for the Gitea API. It takes precedence over token_path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_path": {
+          "description": "Path of a file with the access token. Either this or token is required.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "organization",
+                  "repository"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "name"
+            ]
+          },
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "instance",
+                "organization",
+                "repository"
+              ],
+              "description": "What the runners are registered for."
+            },
+            "name": {
+              "description": "The organization's name, or owner/repo for a repository. Not used for an instance.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "description": "Where the runners are registered."
+        },
+        "poll_interval": {
+          "description": "Time between two requests for jobs, such as 10s.",
+          "default": "10s",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runner_version": {
+          "pattern": "^$|^\\d+\\.\\d+\\.\\d+$",
+          "description": "The gitea-runner version to install, such as 6.2.1. Defaults to the version that this release of arvm ships with.",
+          "examples": [
+            "6.2.1"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "The self-hosted Gitea server that arvm gets jobs from, and where its runners are registered.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "backends": {
+      "items": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "orbstack"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "properties": {
+                    "isolated": {
+                      "enum": [
+                        "true",
+                        "false",
+                        "True",
+                        "False",
+                        "TRUE",
+                        "FALSE",
+                        "t",
+                        "f",
+                        "T",
+                        "F",
+                        "1",
+                        "0",
+                        true,
+                        false,
+                        1,
+                        0,
+                        "",
+                        null
+                      ],
+                      "description": "Runners cannot access files on the Mac or run commands on it.",
+                      "default": "true"
+                    },
+                    "isolate_network": {
+                      "enum": [
+                        "true",
+                        "false",
+                        "True",
+                        "False",
+                        "TRUE",
+                        "FALSE",
+                        "t",
+                        "f",
+                        "T",
+                        "F",
+                        "1",
+                        "0",
+                        true,
+                        false,
+                        1,
+                        0,
+                        "",
+                        null
+                      ],
+                      "description": "Runners also cannot connect to servers on the Mac or to other Orbstack machines. Needs isolated, and defaults to the same value."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "docker"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "properties": {
+                    "runtime": {
+                      "description": "Container runtime, which must support nested containers, such as Sysbox or Kata Containers.",
+                      "default": "sysbox-runc",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "firecracker"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "properties": {
+                    "kernel": {
+                      "minLength": 1,
+                      "description": "Path to the guest kernel.",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean"
+                      ]
+                    },
+                    "firecracker": {
+                      "description": "Path to the Firecracker binary.",
+                      "default": "firecracker",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "boot_args": {
+                      "description": "Kernel arguments. arvm appends ip=.",
+                      "default": "console=ttyS0 reboot=k panic=1 pci=off",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "subnet": {
+                      "description": "IPv4 subnet, split into one /30 per VM. Change it if it overlaps with your network.",
+                      "default": "172.16.0.0/16",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "nameserver": {
+                      "description": "DNS server for the guests.",
+                      "default": "1.1.1.1",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "nat": {
+                      "enum": [
+                        "true",
+                        "false",
+                        "True",
+                        "False",
+                        "TRUE",
+                        "FALSE",
+                        "t",
+                        "f",
+                        "T",
+                        "F",
+                        "1",
+                        "0",
+                        true,
+                        false,
+                        1,
+                        0,
+                        "",
+                        null
+                      ],
+                      "description": "Enable IP forwarding and NAT for the subnet.",
+                      "default": "true"
+                    },
+                    "data_dir": {
+                      "description": "Where keys, cached images and VM files are kept. Defaults to the directory firecracker in global.data_dir.",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "kernel"
+                  ]
+                }
+              },
+              "required": [
+                "settings"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "incus-vm",
+                    "incus-container",
+                    "lxd"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "additionalProperties": {
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique name that pools refer to."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "orbstack",
+              "incus-vm",
+              "incus-container",
+              "lxd",
+              "docker",
+              "firecracker"
+            ],
+            "description": "What creates the instances."
+          },
+          "remote": {
+            "description": "Where to connect to: an Incus or LXD remote, or a Docker host such as ssh://pi@pi1. Defaults to the local host.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "Incus or LXD project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settings": {
+            "description": "Options that depend on the type. Those of incus-vm, incus-container and lxd are passed on as instance configuration.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "clone": {
+            "properties": {
+              "enabled": {
+                "description": "Clone runners from a prepared base, so that they start faster. Only for orbstack.",
+                "default": false,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "base_max_age": {
+                "description": "Age after which a base is rebuilt, such as 12h or 7d.",
+                "default": "7d",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "description": "Cloning runners from a prepared base. Only for orbstack.",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ]
+      },
+      "type": "array",
+      "minItems": 1,
+      "description": "The places where instances are created, one per host or cluster."
+    },
+    "pools": {
+      "items": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique name. It becomes part of runner and instance names, so its backend limits it."
+          },
+          "provider": {
+            "enum": [
+              "github",
+              "gitea",
+              "",
+              null
+            ],
+            "description": "Where the jobs come from. Defaults to gitea if only Gitea is configured, and to github otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backend": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Name of the backend to use."
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "description": "Labels that jobs can ask for."
+          },
+          "instance": {
+            "properties": {
+              "image": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Image to create instances from. Its format depends on the backend."
+              },
+              "arch": {
+                "description": "Architecture, such as amd64 or arm64. Only orbstack uses it.",
+                "default": "amd64",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cpus": {
+                "minimum": 0,
+                "description": "Number of CPUs. Defaults to the backend's own default.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "memory_mb": {
+                "minimum": 0,
+                "description": "Memory in MB. Defaults to the backend's own default.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "disk_gb": {
+                "minimum": 0,
+                "description": "Disk size in GB. Defaults to the backend's own default. docker ignores it.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "user_data": {
+                "description": "Path of a cloud-init file that sets up each runner, or the base it is cloned from. docker ignores it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "nested": {
+                "description": "Install Docker in the instance.",
+                "default": false,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "image"
+            ],
+            "description": "What each instance looks like."
+          },
+          "max_runners": {
+            "minimum": 0,
+            "description": "Maximum runners in the pool.",
+            "default": 10,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_runners": {
+            "minimum": 0,
+            "description": "Runners kept waiting for a job. They count towards max_runners.",
+            "default": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ephemeral": {
+            "description": "Has no effect other than a warning at startup unless it is true. Runners are always deleted after one job.",
+            "default": false,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "Has no effect. Every pool is enabled when arvm starts, and can be disabled with arvmctl pool disable.",
+            "default": true,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "backend",
+          "labels",
+          "instance"
+        ]
+      },
+      "type": "array",
+      "minItems": 1,
+      "description": "The kinds of runners: their labels, their image and how many may run."
+    },
+    "api": {
+      "properties": {
+        "listen": {
+          "description": "Address and port.",
+          "default": "127.0.0.1:8443",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auth": {
+          "properties": {
+            "mode": {
+              "enum": [
+                "none",
+                "optional",
+                "required",
+                "",
+                null
+              ],
+              "description": "When requests need a token. Only required protects the API.",
+              "default": "optional",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "description": "Authentication of API requests.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "tls": {
+          "properties": {
+            "enabled": {
+              "description": "Serve HTTPS.",
+              "default": false,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "cert_file": {
+              "description": "Path to the certificate, needed when TLS is enabled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "key_file": {
+              "description": "Path to the certificate's key, needed when TLS is enabled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "description": "HTTPS.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "dashboard": {
+          "properties": {
+            "enabled": {
+              "description": "Serve the dashboard at / on the API's listener.",
+              "default": false,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "description": "The web dashboard.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "The HTTP API that arvmctl uses.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "database": {
+      "properties": {
+        "path": {
+          "description": "Path of the database. Defaults to state.db in global.data_dir.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "The SQLite database that arvm keeps its state in.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "logging": {
+      "properties": {
+        "runner_logs": {
+          "properties": {
+            "retention_days": {
+              "minimum": 0,
+              "description": "Days to keep them.",
+              "default": 7,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "description": "Logs of runners.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "job_history": {
+          "properties": {
+            "retention_days": {
+              "minimum": 0,
+              "description": "Days to keep them.",
+              "default": 30,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "description": "Completed jobs, and events such as runner failures.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "How long logs and jobs are kept.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "$schema": {
+      "description": "Address of this schema, for editors. arvm ignores it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "patternProperties": {
+    "^x-": true
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "backends",
+    "pools"
+  ],
+  "title": "arvm configuration"
+}

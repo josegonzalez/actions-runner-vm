@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/josegonzalez/actions-runner-vm/internal/duration"
 )
 
@@ -22,17 +20,23 @@ const (
 // configuration says otherwise.
 const defaultPollInterval = "10s"
 
-// GiteaConfig contains the settings of a self-hosted Gitea server.
+// GiteaConfig contains the settings of a self-hosted Gitea server. The file at
+// TokenPath is only read when the client is created, since the dashboard
+// validates pasted configurations.
 type GiteaConfig struct {
-	URL   string `yaml:"url" toml:"url" json:"url"`
+	// Address of the Gitea server, such as https://gitea.example.com
+	URL string `yaml:"url" toml:"url" json:"url" jsonschema:"required"`
+	// Access token for the Gitea API. It takes precedence over token_path
 	Token string `yaml:"token" toml:"token" json:"token"`
-	// TokenPath is only read when the client is created, since the dashboard
-	// validates pasted configurations
-	TokenPath    string      `yaml:"token_path" toml:"token_path" json:"token_path"`
-	Scope        ScopeConfig `yaml:"scope" toml:"scope" json:"scope"`
-	PollInterval string      `yaml:"poll_interval" toml:"poll_interval" json:"poll_interval"`
-	// RunnerVersion overrides the default gitea-runner version
-	RunnerVersion string `yaml:"runner_version" toml:"runner_version" json:"runner_version"`
+	// Path of a file with the access token. Either this or token is required
+	TokenPath string `yaml:"token_path" toml:"token_path" json:"token_path"`
+	// Where the runners are registered
+	Scope ScopeConfig `yaml:"scope" toml:"scope" json:"scope" jsonschema:"required"`
+	// Time between two requests for jobs, such as 10s
+	PollInterval string `yaml:"poll_interval" toml:"poll_interval" json:"poll_interval" jsonschema:"default=10s"`
+	// The gitea-runner version to install, such as 6.2.1. Defaults to the version
+	// that this release of arvm ships with
+	RunnerVersion string `yaml:"runner_version" toml:"runner_version" json:"runner_version" jsonschema:"pattern=^\\d+\\.\\d+\\.\\d+$,example=6.2.1"`
 }
 
 // Configured reports whether any setting without a default is set.
@@ -185,18 +189,4 @@ func (c *Config) validatePoolProvider(p PoolConfig) error {
 		return fmt.Errorf("pool %s has the unknown provider %q, use 'github' or 'gitea'", p.Name, p.Provider)
 	}
 	return nil
-}
-
-// hideGiteaValue replaces a TOML error in the gitea section, since those can
-// quote the value, for example a token without quotes. The section is also the
-// last one that was read if the error is right after it.
-func hideGiteaValue(err error) error {
-	var parseErr toml.ParseError
-	if !errors.As(err, &parseErr) {
-		return err
-	}
-	if section, _, _ := strings.Cut(parseErr.LastKey, "."); !strings.EqualFold(section, "gitea") {
-		return err
-	}
-	return fmt.Errorf("toml: line %d: invalid syntax or value in or right after the gitea section", parseErr.Position.Line)
 }

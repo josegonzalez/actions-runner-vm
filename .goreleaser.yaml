@@ -33,7 +33,13 @@ archives:
       - LICENSE
       - README.md
       - configs/config.example.yaml
+      - configs/config.schema.json
       - configs/systemd/arvm.service
+
+# Editors can use the schema of a release by its address.
+release:
+  extra_files:
+    - glob: configs/config.schema.json
 
 checksum:
   name_template: checksums.txt
