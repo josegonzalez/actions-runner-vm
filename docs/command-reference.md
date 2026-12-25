@@ -73,7 +73,7 @@ The output has the same [fields](http-api.md#runner-fields) as the API, includin
 
 Disable a pool before maintenance on its host. No new runners are created in it, while its existing runners keep going. `enable` and `disable` are not saved. When arvm restarts, the pool's [`enabled` setting](configuration.md#pools) applies again, which is `true` by default. To keep a pool disabled, set it to `false`.
 
-Idle runners of a disabled pool can still take a job, and count towards the limits. To remove them, find them with `arvmctl runner list --pool <pool-name> --state idle` and delete each with `arvmctl runner delete <runner-id>`.
+Idle runners of a disabled pool can still take a job, and count towards the limits. To remove them, find them with `arvmctl runner list --pool <pool-name> --state idle` and delete each with `arvmctl runner delete <runner-id>`. If a runner has taken a job in the meantime, deleting it stops that job.
 
 arvm stays connected to GitHub for a disabled pool, so you can enable it without a restart. Jobs that only match disabled pools wait until one is enabled.
 
