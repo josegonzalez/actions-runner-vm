@@ -1,9 +1,9 @@
 package arvmctl
 
 import (
-	"encoding/json"
 	"fmt"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
 )
@@ -74,12 +74,7 @@ func runTokenList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list tokens: %w", err)
 	}
 
-	output, err := json.MarshalIndent(tokens, "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Fprintln(cmd.OutOrStdout(), string(output))
-	return nil
+	return jsonoutput.Write(cmd.OutOrStdout(), tokens)
 }
 
 func runTokenRevoke(cmd *cobra.Command, args []string) error {

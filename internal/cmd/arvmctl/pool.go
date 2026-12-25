@@ -1,9 +1,9 @@
 package arvmctl
 
 import (
-	"encoding/json"
 	"fmt"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
 )
@@ -56,12 +56,7 @@ func runPoolList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list pools: %w", err)
 	}
 
-	output, err := json.MarshalIndent(pools, "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Println(string(output))
-	return nil
+	return jsonoutput.Write(cmd.OutOrStdout(), pools)
 }
 
 func runPoolStatus(cmd *cobra.Command, args []string) error {
@@ -71,12 +66,7 @@ func runPoolStatus(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to get pool status: %w", err)
 	}
 
-	output, err := json.MarshalIndent(status, "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Println(string(output))
-	return nil
+	return jsonoutput.Write(cmd.OutOrStdout(), status)
 }
 
 func runPoolEnable(cmd *cobra.Command, args []string) error {

@@ -90,6 +90,25 @@ func TestTokenList_WhileServerRuns(t *testing.T) {
 	}
 }
 
+func TestTokenList_ControlCharacters(t *testing.T) {
+	const name = "a\u007fb\u009b31m\\\u202ec é"
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	if _, err := createToken(t, dbPath, name, []string{"read"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := listTokens(t, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"a\u007fb\u009b31m\\\u202ec é"`) || strings.ContainsAny(out, "\u007f\u009b\u202e") {
+		t.Errorf("Expected the control characters to be escaped, got %q", out)
+	}
+	var tokens []map[string]any
+	if err := json.Unmarshal([]byte(out), &tokens); err != nil || len(tokens) != 1 || tokens[0]["name"] != name {
+		t.Errorf("Expected the name as it was, got %v, %v", tokens, err)
+	}
+}
+
 func TestTokenList_Errors(t *testing.T) {
 	isolate(t)
 	dbPath := filepath.Join(t.TempDir(), "state.db")

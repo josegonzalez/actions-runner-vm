@@ -1,12 +1,12 @@
 package arvmctl
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/signal"
 	"syscall"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
 )
@@ -61,12 +61,7 @@ func runRunnerList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list runners: %w", err)
 	}
 
-	output, err := json.MarshalIndent(runners, "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Println(string(output))
-	return nil
+	return jsonoutput.Write(cmd.OutOrStdout(), runners)
 }
 
 func runRunnerLogs(cmd *cobra.Command, args []string) error {
