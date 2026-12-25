@@ -40,6 +40,8 @@ func TestPoolEnabled(t *testing.T) {
 		want             bool
 	}{
 		{"missing", "", "", "", true},
+		{"empty", "    enabled:\n", "", "", true},
+		{"null", "    enabled: null\n", "", `"enabled": null, `, true}, // TOML has no null
 		{"true", "    enabled: true\n", "enabled = true\n", `"enabled": true, `, true},
 		{"false", "    enabled: false\n", "enabled = false\n", `"enabled": false, `, false},
 	} {

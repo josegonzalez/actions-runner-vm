@@ -187,7 +187,7 @@ pools:
 | `labels` | Required | Labels that jobs can ask for. Pools with the same labels [share jobs](multiple-hosts.md). |
 | `max_runners` | `10` | Maximum runners in the pool. |
 | `min_runners` | `0` | Runners kept waiting for a job, so that it starts without delay. They count towards `max_runners`. |
-| `enabled` | `true` | Whether arvm creates runners in the pool. With `false`, the pool starts as after [`arvmctl pool disable`](command-reference.md#pools): it gets no new runners, and keeps those it has. The rest of its settings must still be valid. |
+| `enabled` | `true` | Whether arvm creates runners in the pool. With `false`, the pool starts as after [`arvmctl pool disable`](command-reference.md#pools): it gets no new runners, and keeps those it has. An empty value counts as not set, so the pool is enabled. The rest of its settings must still be valid. |
 | `ephemeral` | `false` | Has no effect other than a warning at startup unless it is `true`. Runners are always deleted after one job. |
 | `instance.image` | Required | Image to create instances from. Its format depends on the backend. |
 | `instance.arch` | `amd64` | Architecture. Only Orbstack uses it. |
