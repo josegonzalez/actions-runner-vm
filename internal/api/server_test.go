@@ -377,8 +377,8 @@ func TestRunnerKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fullKeys := []string{"backend_type", "created_at", "current_job_id", "error_message", "github_runner_id", "id", "instance_id", "name", "pool_id", "state", "updated_at"}
-	emptyKeys := []string{"backend_type", "created_at", "id", "name", "pool_id", "state", "updated_at"}
+	fullKeys := []string{"backend_type", "created_at", "current_job_id", "error_message", "github_runner_id", "id", "instance_id", "name", "pool_id", "provider", "state", "updated_at"}
+	emptyKeys := []string{"backend_type", "created_at", "id", "name", "pool_id", "provider", "state", "updated_at"}
 	tests := []struct {
 		path string
 		want [][]string
@@ -420,8 +420,8 @@ func TestJobKeys(t *testing.T) {
 	}
 
 	want := [][]string{
-		{"assigned_at", "completed_at", "github_job_id", "github_run_id", "id", "job_name", "labels", "pool_id", "queued_at", "repository", "result", "runner_id", "started_at", "status", "workflow"},
-		{"github_job_id", "id", "pool_id", "queued_at", "status"},
+		{"assigned_at", "completed_at", "github_job_id", "github_run_id", "id", "job_name", "labels", "pool_id", "provider", "queued_at", "repository", "result", "runner_id", "started_at", "status", "workflow"},
+		{"github_job_id", "id", "pool_id", "provider", "queued_at", "status"},
 	}
 	if got := getKeys(t, srv, "/api/v1/jobs"); !reflect.DeepEqual(got, want) {
 		t.Errorf("Expected keys %v, got %v", want, got)

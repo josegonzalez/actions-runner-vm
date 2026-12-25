@@ -722,6 +722,30 @@ func TestDashboard_RunnerDetail(t *testing.T) {
 	checkStatus(t, visit(srv, http.MethodGet, "/runners/unknown", "", ""), http.StatusNotFound, "")
 }
 
+func TestDashboard_Provider(t *testing.T) {
+	srv, s := setupDashboard(t, "none")
+	for _, provider := range []string{"github", "gitea"} {
+		if err := s.CreateRunner(&store.Runner{ID: provider + "-runner", Name: provider + "-runner", PoolID: "test-pool", Provider: provider, State: "idle"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CreateJob(&store.Job{Provider: provider, GitHubJobID: 7, PoolID: "test-pool", Status: "completed", QueuedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for path, want := range map[string][]string{
+		"/runners":               {`<th scope="col">Provider</th>`, "<td>github</td>", "<td>gitea</td>"},
+		"/runners/github-runner": {`<dd class="col-sm-9">github</dd>`, "Registered name", "Registered ID"},
+		"/runners/gitea-runner":  {`<dd class="col-sm-9">gitea</dd>`, "Registered name", "Registered ID"},
+		"/jobs":                  {`<th scope="col">Provider</th>`, "<td>github</td>", "<td>gitea</td>", "Job ID"},
+	} {
+		w := visit(srv, http.MethodGet, path, "", "")
+		checkStatus(t, w, http.StatusOK, "")
+		checkBody(t, w, want...)
+		checkNoBody(t, w, "GitHub job", "Name on GitHub", "GitHub runner ID")
+	}
+}
+
 func TestDashboard_FollowNotFound(t *testing.T) {
 	srv, _, _ := setupLogsWith(t, withDashboard("none"))
 	w := visit(srv, http.MethodGet, "/runners/unknown/logs?follow=1", "", "")

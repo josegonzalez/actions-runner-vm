@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -156,6 +159,56 @@ func TestCreateRunnerPassesJITConfigOverStdin(t *testing.T) {
 		if strings.Contains(strings.Join(call.cmd, " "), "secret") {
 			t.Error("Expected the JIT config to stay out of the arguments")
 		}
+	}
+}
+
+func TestCreateRunnerStoresProvider(t *testing.T) {
+	for provider, want := range map[string]string{"": "github", "github": "github", "gitea": "gitea"} {
+		m, s, _, _ := setupLifecycle(t)
+		m.poolMgr = pool.NewManager([]config.PoolConfig{{Name: "test-pool", Provider: provider, Backend: "b", Enabled: true}}, s, m.log)
+		if r := create(t, m); r.Provider != want {
+			t.Errorf("Expected provider %s for a pool with %q, got %s", want, provider, r.Provider)
+		}
+	}
+}
+
+func TestJobsOfProvidersAreSeparate(t *testing.T) {
+	m, s, _, _ := setupLifecycle(t)
+	ctx := context.Background()
+	addStored(t, s, "on-github", StateIdle, 0)
+	addStored(t, s, "on-gitea", StateIdle, 0)
+
+	// Both providers can give a job the same ID
+	events := []types.JobEvent{
+		{RequestID: 7, RunnerName: "on-github", Result: "succeeded"},
+		{Provider: "gitea", RequestID: 7, RunnerName: "on-gitea", Result: "failed"},
+	}
+	for _, event := range events {
+		if err := m.JobStarted(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first runner's row may be deleted before its job completes
+	if err := s.DeleteRunner("on-github"); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if err := m.JobCompleted(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.wg.Wait()
+
+	jobs, err := s.ListJobs(time.Now().Add(-time.Hour), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, j := range jobs {
+		got[j.Provider] = j.RunnerID.String + " " + j.Result.String
+	}
+	if want := map[string]string{"github": "on-github succeeded", "gitea": "on-gitea failed"}; len(jobs) != 2 || !maps.Equal(got, want) {
+		t.Errorf("Expected jobs %v, got %v", want, got)
 	}
 }
 

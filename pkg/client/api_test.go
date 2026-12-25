@@ -237,9 +237,9 @@ func TestAPI_RunnerFields(t *testing.T) {
 		t.Errorf("Expected updated_at=%s, got %s", full.UpdatedAt, runners[0].UpdatedAt)
 	}
 
-	wantFull := fmt.Sprintf(`{"id":"full","name":"runner-full","pool_id":"linux","backend_type":"test-backend","instance_id":"instance-1","github_runner_id":42,"state":"failed","current_job_id":1001,"error_message":"no space left","created_at":%q,"updated_at":%q}`,
+	wantFull := fmt.Sprintf(`{"id":"full","name":"runner-full","pool_id":"linux","backend_type":"test-backend","provider":"github","instance_id":"instance-1","github_runner_id":42,"state":"failed","current_job_id":1001,"error_message":"no space left","created_at":%q,"updated_at":%q}`,
 		created.Format(time.RFC3339), created.Format(time.RFC3339))
-	wantEmpty := fmt.Sprintf(`{"id":"empty","name":"runner-empty","pool_id":"linux","backend_type":"test-backend","state":"pending","created_at":%q,"updated_at":%q}`,
+	wantEmpty := fmt.Sprintf(`{"id":"empty","name":"runner-empty","pool_id":"linux","backend_type":"test-backend","provider":"github","state":"pending","created_at":%q,"updated_at":%q}`,
 		empty.CreatedAt.Format(time.RFC3339), empty.UpdatedAt.Format(time.RFC3339))
 
 	for i, want := range []string{wantFull, wantEmpty} {
@@ -307,13 +307,64 @@ func TestAPI_JobFields(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("Expected 2 jobs, got %d", len(jobs))
 	}
-	checkJSON(t, jobs[0], fmt.Sprintf(`{"id":1,"github_job_id":1001,"github_run_id":2002,"runner_id":"r1","pool_id":"linux","repository":"o/r","workflow":"o/r/.github/workflows/ci.yml@refs/heads/main","job_name":"build","labels":["self-hosted","linux"],"status":"completed","result":"succeeded","queued_at":%q,"assigned_at":%q,"started_at":%q,"completed_at":%q}`,
+	checkJSON(t, jobs[0], fmt.Sprintf(`{"id":1,"provider":"github","github_job_id":1001,"github_run_id":2002,"runner_id":"r1","pool_id":"linux","repository":"o/r","workflow":"o/r/.github/workflows/ci.yml@refs/heads/main","job_name":"build","labels":["self-hosted","linux"],"status":"completed","result":"succeeded","queued_at":%q,"assigned_at":%q,"started_at":%q,"completed_at":%q}`,
 		queued.Format(time.RFC3339),
 		full.AssignedAt.Time.Format(time.RFC3339),
 		full.StartedAt.Time.Format(time.RFC3339),
 		full.CompletedAt.Time.Format(time.RFC3339)))
-	checkJSON(t, jobs[1], fmt.Sprintf(`{"id":2,"github_job_id":1002,"pool_id":"linux","status":"in_progress","queued_at":%q}`,
+	checkJSON(t, jobs[1], fmt.Sprintf(`{"id":2,"provider":"github","github_job_id":1002,"pool_id":"linux","status":"in_progress","queued_at":%q}`,
 		empty.QueuedAt.Format(time.RFC3339)))
+}
+
+func TestAPI_Providers(t *testing.T) {
+	c, s := setupAPI(t)
+	ctx := context.Background()
+
+	now := time.Now()
+	for i, provider := range []string{"github", "gitea"} {
+		id := int64(i)
+		r := &store.Runner{ID: provider, Name: provider, PoolID: "linux", Provider: provider, State: "pending", CreatedAt: now, UpdatedAt: now}
+		if err := s.CreateRunner(r); err != nil {
+			t.Fatal(err)
+		}
+		r.GitHubRunnerID = sql.NullInt64{Int64: 42 + id, Valid: true}
+		if err := s.UpdateRunner(r); err != nil {
+			t.Fatal(err)
+		}
+		// Both providers can give a job the same ID
+		j := &store.Job{Provider: provider, GitHubJobID: 7, GitHubRunID: sql.NullInt64{Int64: 100 + id, Valid: true}, PoolID: "linux", Status: "in_progress", QueuedAt: now}
+		if err := s.CreateJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runners, err := c.ListRunners(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerIDs := map[string]int64{}
+	for _, r := range runners {
+		runnerIDs[r.Provider] = r.GitHubRunnerID
+		single, err := c.GetRunner(ctx, r.ID)
+		if err != nil || single.Provider != r.ID {
+			t.Errorf("Expected provider %s, got %+v, %v", r.ID, single, err)
+		}
+	}
+	if want := map[string]int64{"github": 42, "gitea": 43}; !reflect.DeepEqual(runnerIDs, want) {
+		t.Errorf("Expected runner IDs %v, got %v", want, runnerIDs)
+	}
+
+	jobs, err := c.ListJobs(ctx, time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobIDs := map[string][2]int64{}
+	for _, j := range jobs {
+		jobIDs[j.Provider] = [2]int64{j.GitHubJobID, j.GitHubRunID}
+	}
+	if want := map[string][2]int64{"github": {7, 100}, "gitea": {7, 101}}; !reflect.DeepEqual(jobIDs, want) {
+		t.Errorf("Expected job and run IDs %v, got %v", want, jobIDs)
+	}
 }
 
 func TestAPI_Tokens(t *testing.T) {

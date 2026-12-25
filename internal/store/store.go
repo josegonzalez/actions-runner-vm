@@ -2,12 +2,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	_ "modernc.org/sqlite"
 )
 
@@ -67,6 +69,7 @@ func (s *Store) migrate() error {
 			name TEXT NOT NULL UNIQUE,
 			pool_id TEXT NOT NULL,
 			backend_type TEXT NOT NULL,
+			provider TEXT NOT NULL DEFAULT 'github',
 			instance_id TEXT,
 			github_runner_id INTEGER,
 			jit_config TEXT,
@@ -84,6 +87,7 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_runners_state ON runners(state)`,
 		`CREATE TABLE IF NOT EXISTS jobs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			provider TEXT NOT NULL DEFAULT 'github',
 			github_job_id INTEGER NOT NULL,
 			github_run_id INTEGER,
 			runner_id TEXT,
@@ -148,17 +152,32 @@ func (s *Store) migrate() error {
 		}
 	}
 
-	// Databases created by older versions lack this column
-	var found bool
-	if err := s.db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info('runner_logs') WHERE name = 'skipped'`).Scan(&found); err != nil {
-		return fmt.Errorf("failed to inspect runner_logs: %w", err)
-	}
-	if !found {
-		if _, err := s.db.Exec(`ALTER TABLE runner_logs ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("failed to extend runner_logs: %w", err)
+	// Databases created by older versions lack these columns
+	for _, c := range []struct{ table, name, definition string }{
+		{"runner_logs", "skipped", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "provider", "TEXT NOT NULL DEFAULT 'github'"},
+		{"jobs", "provider", "TEXT NOT NULL DEFAULT 'github'"},
+	} {
+		if err := s.addColumn(c.table, c.name, c.definition); err != nil {
+			return err
 		}
 	}
 
+	return nil
+}
+
+// addColumn adds a column to a table that does not have it yet.
+func (s *Store) addColumn(table, name, definition string) error {
+	var found bool
+	if err := s.db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info(?) WHERE name = ?`, table, name).Scan(&found); err != nil {
+		return fmt.Errorf("failed to inspect %s: %w", table, err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + definition); err != nil {
+		return fmt.Errorf("failed to extend %s: %w", table, err)
+	}
 	return nil
 }
 
@@ -168,8 +187,9 @@ type Runner struct {
 	Name           string
 	PoolID         string
 	BackendType    string
+	Provider       string // Never changes. Empty means GitHub when creating a runner
 	InstanceID     sql.NullString
-	GitHubRunnerID sql.NullInt64
+	GitHubRunnerID sql.NullInt64 // ID that the provider gave the runner
 	JITConfig      sql.NullString
 	State          string
 	CurrentJobID   sql.NullInt64
@@ -182,37 +202,51 @@ type Runner struct {
 	CompletedAt    sql.NullTime
 }
 
+// runnerColumns are the columns that scanRunner reads.
+const runnerColumns = `id, name, pool_id, backend_type, provider, instance_id, github_runner_id, jit_config,
+	state, current_job_id, error_message, created_at, updated_at,
+	started_at, registered_at, busy_at, completed_at`
+
+// scanRunner reads a runner from a row of runnerColumns.
+func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
+	r := &Runner{}
+	err := row.Scan(
+		&r.ID, &r.Name, &r.PoolID, &r.BackendType, &r.Provider, &r.InstanceID, &r.GitHubRunnerID,
+		&r.JITConfig, &r.State, &r.CurrentJobID, &r.ErrorMessage, &r.CreatedAt,
+		&r.UpdatedAt, &r.StartedAt, &r.RegisteredAt, &r.BusyAt, &r.CompletedAt,
+	)
+	return r, err
+}
+
 // CreateRunner creates a new runner record.
 func (s *Store) CreateRunner(r *Runner) error {
+	r.Provider = cmp.Or(r.Provider, config.ProviderGitHub)
 	_, err := s.db.Exec(`
-		INSERT INTO runners (id, name, pool_id, backend_type, state, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, r.ID, r.Name, r.PoolID, r.BackendType, r.State, r.CreatedAt, r.UpdatedAt)
+		INSERT INTO runners (id, name, pool_id, backend_type, provider, state, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, r.ID, r.Name, r.PoolID, r.BackendType, r.Provider, r.State, r.CreatedAt, r.UpdatedAt)
 	return err
 }
 
 // GetRunner retrieves a runner by ID.
 func (s *Store) GetRunner(id string) (*Runner, error) {
-	return s.getRunnerBy("id", id)
+	return s.getRunner("id = ?", id)
 }
 
 // GetRunnerByName retrieves a runner by name.
 func (s *Store) GetRunnerByName(name string) (*Runner, error) {
-	return s.getRunnerBy("name", name)
+	return s.getRunner("name = ?", name)
 }
 
-func (s *Store) getRunnerBy(column, value string) (*Runner, error) {
-	r := &Runner{}
-	err := s.db.QueryRow(`
-		SELECT id, name, pool_id, backend_type, instance_id, github_runner_id, jit_config,
-		       state, current_job_id, error_message, created_at, updated_at,
-		       started_at, registered_at, busy_at, completed_at
-		FROM runners WHERE `+column+` = ?
-	`, value).Scan(
-		&r.ID, &r.Name, &r.PoolID, &r.BackendType, &r.InstanceID, &r.GitHubRunnerID,
-		&r.JITConfig, &r.State, &r.CurrentJobID, &r.ErrorMessage, &r.CreatedAt,
-		&r.UpdatedAt, &r.StartedAt, &r.RegisteredAt, &r.BusyAt, &r.CompletedAt,
-	)
+// GetRunnerByProviderID retrieves the latest runner with the given ID at its
+// provider. IDs can repeat, for example after the provider was reinstalled.
+func (s *Store) GetRunnerByProviderID(provider string, id int64) (*Runner, error) {
+	return s.getRunner("provider = ? AND github_runner_id = ? ORDER BY julianday(created_at) DESC, rowid DESC LIMIT 1",
+		cmp.Or(provider, config.ProviderGitHub), id)
+}
+
+func (s *Store) getRunner(condition string, args ...any) (*Runner, error) {
+	r, err := scanRunner(s.db.QueryRow("SELECT "+runnerColumns+" FROM runners WHERE "+condition, args...))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -236,7 +270,7 @@ func (s *Store) UpdateRunner(r *Runner) error {
 
 // ListRunners returns runners matching the given criteria.
 func (s *Store) ListRunners(poolID, state string) ([]*Runner, error) {
-	query := "SELECT id, name, pool_id, backend_type, instance_id, github_runner_id, jit_config, state, current_job_id, error_message, created_at, updated_at, started_at, registered_at, busy_at, completed_at FROM runners WHERE 1=1"
+	query := "SELECT " + runnerColumns + " FROM runners WHERE 1=1"
 	args := []interface{}{}
 
 	if poolID != "" {
@@ -257,12 +291,8 @@ func (s *Store) ListRunners(poolID, state string) ([]*Runner, error) {
 
 	var runners []*Runner
 	for rows.Next() {
-		r := &Runner{}
-		if err := rows.Scan(
-			&r.ID, &r.Name, &r.PoolID, &r.BackendType, &r.InstanceID, &r.GitHubRunnerID,
-			&r.JITConfig, &r.State, &r.CurrentJobID, &r.ErrorMessage, &r.CreatedAt,
-			&r.UpdatedAt, &r.StartedAt, &r.RegisteredAt, &r.BusyAt, &r.CompletedAt,
-		); err != nil {
+		r, err := scanRunner(rows)
+		if err != nil {
 			return nil, err
 		}
 		runners = append(runners, r)
@@ -279,8 +309,9 @@ func (s *Store) DeleteRunner(id string) error {
 // Job represents a job in the database.
 type Job struct {
 	ID           int64
-	GitHubJobID  int64
-	GitHubRunID  sql.NullInt64
+	Provider     string        // Never changes. Empty means GitHub when creating a job
+	GitHubJobID  int64         // ID that the provider gave the job
+	GitHubRunID  sql.NullInt64 // ID that the provider gave the workflow run
 	RunnerID     sql.NullString
 	PoolID       string
 	Repository   sql.NullString
@@ -295,12 +326,28 @@ type Job struct {
 	Result       sql.NullString
 }
 
+// jobColumns are the columns that scanJob reads.
+const jobColumns = `id, provider, github_job_id, github_run_id, runner_id, pool_id, repository, workflow_name,
+	job_name, labels, status, queued_at, assigned_at, started_at, completed_at, result`
+
+// scanJob reads a job from a row of jobColumns.
+func scanJob(row interface{ Scan(dest ...any) error }) (*Job, error) {
+	j := &Job{}
+	err := row.Scan(
+		&j.ID, &j.Provider, &j.GitHubJobID, &j.GitHubRunID, &j.RunnerID, &j.PoolID,
+		&j.Repository, &j.WorkflowName, &j.JobName, &j.Labels, &j.Status,
+		&j.QueuedAt, &j.AssignedAt, &j.StartedAt, &j.CompletedAt, &j.Result,
+	)
+	return j, err
+}
+
 // CreateJob creates a new job record.
 func (s *Store) CreateJob(j *Job) error {
+	j.Provider = cmp.Or(j.Provider, config.ProviderGitHub)
 	result, err := s.db.Exec(`
-		INSERT INTO jobs (github_job_id, github_run_id, pool_id, repository, workflow_name, job_name, labels, status, queued_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, j.GitHubJobID, j.GitHubRunID, j.PoolID, j.Repository, j.WorkflowName, j.JobName, j.Labels, j.Status, j.QueuedAt)
+		INSERT INTO jobs (provider, github_job_id, github_run_id, pool_id, repository, workflow_name, job_name, labels, status, queued_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, j.Provider, j.GitHubJobID, j.GitHubRunID, j.PoolID, j.Repository, j.WorkflowName, j.JobName, j.Labels, j.Status, j.QueuedAt)
 	if err != nil {
 		return err
 	}
@@ -312,18 +359,11 @@ func (s *Store) CreateJob(j *Job) error {
 	return nil
 }
 
-// GetJobByGitHubID retrieves the latest job with the given GitHub ID.
-func (s *Store) GetJobByGitHubID(githubJobID int64) (*Job, error) {
-	j := &Job{}
-	err := s.db.QueryRow(`
-		SELECT id, github_job_id, github_run_id, runner_id, pool_id, repository, workflow_name,
-		       job_name, labels, status, queued_at, assigned_at, started_at, completed_at, result
-		FROM jobs WHERE github_job_id = ? ORDER BY id DESC LIMIT 1
-	`, githubJobID).Scan(
-		&j.ID, &j.GitHubJobID, &j.GitHubRunID, &j.RunnerID, &j.PoolID,
-		&j.Repository, &j.WorkflowName, &j.JobName, &j.Labels, &j.Status,
-		&j.QueuedAt, &j.AssignedAt, &j.StartedAt, &j.CompletedAt, &j.Result,
-	)
+// GetJobByProviderID retrieves the latest job with the given ID at its
+// provider. IDs can repeat, for example after the provider was reinstalled.
+func (s *Store) GetJobByProviderID(provider string, id int64) (*Job, error) {
+	j, err := scanJob(s.db.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE provider = ? AND github_job_id = ? ORDER BY id DESC LIMIT 1",
+		cmp.Or(provider, config.ProviderGitHub), id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -342,7 +382,7 @@ func (s *Store) UpdateJob(j *Job) error {
 
 // ListJobs returns jobs within the given time range.
 func (s *Store) ListJobs(since time.Time, poolID string) ([]*Job, error) {
-	query := "SELECT id, github_job_id, github_run_id, runner_id, pool_id, repository, workflow_name, job_name, labels, status, queued_at, assigned_at, started_at, completed_at, result FROM jobs WHERE julianday(queued_at) >= julianday(?)"
+	query := "SELECT " + jobColumns + " FROM jobs WHERE julianday(queued_at) >= julianday(?)"
 	args := []interface{}{since}
 
 	if poolID != "" {
@@ -350,7 +390,17 @@ func (s *Store) ListJobs(since time.Time, poolID string) ([]*Job, error) {
 		args = append(args, poolID)
 	}
 	query += " ORDER BY julianday(queued_at) DESC, id DESC"
+	return s.listJobs(query, args...)
+}
 
+// ListUnfinishedJobs returns the jobs of a provider that have not completed,
+// newest first.
+func (s *Store) ListUnfinishedJobs(provider string) ([]*Job, error) {
+	return s.listJobs("SELECT "+jobColumns+" FROM jobs WHERE provider = ? AND completed_at IS NULL ORDER BY id DESC",
+		cmp.Or(provider, config.ProviderGitHub))
+}
+
+func (s *Store) listJobs(query string, args ...any) ([]*Job, error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -359,12 +409,8 @@ func (s *Store) ListJobs(since time.Time, poolID string) ([]*Job, error) {
 
 	var jobs []*Job
 	for rows.Next() {
-		j := &Job{}
-		if err := rows.Scan(
-			&j.ID, &j.GitHubJobID, &j.GitHubRunID, &j.RunnerID, &j.PoolID,
-			&j.Repository, &j.WorkflowName, &j.JobName, &j.Labels, &j.Status,
-			&j.QueuedAt, &j.AssignedAt, &j.StartedAt, &j.CompletedAt, &j.Result,
-		); err != nil {
+		j, err := scanJob(rows)
+		if err != nil {
 			return nil, err
 		}
 		jobs = append(jobs, j)

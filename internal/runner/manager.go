@@ -49,8 +49,9 @@ type Runner struct {
 	Name           string
 	PoolID         string
 	BackendType    string
+	Provider       string
 	InstanceID     string
-	GitHubRunnerID int64
+	GitHubRunnerID int64 // ID that the provider gave the runner
 	State          State
 	CurrentJobID   int64
 	ErrorMessage   string
@@ -310,6 +311,7 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 		Name:        runnerName,
 		PoolID:      poolName,
 		BackendType: p.Config.Backend,
+		Provider:    p.Config.Provider,
 		State:       string(StatePending),
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -723,6 +725,7 @@ func fromStore(r *store.Runner) *Runner {
 		Name:           r.Name,
 		PoolID:         r.PoolID,
 		BackendType:    r.BackendType,
+		Provider:       r.Provider,
 		InstanceID:     r.InstanceID.String,
 		GitHubRunnerID: r.GitHubRunnerID.Int64,
 		State:          State(r.State),
@@ -814,7 +817,7 @@ func (m *Manager) JobStarted(event types.JobEvent) error {
 
 // saveJob returns the record of a job, creating it if needed.
 func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, error) {
-	job, err := m.store.GetJobByGitHubID(event.RequestID)
+	job, err := m.store.GetJobByProviderID(event.Provider, event.RequestID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
 	}
@@ -827,6 +830,7 @@ func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, er
 		queuedAt = time.Now()
 	}
 	job = &store.Job{
+		Provider:     event.Provider,
 		GitHubJobID:  event.RequestID,
 		GitHubRunID:  sql.NullInt64{Int64: event.RunID, Valid: event.RunID != 0},
 		PoolID:       r.PoolID,
@@ -871,7 +875,7 @@ func (m *Manager) JobCompleted(ctx context.Context, event types.JobEvent) error 
 	if r != nil {
 		job, err = m.saveJob(r, event)
 	} else {
-		job, err = m.store.GetJobByGitHubID(event.RequestID)
+		job, err = m.store.GetJobByProviderID(event.Provider, event.RequestID)
 	}
 	if err != nil {
 		return err

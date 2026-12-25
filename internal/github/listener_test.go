@@ -203,8 +203,8 @@ func TestListenerHandlesJobs(t *testing.T) {
 		MessageID:            3,
 		Statistics:           &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 4, TotalRunningJobs: 2},
 		JobAvailableMessages: []*scaleset.JobAvailable{{JobMessageBase: base}},
-		JobStartedMessages:   []*scaleset.JobStarted{{RunnerName: "n1", JobMessageBase: base}},
-		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "n2", Result: "succeeded", JobMessageBase: base}},
+		JobStartedMessages:   []*scaleset.JobStarted{{RunnerID: 41, RunnerName: "n1", JobMessageBase: base}},
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerID: 42, RunnerName: "n2", Result: "succeeded", JobMessageBase: base}},
 	}
 	eventually(t, "demand", func() bool { return d.count(dispatcher.Demand{Assigned: 4, Running: 2}) > 0 })
 
@@ -229,6 +229,13 @@ func TestListenerHandlesJobs(t *testing.T) {
 	}
 	if len(jobs.completed) != 1 || jobs.completed[0].RunnerName != "n2" || jobs.completed[0].Result != "succeeded" {
 		t.Errorf("Unexpected completed jobs: %+v", jobs.completed)
+	}
+
+	if e := jobs.started[0]; e.Provider != "github" || e.RunnerID != 41 {
+		t.Errorf("Expected runner 41 on GitHub, got %+v", e)
+	}
+	if e := jobs.completed[0]; e.Provider != "github" || e.RunnerID != 42 {
+		t.Errorf("Expected runner 42 on GitHub, got %+v", e)
 	}
 
 	jit, err := d.jit(context.Background(), "x")

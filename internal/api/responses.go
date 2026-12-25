@@ -9,12 +9,14 @@ import (
 )
 
 // runnerResponse is the JSON form of a runner. Fields without a value are left
-// out. Keep it in sync with Runner in pkg/client.
+// out. GitHubRunnerID is the ID at any provider, and keeps its name for
+// compatibility. Keep it in sync with Runner in pkg/client.
 type runnerResponse struct {
 	ID             string    `json:"id"`
 	Name           string    `json:"name"`
 	PoolID         string    `json:"pool_id"`
 	BackendType    string    `json:"backend_type"`
+	Provider       string    `json:"provider"`
 	InstanceID     string    `json:"instance_id,omitempty"`
 	GitHubRunnerID int64     `json:"github_runner_id,omitempty"`
 	State          string    `json:"state"`
@@ -30,6 +32,7 @@ func newRunnerResponse(r *runner.Runner) runnerResponse {
 		Name:           r.Name,
 		PoolID:         r.PoolID,
 		BackendType:    r.BackendType,
+		Provider:       r.Provider,
 		InstanceID:     r.InstanceID,
 		GitHubRunnerID: r.GitHubRunnerID,
 		State:          string(r.State),
@@ -41,9 +44,11 @@ func newRunnerResponse(r *runner.Runner) runnerResponse {
 }
 
 // jobResponse is the JSON form of a job. Fields without a value are left out.
-// Keep it in sync with Job in pkg/client.
+// GitHubJobID and GitHubRunID are the IDs at any provider, and keep their names
+// for compatibility. Keep it in sync with Job in pkg/client.
 type jobResponse struct {
 	ID          int64     `json:"id"`
+	Provider    string    `json:"provider"`
 	GitHubJobID int64     `json:"github_job_id"`
 	GitHubRunID int64     `json:"github_run_id,omitempty"`
 	RunnerID    string    `json:"runner_id,omitempty"`
@@ -67,6 +72,7 @@ func newJobResponse(j *store.Job) jobResponse {
 	}
 	return jobResponse{
 		ID:          j.ID,
+		Provider:    j.Provider,
 		GitHubJobID: j.GitHubJobID,
 		GitHubRunID: j.GitHubRunID.Int64,
 		RunnerID:    j.RunnerID.String,

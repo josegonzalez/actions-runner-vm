@@ -22,11 +22,12 @@
 {{- else -}}
 <div class="table-responsive">
 <table class="table align-middle m-0">
-<thead><tr><th scope="col">GitHub job</th><th scope="col">Repository</th><th scope="col">Job</th><th scope="col">Pool</th><th scope="col">Runner</th><th scope="col">Status</th><th scope="col">Result</th><th scope="col">Queued</th><th scope="col">Completed</th></tr></thead>
+<thead><tr><th scope="col">Job ID</th><th scope="col">Provider</th><th scope="col">Repository</th><th scope="col">Job</th><th scope="col">Pool</th><th scope="col">Runner</th><th scope="col">Status</th><th scope="col">Result</th><th scope="col">Queued</th><th scope="col">Completed</th></tr></thead>
 <tbody>
 {{range .Jobs -}}
 <tr data-job="{{.ID}}">
 <td>{{.GitHubJobID}}</td>
+<td>{{.Provider}}</td>
 <td>{{.Repository.String}}</td>
 <td>{{.JobName.String}}</td>
 <td>{{.PoolID}}</td>

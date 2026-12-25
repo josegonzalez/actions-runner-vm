@@ -355,7 +355,7 @@ func TestEndToEnd(t *testing.T) {
 		if err != nil || len(jobs) != want {
 			t.Fatalf("Expected %d jobs in %s, got %v, %v", want, poolName, jobs, err)
 		}
-		if want == 1 && (jobs[0].Result != "succeeded" || jobs[0].RunnerID != r.ID || jobs[0].Repository != "my-org/my-repo") {
+		if want == 1 && (jobs[0].Result != "succeeded" || jobs[0].RunnerID != r.ID || jobs[0].Repository != "my-org/my-repo" || jobs[0].Provider != "github" || r.Provider != "github") {
 			t.Errorf("Unexpected job: %+v", jobs[0])
 		}
 	}

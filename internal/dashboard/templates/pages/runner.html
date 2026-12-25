@@ -11,11 +11,12 @@
 <div class="card"><div class="card-body">
 <dl class="row m-0 details">
 <dt class="col-sm-3">ID</dt><dd class="col-sm-9 font-monospace">{{.ID}}</dd>
-<dt class="col-sm-3">Name on GitHub</dt><dd class="col-sm-9">{{.Name}}</dd>
+<dt class="col-sm-3">Registered name</dt><dd class="col-sm-9">{{.Name}}</dd>
 <dt class="col-sm-3">Pool</dt><dd class="col-sm-9"><a href="/runners?pool={{.PoolID}}">{{.PoolID}}</a></dd>
 <dt class="col-sm-3">Backend</dt><dd class="col-sm-9">{{.BackendType}}</dd>
 <dt class="col-sm-3">Instance</dt><dd class="col-sm-9 font-monospace">{{.InstanceID}}</dd>
-<dt class="col-sm-3">GitHub runner ID</dt><dd class="col-sm-9">{{if .GitHubRunnerID}}{{.GitHubRunnerID}}{{end}}</dd>
+<dt class="col-sm-3">Provider</dt><dd class="col-sm-9">{{.Provider}}</dd>
+<dt class="col-sm-3">Registered ID</dt><dd class="col-sm-9">{{if .GitHubRunnerID}}{{.GitHubRunnerID}}{{end}}</dd>
 <dt class="col-sm-3">State</dt><dd class="col-sm-9">{{template "state" (print .State)}}</dd>
 <dt class="col-sm-3">Current job</dt><dd class="col-sm-9">{{if .CurrentJobID}}{{.CurrentJobID}}{{end}}</dd>
 <dt class="col-sm-3">Created</dt><dd class="col-sm-9">{{time .CreatedAt}}</dd>
