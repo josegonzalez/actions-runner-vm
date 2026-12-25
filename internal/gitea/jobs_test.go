@@ -263,6 +263,74 @@ func TestListJobsSlowBody(t *testing.T) {
 	}
 }
 
+// slowBody sends the start of an answer, and is then too slow for the request.
+type slowBody struct {
+	io.Reader
+	ctx context.Context
+}
+
+func (b slowBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == nil {
+		return n, nil
+	}
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+// TestListJobsSlowFirstPage checks that a large job that does not arrive in time
+// does not hide newer jobs, but that a server that does not answer is only
+// asked once.
+func TestListJobsSlowFirstPage(t *testing.T) {
+	const large = `{"steps":"xxx`
+	for _, tt := range []struct {
+		name string
+		// The start of the answer for each order, or none if there is no answer
+		answers  map[string]string
+		want     []int64
+		requests int
+	}{
+		{"oldest job is slow", map[string]string{
+			"asc":  `{"jobs":[` + large,
+			"desc": `{"jobs":[` + jobJSON(2, "") + "," + large,
+		}, []int64{2}, 2},
+		{"all jobs are slow", map[string]string{"asc": `{"jobs":[` + large, "desc": `{"jobs":[` + large}, nil, 2},
+		{"no answer", nil, nil, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			c := testClient(t, "http://gitea.example.com")
+			c.timeout = 10 * time.Millisecond
+			c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				answer, ok := tt.answers[r.URL.Query().Get("order")]
+				if !ok {
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				return answerWith(slowBody{strings.NewReader(answer), r.Context()}), nil
+			})
+			list, err := c.ListJobs(t.Context(), JobQueued)
+			if requests != tt.requests {
+				t.Errorf("Expected %d requests, got %d", tt.requests, requests)
+			}
+			if tt.want == nil {
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("Expected a timeout, got %+v and error %v", list, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkJobs(t, list, tt.want...)
+			if !errors.Is(list.Incomplete, context.DeadlineExceeded) {
+				t.Errorf("Expected the list to be incomplete because of the time, got %v", list.Incomplete)
+			}
+		})
+	}
+}
+
 // TestListJobsFullPage checks that a list is read again if its only page is
 // full, since a job may have moved there from the next one.
 func TestListJobsFullPage(t *testing.T) {
@@ -423,6 +491,34 @@ func TestListJobsLargePages(t *testing.T) {
 			}
 			checkLargeJobs(t, tt.maxPage, maxSize, sizes)
 		})
+	}
+}
+
+// TestListJobsSizeLimits checks that a job that was read is never skipped,
+// wherever in the answer the size limit is reached.
+func TestListJobsSizeLimits(t *testing.T) {
+	var jobs []string
+	for id := range int64(4) {
+		jobs = append(jobs, jobJSON(id+1, ""))
+	}
+	for _, maxPage := range []int{1, 2, 3, 50} {
+		server := &jobServer{maxPage: maxPage, jobs: jobs}
+		// From the first limit with which a job can be read
+		for size := len(`{"jobs":[` + jobs[0]); size <= len(pageJSON(len(jobs), jobs...)); size++ {
+			t.Run(fmt.Sprintf("pages of %d jobs and %d bytes", maxPage, size), func(t *testing.T) {
+				c := testClient(t, "http://gitea.example.com")
+				c.maxJobsSize = size
+				c.http.Transport = roundTripFunc(server.roundTrip)
+				list, err := c.ListJobs(t.Context(), JobQueued)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkJobs(t, list, 1, 2, 3, 4)
+				if len(list.Skipped) != 0 || list.Incomplete != nil {
+					t.Errorf("Expected a complete list, got skipped jobs %v and %v", list.Skipped, list.Incomplete)
+				}
+			})
+		}
 	}
 }
 
