@@ -63,16 +63,3 @@ func lastOldJob(cfg config.GitHubConfig, s *store.Store) (int64, error) {
 	}
 	return last, nil
 }
-
-// saveLastOldJob remembers which jobs belong to an earlier GitHub server. It must
-// be called before the configured server is saved.
-func saveLastOldJob(cfg config.GitHubConfig, s *store.Store) error {
-	last, err := lastOldJob(cfg, s)
-	if err != nil {
-		return err
-	}
-	if err := s.SetSetting(settingLastOldJob, strconv.FormatInt(last, 10)); err != nil {
-		return fmt.Errorf("failed to save the last job of the earlier GitHub server: %w", err)
-	}
-	return nil
-}

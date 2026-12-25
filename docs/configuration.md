@@ -194,7 +194,7 @@ github.api_url changed from github.com to github.example.com, but 2 runners stil
 
 Nothing is deleted then, and arvm starts again with the old address. Only the host and the port count, so another spelling of the same address is no change. A server with a new host name is another one for arvm, even if it knows the runners.
 
-**After an upgrade** from a version of arvm without this check, start arvm once with the old address before you change it. The first start stores the address that it finds, so arvm cannot notice a change that comes with the upgrade, and deletes runners that have a job.
+**After an upgrade** from a version of arvm without this check, start arvm once with the old address before you change it. The first start stores the address that it finds, so arvm cannot notice a change that comes with the upgrade. It then deletes runners that have a job, and jobs from before the change link to the new server, where the run is missing or another one.
 
 To change the server without losing jobs:
 
@@ -203,7 +203,7 @@ To change the server without losing jobs:
 3. Check in GitHub's list of runners that the idle ones have no job, and delete each with `arvmctl runner delete <runner-id>`. Deleting a runner stops its job.
 4. When `arvmctl runner list` shows no runners, stop arvm. Change `api_url`, the credentials and the scope, and start it again. That also enables the pools, except those with `enabled: false`.
 
-Jobs from before the change stay in the job list, but no longer link to their run.
+Jobs from before the change stay in the job list, but no longer link to their run. That stays so if you change the address back.
 
 If arvm restarts before the last step, the pools are enabled again. Set `enabled: false` for them to prevent that, and remove it in the last step.
 

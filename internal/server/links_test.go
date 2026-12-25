@@ -134,3 +134,53 @@ func TestLastOldJob_Errors(t *testing.T) {
 	}
 	checkStoredServer(t, s, "github.example.com")
 }
+
+// The old address and its links must still work after a change that could only be
+// saved in part.
+func TestRunURLs_ServerChangeCannotBeSaved(t *testing.T) {
+	valid := newTestServer(t, "127.0.0.1:0")
+	valid.shutdown()
+	want := map[int64]string{1: "https://github.com/me/app/actions/runs/1"}
+	for _, key := range []string{store.SettingGitHubServer, settingLastOldJob} {
+		t.Run(key, func(t *testing.T) {
+			cfg := *valid.cfg
+			cfg.Database.Path = filepath.Join(t.TempDir(), "test.db")
+			start := func(api string) *Server {
+				t.Helper()
+				cfg.GitHub.APIURL = api
+				srv, err := New(&cfg, valid.log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return srv
+			}
+
+			srv := start(serverA)
+			addJobWithRun(t, srv.store, 1)
+			startAll(t, srv, "", "github.com")
+
+			srv = start(serverB)
+			for _, event := range []string{"INSERT", "UPDATE"} {
+				if _, err := srv.store.DB().Exec(`CREATE TRIGGER refuse_` + event + ` BEFORE ` + event + ` ON settings
+					WHEN NEW.key = '` + key + `' BEGIN SELECT RAISE(FAIL, 'refused'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := &recorder{}
+			rec.use(srv)
+			if err := run(t, srv); err == nil || !strings.Contains(err.Error(), "refused") {
+				t.Errorf("Expected the error of the database, got %v", err)
+			}
+			if rec.runnersStarted.Load() != 0 {
+				t.Error("Expected the runner manager not to be started")
+			}
+
+			srv = start(serverA)
+			defer srv.shutdown()
+			checkStoredServer(t, srv.store, "github.com")
+			if got := runURLsOf(t, srv); !reflect.DeepEqual(got, want) {
+				t.Errorf("Expected %v, got %v", want, got)
+			}
+		})
+	}
+}

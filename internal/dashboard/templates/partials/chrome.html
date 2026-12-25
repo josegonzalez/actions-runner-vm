@@ -54,6 +54,7 @@ arvm
 <span class="badge {{if eq . "idle"}}tint-ok{{else if eq . "busy"}}text-bg-primary{{else if eq . "failed"}}tint-danger{{else if eq . "terminating"}}tint-warn{{else}}tint-neutral{{end}}">{{.}}</span>
 {{- end}}
 
+{{/* With an id, a link keeps the focus when htmx reloads its table */}}
 {{define "job" -}}
-{{$name := or .JobName.String (print .GitHubJobID)}}{{if .RunURL}}<a href="{{.RunURL}}" rel="noreferrer">{{$name}}</a>{{else}}{{$name}}{{end}}
+{{$name := or .JobName.String (print .GitHubJobID)}}{{if .RunURL}}<a id="job-{{.ID}}" href="{{.RunURL}}" rel="noreferrer">{{$name}}</a>{{else}}{{$name}}{{end}}
 {{- end}}

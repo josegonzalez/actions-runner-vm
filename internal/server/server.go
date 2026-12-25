@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -256,12 +257,15 @@ func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 	if found && stored == server {
 		return nil
 	}
+	settings := map[string]string{store.SettingGitHubServer: server}
 	if found {
-		if err := saveLastOldJob(cfg, s); err != nil {
+		last, err := lastOldJob(cfg, s)
+		if err != nil {
 			return err
 		}
+		settings[settingLastOldJob] = strconv.FormatInt(last, 10)
 	}
-	if err := s.SetSetting(store.SettingGitHubServer, server); err != nil {
+	if err := s.SetSettings(settings); err != nil {
 		return fmt.Errorf("failed to save the GitHub server in the database: %w", err)
 	}
 	return nil

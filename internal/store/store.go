@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -605,11 +607,28 @@ func (s *Store) GetSetting(key string) (value string, found bool, err error) {
 
 // SetSetting adds or replaces a value that arvm remembers across restarts.
 func (s *Store) SetSetting(key, value string) error {
-	_, err := s.db.Exec(`
-		INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-	`, key, value, time.Now())
-	return err
+	return s.SetSettings(map[string]string{key: value})
+}
+
+// SetSettings is SetSetting for several values. After an error, none of them has
+// changed.
+func (s *Store) SetSettings(settings map[string]string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now()
+	for _, key := range slices.Sorted(maps.Keys(settings)) {
+		if _, err := tx.Exec(`
+			INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+		`, key, settings[key], now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // LogLevelRunner marks the output of the Actions runner. A runner has at most
