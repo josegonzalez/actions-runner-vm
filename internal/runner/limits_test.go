@@ -637,7 +637,7 @@ func TestRegistrationIgnoresContext(t *testing.T) {
 	<-ended
 	tt.want(id, StateFailed, false)
 	tt.wantMessage(id, "failed to register runner: took longer than 50ms")
-	if r := tt.m.Get(id); r.GitHubRunnerID != 0 || tt.m.jitConfig(id) != "" {
+	if r := tt.m.Get(id); r.GitHubRunnerID != 0 || strings.Join(tt.m.secrets(id), "") != "" {
 		t.Errorf("Expected the late configuration to be dropped, got %+v", r)
 	}
 }

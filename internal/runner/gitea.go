@@ -1,0 +1,366 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+// giteaInstallScript downloads the gitea-runner build matching the instance
+// architecture and checks it. Its first argument is the version. It does nothing if
+// that version is installed. Every failure is fatal, also for a single runner.
+const giteaInstallScript = `#!/bin/bash
+set -e
+RUNNER_VERSION="$1"
+case "$(uname -m)" in
+  x86_64) RUNNER_ARCH=amd64 ;;
+  aarch64|arm64) RUNNER_ARCH=arm64 ;;
+  armv7l) RUNNER_ARCH=arm-7 ;;
+  armv6l) RUNNER_ARCH=arm-6 ;;
+  *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+RUNNER_URL="https://dl.gitea.com/gitea-runner/${RUNNER_VERSION}/gitea-runner-${RUNNER_VERSION}-linux-${RUNNER_ARCH}"
+cd /home/runner 2>/dev/null || cd /root
+mkdir -p gitea-runner && cd gitea-runner
+if [ "$(./gitea-runner --version 2>/dev/null)" = "gitea-runner version v$RUNNER_VERSION" ]; then exit 0; fi
+curl -fsSL -o download "$RUNNER_URL"
+curl -fsSL -o download.sha256 "$RUNNER_URL.sha256"
+read -r WANT_SHA256 _ <download.sha256 || true
+read -r GOT_SHA256 _ <<<"$(sha256sum <download)"
+if [ -z "$WANT_SHA256" ] || [ "$GOT_SHA256" != "$WANT_SHA256" ]; then
+  echo "wrong checksum of $RUNNER_URL: expected $WANT_SHA256, got $GOT_SHA256" >&2
+  exit 1
+fi
+chmod 0755 download
+mv -f download gitea-runner
+rm -f download.sha256
+`
+
+// giteaStartScript starts gitea-runner in the background. It reads the .runner file
+// from stdin to keep it out of process arguments. The rest is as in startScript.
+const giteaStartScript = `#!/bin/bash
+set -e
+cd /home/runner/gitea-runner 2>/dev/null || cd /root/gitea-runner
+rm -f .runner
+(umask 077; cat >.runner)
+RUNNER_LOG=` + runnerLogPath + `
+{ : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
+nohup ./gitea-runner daemon >"$RUNNER_LOG" 2>&1 </dev/null &
+`
+
+const (
+	// giteaSettle is how long Gitea may still be choosing a job for a runner after
+	// it was disabled.
+	giteaSettle = 2 * time.Second
+	// giteaGather is how long runners can share the lists of jobs with the first
+	// one that needs them.
+	giteaGather = 10 * time.Second
+	// giteaRemoveLimit and giteaDeregisterLimit limit the methods of the same name.
+	giteaRemoveLimit     = 2 * time.Minute
+	giteaDeregisterLimit = 20 * time.Second
+
+	// giteaQuiet is how long Gitea must say that a disabled runner is not busy
+	// before that counts, if the lists of jobs cannot be used. It is not reliable at
+	// any single time, but a job makes the runner busy whenever it prints something,
+	// and Gitea stops jobs after a few hours by default. Without this limit, a user
+	// whose jobs make the lists unusable could keep runners from ever being deleted.
+	giteaQuiet = 24 * time.Hour
+	// giteaQuietGap is the longest time between two answers that count together.
+	giteaQuietGap = 30 * time.Minute
+)
+
+// GiteaClient is an interface for the operations of gitea.Client.
+type GiteaClient interface {
+	GetRunner(ctx context.Context, id int64) (*gitea.Runner, error)
+	DisableRunner(ctx context.Context, id int64) error
+	DeleteRunner(ctx context.Context, id int64) error
+	GetJob(ctx context.Context, repository string, id int64) (*gitea.Job, error)
+	ListJobs(ctx context.Context, status string) (*gitea.JobList, error)
+}
+
+// giteaProvider answers what the manager needs to know. Gitea also removes a runner
+// that has a job, and does not reliably say whether there is one.
+type giteaProvider struct {
+	client GiteaClient
+	store  *store.Store
+	log    *logging.Logger
+	// These are shorter in tests
+	settle, gather, limit time.Duration
+	now                   func() time.Time
+
+	mu    sync.Mutex
+	open  *jobCheck // Other runners can still join it. May be nil
+	quiet map[int64]quietTime
+}
+
+// quietTime is when Gitea said that a runner is not busy.
+type quietTime struct{ first, last time.Time }
+
+func newGiteaProvider(client GiteaClient, s *store.Store, log *logging.Logger) *giteaProvider {
+	return &giteaProvider{
+		client: client,
+		store:  s,
+		log:    log,
+		settle: giteaSettle,
+		gather: giteaGather,
+		limit:  giteaRemoveLimit,
+		now:    time.Now,
+		quiet:  make(map[int64]quietTime),
+	}
+}
+
+func (g *giteaProvider) disables() bool { return true }
+
+// find returns a runner, or nil if Gitea does not have it. If another runner has its
+// ID, Gitea was installed again or gitea.url has changed.
+func (g *giteaProvider) find(ctx context.Context, name string, id int64) (*gitea.Runner, error) {
+	runner, err := g.client.GetRunner(ctx, id)
+	if errors.Is(err, gitea.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if runner.Name != name {
+		return nil, nil
+	}
+	return runner, nil
+}
+
+func (g *giteaProvider) RunnerExists(ctx context.Context, name string, id int64) (exists, online bool, err error) {
+	runner, err := g.find(ctx, name, id)
+	if err != nil || runner == nil {
+		return false, false, err
+	}
+	return true, runner.Online(), nil
+}
+
+func (g *giteaProvider) Deregister(ctx context.Context, name string, id int64) (types.Removal, error) {
+	ctx, cancel := context.WithTimeout(ctx, giteaDeregisterLimit)
+	defer cancel()
+	runner, err := g.find(ctx, name, id)
+	if err != nil {
+		return "", err
+	}
+	if runner == nil {
+		return types.RemovalUnknown, nil
+	}
+	return g.remove(ctx, id)
+}
+
+func (g *giteaProvider) remove(ctx context.Context, id int64) (types.Removal, error) {
+	if err := g.client.DeleteRunner(ctx, id); err != nil {
+		return "", err
+	}
+	return types.RemovalDone, nil
+}
+
+// RemoveUnlessBusy disables the runner, so that it gets no new job, and looks for
+// one that it already has.
+func (g *giteaProvider) RemoveUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error) {
+	ctx, cancel := context.WithTimeout(ctx, g.limit)
+	defer cancel()
+	answer, err := g.removeUnlessBusy(ctx, name, id)
+	if err == nil {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		delete(g.quiet, id)
+	}
+	return answer, err
+}
+
+func (g *giteaProvider) removeUnlessBusy(ctx context.Context, name string, id int64) (types.Removal, error) {
+	runner, err := g.find(ctx, name, id)
+	switch {
+	case err != nil:
+		return "", err
+	case runner == nil:
+		return types.RemovalUnknown, nil
+	case runner.Busy:
+		return types.RemovalHasJob, nil
+	}
+	if err := g.client.DisableRunner(ctx, id); errors.Is(err, gitea.ErrNotFound) {
+		return types.RemovalUnknown, nil
+	} else if err != nil {
+		return "", err
+	}
+
+	busy, unsure := g.listBusy(ctx)
+	if busy[id] {
+		return types.RemovalHasJob, nil
+	}
+	hasJob, err := g.hasStoredJob(ctx, name)
+	if hasJob {
+		return types.RemovalHasJob, nil
+	}
+	if unsure == nil {
+		unsure = err
+	}
+
+	// The lists can be old by now
+	runner, err = g.find(ctx, name, id)
+	switch {
+	case err != nil:
+		return "", err
+	case runner == nil:
+		return types.RemovalUnknown, nil
+	case runner.Busy:
+		return types.RemovalHasJob, nil
+	}
+	if unsure != nil {
+		if g.quietFor(id) < giteaQuiet {
+			return "", fmt.Errorf("cannot tell whether Gitea runner %d has a job: %w", id, unsure)
+		}
+		g.log.Warn().Err(unsure).Str("name", name).Dur("quiet", giteaQuiet).
+			Msg("Removing a runner that was never busy for a long time, although the jobs in Gitea cannot be checked")
+	}
+	return g.remove(ctx, id)
+}
+
+// quietFor notes that a runner is not busy, and returns for how long that has been
+// so.
+func (g *giteaProvider) quietFor(id int64) time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	quiet, ok := g.quiet[id]
+	if !ok || now.Sub(quiet.last) > giteaQuietGap {
+		quiet.first = now
+	}
+	quiet.last = now
+	g.quiet[id] = quiet
+	return now.Sub(quiet.first)
+}
+
+// hasStoredJob reports whether a runner has a stored job that Gitea does not say is
+// completed. The lists do not have a job that is being canceled.
+func (g *giteaProvider) hasStoredJob(ctx context.Context, name string) (bool, error) {
+	r, err := g.store.GetRunnerByName(name)
+	if err != nil {
+		return false, fmt.Errorf("failed to load runner %s: %w", name, err)
+	}
+	jobs, err := g.store.ListUnfinishedJobs(config.ProviderGitea)
+	if err != nil {
+		return false, fmt.Errorf("failed to list unfinished jobs: %w", err)
+	}
+	var unsure error
+	for _, stored := range jobs {
+		if r == nil || stored.RunnerID.String != r.ID {
+			continue
+		}
+		job, err := g.client.GetJob(ctx, stored.Repository.String, stored.GitHubJobID)
+		if err != nil {
+			unsure = err
+		} else if job.Status != gitea.JobCompleted {
+			return true, nil
+		}
+	}
+	return false, unsure
+}
+
+// jobCheck looks for the jobs of runners that were disabled at about the same time.
+type jobCheck struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{} // Closed at the end
+
+	// These are protected by the provider's mutex
+	waiting     int
+	first, last time.Time // When runners joined
+
+	// These are set before done is closed
+	busy   map[int64]bool // Runners that have a job
+	unsure error          // Why others may have one too
+}
+
+// listBusy returns the runners that have a job. With an error, others may have one
+// too. The caller must have disabled its runner.
+func (g *giteaProvider) listBusy(ctx context.Context) (busy map[int64]bool, unsure error) {
+	g.mu.Lock()
+	c := g.open
+	if c == nil {
+		c = &jobCheck{done: make(chan struct{}), first: time.Now(), busy: make(map[int64]bool)}
+		// It must not end with the first of several runners
+		c.ctx, c.cancel = context.WithTimeout(context.WithoutCancel(ctx), g.limit)
+		g.open = c
+		go g.run(c)
+	}
+	c.waiting++
+	c.last = time.Now()
+	g.mu.Unlock()
+
+	select {
+	case <-c.done:
+		return c.busy, c.unsure
+	case <-ctx.Done():
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if c.waiting--; c.waiting == 0 {
+			g.close(c)
+			c.cancel()
+		}
+		return nil, ctx.Err()
+	}
+}
+
+// close keeps other runners from joining. The caller holds the mutex.
+func (g *giteaProvider) close(c *jobCheck) {
+	if g.open == c {
+		g.open = nil
+	}
+}
+
+func (g *giteaProvider) run(c *jobCheck) {
+	defer close(c.done)
+	defer c.cancel()
+
+	for {
+		g.mu.Lock()
+		left := g.settle - time.Since(c.last)
+		if left <= 0 || time.Since(c.first) > g.gather {
+			g.close(c)
+		}
+		g.mu.Unlock()
+		if left <= 0 {
+			break
+		}
+		select {
+		case <-time.After(left):
+		case <-c.ctx.Done():
+			g.mu.Lock()
+			g.close(c)
+			g.mu.Unlock()
+			c.unsure = c.ctx.Err()
+			return
+		}
+	}
+
+	// A single list can miss a job, see gitea.Client.ListJobs
+	for range 2 {
+		list, err := g.client.ListJobs(c.ctx, gitea.JobInProgress)
+		if err != nil {
+			c.unsure = err
+			return
+		}
+		for _, job := range list.Jobs {
+			c.busy[job.RunnerID] = true
+		}
+		if n := len(list.Skipped); n > 0 {
+			c.unsure = fmt.Errorf("the list lacks %d jobs: %w", n, list.Skipped[0])
+		}
+		if list.Incomplete != nil {
+			c.unsure = list.Incomplete
+		}
+		if c.unsure != nil {
+			return
+		}
+	}
+}

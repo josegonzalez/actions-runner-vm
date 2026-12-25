@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -31,6 +34,8 @@ type world struct {
 	registered map[string]int64 // IDs of the runners on GitHub
 	online     map[string]bool  // Runners that were started, so that they can get jobs
 	jobs       map[string]int64 // Running jobs by runner
+	gitea      bool             // Whether the runners are on Gitea
+	disabled   map[string]bool  // Runners that Gitea gives no jobs
 	byHand     map[string]bool  // Runners that someone deleted
 	creating   map[string]bool  // Calls of Create that have not returned
 	lastID     int64
@@ -132,7 +137,7 @@ func (v worldView) WaitForReady(ctx context.Context, _ string, _ time.Duration) 
 func (v worldView) Exec(ctx context.Context, id string, cmd []string, _ io.Reader) (*types.ExecResult, error) {
 	w := v.w
 	w.pause()
-	if cmd[2] == startScript {
+	if cmd[2] == startScript || cmd[2] == giteaStartScript {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -167,12 +172,16 @@ func (w *world) startRunner(name string) {
 
 func (w *world) runJob(name string) {
 	w.mu.Lock()
-	if _, ok := w.registered[name]; !ok || !w.online[name] || w.calm {
+	id, ok := w.registered[name]
+	if !ok || !w.online[name] || w.disabled[name] || w.calm {
 		w.mu.Unlock()
 		return
 	}
 	w.lastID++
 	event := types.JobEvent{RequestID: w.lastID, RunnerName: name, Result: "succeeded"}
+	if w.gitea {
+		event.Provider, event.RunnerID, event.Repository = config.ProviderGitea, id, "o/r"
+	}
 	w.jobs[name] = w.lastID
 	w.mu.Unlock()
 
@@ -195,6 +204,9 @@ func (w *world) runJob(name string) {
 	delete(w.registered, name)
 	delete(w.online, name)
 	w.mu.Unlock()
+	if w.gitea {
+		event.RunnerName = ""
+	}
 	if err := w.m.JobCompleted(context.Background(), event); err != nil {
 		w.t.Error(err)
 	}
@@ -267,6 +279,97 @@ func (w *world) RemoveUnlessBusy(_ context.Context, name string, _ int64) (types
 	return types.RemovalDone, nil
 }
 
+// giteaWorld is the Gitea of a world. It removes any runner when asked to, and only
+// its lists say which ones have a job.
+type giteaWorld struct{ w *world }
+
+func (g giteaWorld) runner(id int64) string {
+	for name, other := range g.w.registered {
+		if other == id {
+			return name
+		}
+	}
+	return ""
+}
+
+func (g giteaWorld) GetRunner(_ context.Context, id int64) (*gitea.Runner, error) {
+	if g.w.chance(8) {
+		return nil, errGitHub
+	}
+	g.w.mu.Lock()
+	defer g.w.mu.Unlock()
+	name := g.runner(id)
+	if name == "" {
+		return nil, gitea.ErrNotFound
+	}
+	status := "offline"
+	if g.w.online[name] {
+		status = "online"
+	}
+	return &gitea.Runner{ID: id, Name: name, Status: status}, nil
+}
+
+func (g giteaWorld) DisableRunner(_ context.Context, id int64) error {
+	g.w.pause()
+	if g.w.chance(8) {
+		return errGitHub
+	}
+	g.w.mu.Lock()
+	defer g.w.mu.Unlock()
+	name := g.runner(id)
+	if name == "" {
+		return gitea.ErrNotFound
+	}
+	g.w.disabled[name] = true
+	return nil
+}
+
+func (g giteaWorld) DeleteRunner(_ context.Context, id int64) error {
+	if g.w.chance(8) {
+		return errGitHub
+	}
+	g.w.mu.Lock()
+	defer g.w.mu.Unlock()
+	name := g.runner(id)
+	if job, ok := g.w.jobs[name]; ok && !g.w.byHand[name] {
+		g.w.t.Errorf("Deregistering %s, which runs job %d", name, job)
+	}
+	delete(g.w.registered, name)
+	return nil
+}
+
+func (g giteaWorld) GetJob(_ context.Context, _ string, id int64) (*gitea.Job, error) {
+	if g.w.chance(8) {
+		return nil, errGitHub
+	}
+	g.w.mu.Lock()
+	defer g.w.mu.Unlock()
+	for _, job := range g.w.jobs {
+		if job == id {
+			return &gitea.Job{ID: id, Status: gitea.JobInProgress}, nil
+		}
+	}
+	return &gitea.Job{ID: id, Status: gitea.JobCompleted}, nil
+}
+
+func (g giteaWorld) ListJobs(context.Context, string) (*gitea.JobList, error) {
+	if g.w.chance(8) {
+		return nil, errGitHub
+	}
+	incomplete := g.w.chance(8)
+	g.w.mu.Lock()
+	defer g.w.mu.Unlock()
+	list := &gitea.JobList{}
+	if incomplete {
+		list.Incomplete = errTest
+		return list, nil
+	}
+	for name, job := range g.w.jobs {
+		list.Jobs = append(list.Jobs, gitea.Job{ID: job, Status: gitea.JobInProgress, RunnerID: g.w.registered[name]})
+	}
+	return list, nil
+}
+
 func (w *world) jit(ctx context.Context, name string) (*types.JITConfig, error) {
 	if w.chance(12) {
 		return nil, w.hang(ctx)
@@ -281,16 +384,23 @@ func (w *world) jit(ctx context.Context, name string) (*types.JITConfig, error) 
 // Whatever hangs or fails, a limit never ends a job, and arvm never forgets an
 // instance.
 func TestRandomEvents(t *testing.T) {
-	for round := range 3 {
-		t.Run(fmt.Sprint(round), func(t *testing.T) {
+	for round := range 6 {
+		onGitea := round%2 == 1
+		t.Run(fmt.Sprintf("%d gitea=%t", round/2, onGitea), func(t *testing.T) {
 			m, s := setupManagerTest(t)
 			defer func() { _ = s.Close() }()
 			w := &world{
 				t: t, m: m, s: s, machines: map[string]bool{}, registered: map[string]int64{}, online: map[string]bool{},
 				jobs: map[string]int64{}, byHand: map[string]bool{}, creating: map[string]bool{},
+				gitea: onGitea, disabled: map[string]bool{},
 			}
 			log := &syncBuffer{}
 			m.backends, m.ghClient, m.log = w, w, logging.NewWithOutput("info", log)
+			if onGitea {
+				m.poolMgr = pool.NewManager([]config.PoolConfig{{Name: "test-pool", Provider: config.ProviderGitea, Backend: "b"}}, s, m.log)
+				m.gitea = newGiteaProvider(giteaWorld{w}, s, m.log)
+				m.gitea.settle = 2 * time.Millisecond
+			}
 			m.provisionSem = make(chan struct{}, 8)
 			m.logTimeout = 20 * time.Millisecond
 			m.earlyDeleteInterval = 3 * time.Millisecond

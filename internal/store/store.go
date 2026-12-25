@@ -83,7 +83,8 @@ func (s *Store) migrate() error {
 			started_at DATETIME,
 			registered_at DATETIME,
 			busy_at DATETIME,
-			completed_at DATETIME
+			completed_at DATETIME,
+			disabled INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_runners_pool ON runners(pool_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_runners_state ON runners(state)`,
@@ -164,6 +165,7 @@ func (s *Store) migrate() error {
 		{"runner_logs", "skipped", "INTEGER NOT NULL DEFAULT 0"},
 		{"runners", "provider", "TEXT NOT NULL DEFAULT 'github'"},
 		{"jobs", "provider", "TEXT NOT NULL DEFAULT 'github'"},
+		{"runners", "disabled", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := s.addColumn(c.table, c.name, c.definition); err != nil {
 			return err
@@ -215,13 +217,16 @@ type Runner struct {
 	StartedAt      sql.NullTime
 	RegisteredAt   sql.NullTime
 	BusyAt         sql.NullTime
-	CompletedAt    sql.NullTime
+	CompletedAt    sql.NullTime // When the instance of a terminating runner was gone
+	// Disabled means that the provider was asked to give the runner no more jobs.
+	// Only SetRunnerDisabled changes it.
+	Disabled bool
 }
 
 // runnerColumns are the columns that scanRunner reads.
 const runnerColumns = `id, name, pool_id, backend_type, provider, instance_id, github_runner_id, jit_config,
 	state, current_job_id, error_message, created_at, updated_at,
-	started_at, registered_at, busy_at, completed_at`
+	started_at, registered_at, busy_at, completed_at, disabled`
 
 // scanRunner reads a runner from a row of runnerColumns.
 func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
@@ -230,6 +235,7 @@ func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
 		&r.ID, &r.Name, &r.PoolID, &r.BackendType, &r.Provider, &r.InstanceID, &r.GitHubRunnerID,
 		&r.JITConfig, &r.State, &r.CurrentJobID, &r.ErrorMessage, &r.CreatedAt,
 		&r.UpdatedAt, &r.StartedAt, &r.RegisteredAt, &r.BusyAt, &r.CompletedAt,
+		&r.Disabled,
 	)
 	return r, err
 }
@@ -281,6 +287,13 @@ func (s *Store) UpdateRunner(r *Runner) error {
 	`, r.InstanceID, r.GitHubRunnerID, r.JITConfig, r.State, r.CurrentJobID,
 		r.ErrorMessage, r.UpdatedAt, r.StartedAt, r.RegisteredAt, r.BusyAt,
 		r.CompletedAt, r.ID)
+	return err
+}
+
+// SetRunnerDisabled saves whether a runner is disabled at its provider. It does
+// not count as an update of the runner.
+func (s *Store) SetRunnerDisabled(id string, disabled bool) error {
+	_, err := s.db.Exec("UPDATE runners SET disabled = ? WHERE id = ?", disabled, id)
 	return err
 }
 
@@ -378,8 +391,26 @@ func (s *Store) CreateJob(j *Job) error {
 // GetJobByProviderID retrieves the latest job with the given ID at its
 // provider. IDs can repeat, for example after the provider was reinstalled.
 func (s *Store) GetJobByProviderID(provider string, id int64) (*Job, error) {
-	j, err := scanJob(s.db.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE provider = ? AND github_job_id = ? ORDER BY id DESC LIMIT 1",
-		cmp.Or(provider, config.ProviderGitHub), id))
+	return s.getJob("provider = ? AND github_job_id = ?", cmp.Or(provider, config.ProviderGitHub), id)
+}
+
+// GetJobOfRunner retrieves the job that has the given ID at its provider and ran
+// on a runner.
+func (s *Store) GetJobOfRunner(provider string, id int64, runnerID string) (*Job, error) {
+	return s.getJob("provider = ? AND github_job_id = ? AND runner_id = ?",
+		cmp.Or(provider, config.ProviderGitHub), id, runnerID)
+}
+
+// GetUnfinishedJob retrieves the latest job with the given ID at its provider that
+// has not completed.
+func (s *Store) GetUnfinishedJob(provider string, id int64) (*Job, error) {
+	return s.getJob("provider = ? AND github_job_id = ? AND completed_at IS NULL",
+		cmp.Or(provider, config.ProviderGitHub), id)
+}
+
+// getJob returns the latest job that matches a condition.
+func (s *Store) getJob(condition string, args ...any) (*Job, error) {
+	j, err := scanJob(s.db.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE "+condition+" ORDER BY id DESC LIMIT 1", args...))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -472,13 +503,19 @@ func (s *Store) GetPoolState(name string) (*PoolState, error) {
 type StateCount struct {
 	Total         int
 	WithInstances int // Those that arvm has created an instance for, or started to
+	// ForJobs counts those that can get jobs of the pool. That needs its provider,
+	// and a runner that is disabled there only finishes the job that it has.
+	ForJobs int
 }
 
-// CountRunnersByState counts runners by state for a pool.
-func (s *Store) CountRunnersByState(poolID string) (map[string]StateCount, error) {
+// CountRunnersByState counts the runners of a pool by state. provider is that of
+// the pool.
+func (s *Store) CountRunnersByState(poolID, provider string) (map[string]StateCount, error) {
 	rows, err := s.db.Query(`
-		SELECT state, COUNT(*), COUNT(NULLIF(instance_id, '')) FROM runners WHERE pool_id = ? GROUP BY state
-	`, poolID)
+		SELECT state, COUNT(*), COUNT(NULLIF(instance_id, '')),
+			SUM(provider = ? AND (disabled = 0 OR state = 'busy'))
+		FROM runners WHERE pool_id = ? GROUP BY state
+	`, cmp.Or(provider, config.ProviderGitHub), poolID)
 	if err != nil {
 		return nil, err
 	}
@@ -488,7 +525,7 @@ func (s *Store) CountRunnersByState(poolID string) (map[string]StateCount, error
 	for rows.Next() {
 		var state string
 		var count StateCount
-		if err := rows.Scan(&state, &count.Total, &count.WithInstances); err != nil {
+		if err := rows.Scan(&state, &count.Total, &count.WithInstances, &count.ForJobs); err != nil {
 			return nil, err
 		}
 		counts[state] = count
@@ -523,11 +560,12 @@ func (s *Store) CountRunners() (map[RunnerGroup]int, error) {
 	return counts, rows.Err()
 }
 
-// CountActiveRunners counts runners that are not completed or failed, and failed
-// ones that still have an instance. An empty poolID counts runners across all pools.
+// CountActiveRunners counts runners that are not completed. Failed and terminating
+// ones only count while they have an instance. An empty poolID counts runners across
+// all pools.
 func (s *Store) CountActiveRunners(poolID string) (int, error) {
 	query := `SELECT COUNT(*) FROM runners WHERE state != 'completed'
-		AND (state != 'failed' OR COALESCE(instance_id, '') != '')`
+		AND (state NOT IN ('failed', 'terminating') OR COALESCE(instance_id, '') != '')`
 	args := []interface{}{}
 	if poolID != "" {
 		query += ` AND pool_id = ?`
@@ -541,12 +579,12 @@ func (s *Store) CountActiveRunners(poolID string) (int, error) {
 	return count, nil
 }
 
-// CountRunnersOf counts the runners of a provider, except failed ones whose
-// instance is gone.
+// CountRunnersOf counts the runners of a provider, except failed and terminating ones
+// whose instance is gone, so that they cannot have a job.
 func (s *Store) CountRunnersOf(provider string) (int, error) {
 	var count int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM runners WHERE provider = ?
-		AND (state != 'failed' OR COALESCE(instance_id, '') != '')`,
+		AND (state NOT IN ('failed', 'terminating') OR COALESCE(instance_id, '') != '')`,
 		cmp.Or(provider, config.ProviderGitHub)).Scan(&count)
 	return count, err
 }

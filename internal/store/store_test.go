@@ -337,12 +337,12 @@ func TestCountRunnersByState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	counts, err := s.CountRunnersByState("pool-1")
+	counts, err := s.CountRunnersByState("pool-1", "")
 	if err != nil {
 		t.Fatalf("Failed to count runners: %v", err)
 	}
 
-	want := map[string]StateCount{"pending": {Total: 1}, "running": {Total: 2, WithInstances: 1}, "idle": {Total: 1}}
+	want := map[string]StateCount{"pending": {Total: 1, ForJobs: 1}, "running": {Total: 2, WithInstances: 1, ForJobs: 2}, "idle": {Total: 1, ForJobs: 1}}
 	if !maps.Equal(counts, want) {
 		t.Errorf("Expected %v, got %v", want, counts)
 	}
@@ -1132,4 +1132,86 @@ func TestSettings(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
+}
+
+func TestRunnersForJobs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	createOldDatabase(t, path) // The busy runner r1 on GitHub
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	for id, provider := range map[string]string{"hub": "github", "tea": "gitea", "disabled": "gitea"} {
+		if err := s.CreateRunner(&Runner{ID: id, Name: id, PoolID: "p", BackendType: "b", Provider: provider, State: "idle", CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, disabled := range map[string]bool{"disabled": true, "r1": true, "tea": false} {
+		before, err := s.GetRunner(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetRunnerDisabled(id, disabled); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.GetRunner(id)
+		if err != nil || r.Disabled != disabled || !r.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("Expected disabled=%v and nothing else to change, got %+v, %v", disabled, r, err)
+		}
+		// Only that method changes it
+		before.Disabled = !disabled
+		if err := s.UpdateRunner(before); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := s.GetRunner(id); err != nil || r.Disabled != disabled {
+			t.Errorf("Expected disabled to stay %v, got %+v, %v", disabled, r, err)
+		}
+	}
+	for provider, want := range map[string]map[string]int{
+		"":       {"idle": 1, "busy": 1}, // GitHub
+		"github": {"idle": 1, "busy": 1},
+		"gitea":  {"idle": 1, "busy": 0},
+	} {
+		counts, err := s.CountRunnersByState("p", provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if counts["idle"].Total != 3 || counts["idle"].ForJobs != want["idle"] || counts["busy"].ForJobs != want["busy"] {
+			t.Errorf("Unexpected counts for %q: %+v", provider, counts)
+		}
+	}
+}
+
+func TestJobLookups(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	for _, runner := range []string{"a", "b", "c"} {
+		j := &Job{Provider: "gitea", GitHubJobID: 7, PoolID: "p", Status: "in_progress", QueuedAt: time.Now()}
+		if err := s.CreateJob(j); err != nil {
+			t.Fatal(err)
+		}
+		j.RunnerID = sql.NullString{String: runner, Valid: true}
+		j.CompletedAt = sql.NullTime{Time: time.Now(), Valid: runner == "c"}
+		if err := s.UpdateJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if j, err := s.GetJobOfRunner("gitea", 7, "a"); err != nil || j == nil || j.RunnerID.String != "a" {
+		t.Errorf("Expected the job of a, got %+v, %v", j, err)
+	}
+	if j, err := s.GetUnfinishedJob("gitea", 7); err != nil || j == nil || j.RunnerID.String != "b" {
+		t.Errorf("Expected the job of b, got %+v, %v", j, err)
+	}
+	for _, provider := range []string{"", "github"} {
+		if j, err := s.GetJobOfRunner(provider, 7, "a"); err != nil || j != nil {
+			t.Errorf("Expected no job on GitHub, got %+v, %v", j, err)
+		}
+		if j, err := s.GetUnfinishedJob(provider, 7); err != nil || j != nil {
+			t.Errorf("Expected no job on GitHub, got %+v, %v", j, err)
+		}
+	}
 }

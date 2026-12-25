@@ -42,7 +42,7 @@ func setupManagerTest(t *testing.T) (*Manager, *store.Store) {
 
 	log := logging.New("debug")
 	poolMgr := pool.NewManager(pools, s, log)
-	m := NewManager(s, nil, nil, poolMgr, Options{}, log)
+	m := NewManager(s, nil, Providers{}, poolMgr, Options{}, log)
 
 	return m, s
 }

@@ -280,6 +280,20 @@ func TestScaleSetPrune_DisabledPool(t *testing.T) {
 	}
 }
 
+// A pool that moved to Gitea leaves its scale set behind, although a Gitea pool has
+// the same labels now.
+func TestScaleSetPrune_MovedPool(t *testing.T) {
+	cfg := *pruneConfig
+	cfg.Pools = []config.PoolConfig{{Name: "p1", Provider: config.ProviderGitea, Labels: []string{"Linux", "x64"}}}
+	api := &fakeScaleSets{sets: []scaleset.RunnerScaleSet{testSet(1, usedScaleSet, &numbers{})}}
+	if err := (pruner{api: api, in: strings.NewReader(""), out: &bytes.Buffer{}, yes: true}).run(context.Background(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.deleted) != 1 {
+		t.Errorf("Expected the scale set to be deleted, got %v", api.deleted)
+	}
+}
+
 func TestScaleSetPrune_Config(t *testing.T) {
 	isolate(t)
 	const github = "github: {app_id: 1, installation_id: 2, private_key: k, scope: {type: organization, name: o}}\n"

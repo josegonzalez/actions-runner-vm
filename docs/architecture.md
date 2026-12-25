@@ -89,7 +89,7 @@ On backends with cloning, runners with the same image and setup share a base. It
 | `registering` | Registered on GitHub, and starting. |
 | `idle` | Ready for a job. |
 | `busy` | Running a job. |
-| `terminating` | Being deleted. Still counts towards the limits. |
+| `terminating` | Being deleted. Counts towards the limits until its instance is gone. |
 | `failed` | Could not be provisioned. Counts towards the limits until its instance is deleted, which usually happens at once. |
 
 `draining` and `completed` also exist in the code, but are not used.
@@ -113,6 +113,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 - Idle and busy runners that GitHub no longer knows are deleted. A runner unregisters after its job, so these are done.
 - The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
 - If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart.
+- If the instance is gone, but GitHub cannot be reached to remove the runner there, the runner stays `terminating` and arvm tries again every five minutes, for up to a day. It no longer counts towards the limits.
 
 Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. Each attempt may take 5 minutes, and counts as failed after that. An instance that is still being created is deleted as soon as it runs, or once its creation has ended.
 

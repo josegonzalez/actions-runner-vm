@@ -30,17 +30,13 @@ type removal struct {
 	answer types.Removal // Set before done is closed. Empty after an error
 }
 
-// provider returns the client of a runner's provider, or nil if there is none.
-func (m *Manager) provider(r *store.Runner) GitHubClient {
-	if r.Provider != config.ProviderGitHub {
-		return nil
-	}
-	return m.ghClient
-}
-
-// askProvider asks a runner's provider to remove it unless it has a job.
+// askProvider asks a runner's provider to remove it unless it has a job. Without an
+// instance it cannot have one.
 func (m *Manager) askProvider(ctx context.Context, r *store.Runner) (types.Removal, error) {
-	if p := m.provider(r); p != nil {
+	if p := m.provider(r.Provider); p != nil {
+		if r.InstanceID.String == "" {
+			return p.Deregister(ctx, r.Name, r.GitHubRunnerID.Int64)
+		}
 		return p.RemoveUnlessBusy(ctx, r.Name, r.GitHubRunnerID.Int64)
 	}
 	// A terminating runner is deleted in any case, so there is no need to ask.
@@ -98,9 +94,23 @@ func (m *Manager) markRemoval(id string, wanted func(r *store.Runner) bool) (r *
 	if r == nil || !wanted(r) {
 		return nil, nil, nil, nil
 	}
+	if m.disablesFirst(r) && !r.Disabled {
+		// Before it is asked, in case arvm stops before there is an answer
+		if err := m.store.SetRunnerDisabled(id, true); err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to save runner %s: %w", id, err)
+		}
+		r.Disabled = true
+	}
 	own = &removal{done: make(chan struct{})}
 	m.removals[id] = own
 	return r, own, nil, nil
+}
+
+// disablesFirst reports whether asking about a runner disables it, which can take
+// minutes.
+func (m *Manager) disablesFirst(r *store.Runner) bool {
+	p := m.provider(r.Provider)
+	return p != nil && p.disables() && r.InstanceID.String != ""
 }
 
 // endRemoval applies an answer to a runner, if it still has a record, and then
@@ -111,6 +121,13 @@ func (m *Manager) endRemoval(id string, own *removal, answer types.Removal, appl
 	if r, err := m.store.GetRunner(id); err != nil {
 		m.log.Error().Err(err).Str("runner", id).Msg("Failed to load runner")
 	} else if r != nil {
+		if answer == types.RemovalHasJob && r.Disabled {
+			// It counts as a runner for that job
+			if err := m.store.SetRunnerDisabled(id, false); err != nil {
+				m.log.Error().Err(err).Str("runner", id).Msg("Failed to save runner")
+			}
+			r.Disabled = false
+		}
 		apply(r)
 	}
 	own.answer = answer
@@ -118,9 +135,13 @@ func (m *Manager) endRemoval(id string, own *removal, answer types.Removal, appl
 	close(own.done)
 }
 
+// deregisterLimit is how long arvm keeps the record of a runner whose instance is
+// gone, but whose provider cannot be asked to remove the registration.
+const deregisterLimit = 24 * time.Hour
+
 // deregister removes a runner whose instance is gone from its provider. If that
 // is already being done, it waits, so that no registration is left behind. It
-// only returns an error if ctx ended.
+// returns an error if ctx ended, or if arvm has to try again later.
 func (m *Manager) deregister(ctx context.Context, r *store.Runner) error {
 	if r.GitHubRunnerID.Int64 == 0 {
 		return nil
@@ -148,9 +169,20 @@ func (m *Manager) deregister(ctx context.Context, r *store.Runner) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err != nil {
-		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to deregister runner")
+	return m.deregistered(r, err)
+}
+
+// deregistered decides what an error of removing the registration of a runner
+// without an instance means. It returns an error if arvm has to try again later. That
+// wraps ErrDeleting, since the runner is still being deleted.
+func (m *Manager) deregistered(r *store.Runner, err error) error {
+	if err == nil {
+		return nil
 	}
+	if isOutage(err) && m.now().Sub(r.CompletedAt.Time) < deregisterLimit {
+		return fmt.Errorf("%w: its instance is gone, but its registration could not be removed yet: %w", ErrDeleting, err)
+	}
+	m.log.Error().Err(err).Str("runner", r.ID).Str("name", r.Name).Msg("Failed to deregister runner, so it may stay registered")
 	return nil
 }
 

@@ -31,7 +31,7 @@ func setupLogsWith(t *testing.T, change func(*config.APIConfig)) (*Server, *stor
 	t.Cleanup(func() { s.Close() })
 
 	b := &backendtest.Fake{}
-	srv.runnerMgr = runner.NewManager(s, b.Backends(), nil, srv.poolMgr, runner.Options{
+	srv.runnerMgr = runner.NewManager(s, b.Backends(), runner.Providers{}, srv.poolMgr, runner.Options{
 		FollowInterval: time.Millisecond,
 		LogTimeout:     time.Minute,
 	}, srv.log)

@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -44,7 +43,7 @@ echo "$start"
 if [ "$size" -gt "$start" ]; then tail -c "+$((start + 1))" "$1" | head -c "$((size - start))"; fi
 `
 
-// output is a part of what the Actions runner printed. Cleaning it does not
+// output is a part of what the runner printed. Cleaning it does not
 // change its length, so positions in the text match those in the instance.
 type output struct {
 	start int64 // Position of the text
@@ -72,7 +71,7 @@ func hasOutput(r *store.Runner) bool {
 // there is one can be trusted.
 func (m *Manager) readOutput(ctx context.Context, r *store.Runner, position int64) (output, error) {
 	// Deleting the runner forgets its JIT config
-	jitConfig := m.jitConfig(r.ID)
+	secrets := m.secrets(r.ID)
 
 	b, err := m.backends.Get(r.BackendType)
 	if err != nil {
@@ -87,7 +86,7 @@ func (m *Manager) readOutput(ctx context.Context, r *store.Runner, position int6
 		return output{}, err
 	}
 	if result.ExitCode != 0 {
-		return output{}, fmt.Errorf("exit code %d: %s", result.ExitCode, cleanOutput(result.Stderr, jitConfig))
+		return output{}, fmt.Errorf("exit code %d: %s", result.ExitCode, cleanOutput(result.Stderr, secrets...))
 	}
 
 	header, text, _ := strings.Cut(result.Stdout, "\n")
@@ -96,7 +95,7 @@ func (m *Manager) readOutput(ctx context.Context, r *store.Runner, position int6
 		return output{}, errors.New("unexpected answer from the instance")
 	}
 
-	o := output{start: start, text: cleanOutput(text, jitConfig)}
+	o := output{start: start, text: cleanOutput(text, secrets...)}
 	if start > position {
 		// Starts within a line
 		o.text = dropPartialLine(o.text)
@@ -167,7 +166,7 @@ func (m *Manager) addLog(runnerID, level, text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	text = cleanOutput(text, m.jitConfig(runnerID))
+	text = cleanOutput(text, m.secrets(runnerID)...)
 	size := len(text)
 	if size > maxLogBytes {
 		text = dropPartialLine(text[size-maxLogBytes:])
@@ -177,11 +176,13 @@ func (m *Manager) addLog(runnerID, level, text string) {
 	}
 }
 
-func (m *Manager) jitConfig(runnerID string) string {
+// secrets returns the JIT config of a runner and its secret parts, if arvm was not
+// restarted since.
+func (m *Manager) secrets(runnerID string) []string {
 	if v, ok := m.jitConfigs.Load(runnerID); ok {
-		return v.(string)
+		return v.(func() []string)()
 	}
-	return ""
+	return nil
 }
 
 // GetLogs returns the logs of a runner, or ErrNotFound. It reads the output of
@@ -354,19 +355,54 @@ func dropPartialLine(text string) string {
 // names of hidden files, so it starts with {".
 var jitConfigRe = regexp.MustCompile(`eyIu[A-Za-z0-9+/_-]{20,}={0,2}`)
 
-// cleanOutput makes text from an instance safe to store and to print in a
-// terminal. It hides the JIT config, and replaces invalid UTF-8 and control
-// characters, which include escape sequences. The length stays the same.
-func cleanOutput(text, jitConfig string) string {
-	mask := func(secret []byte) []byte { return bytes.Repeat([]byte("*"), len(secret)) }
-	data := jitConfigRe.ReplaceAllFunc([]byte(text), mask)
-	if jitConfig != "" {
-		data = bytes.ReplaceAll(data, []byte(jitConfig), mask([]byte(jitConfig)))
-		// The end may be missing if it was still being written
-		for n := len(jitConfig) - 1; n >= 8; n-- {
-			if bytes.HasSuffix(data, []byte(jitConfig[:n])) {
-				data = append(data[:len(data)-n], mask([]byte(jitConfig[:n]))...)
+// giteaTokenRe matches the token in a .runner file, for the same reason. Bare tokens
+// look like commit hashes, so only the whole field counts. The end may be missing if
+// it was still being written. The quotes can be escaped, as in a printed string.
+var giteaTokenRe = regexp.MustCompile(`\\*"token\\*"\s*:\s*\\*"([0-9A-Fa-f]{40,}|[0-9A-Fa-f]+$)`)
+
+// secretRanges returns the start and end of each secret in a text, which can overlap.
+// All are looked up in the original text, so that one cannot hide another.
+func secretRanges(text string, secrets []string) [][2]int {
+	var ranges [][2]int
+	for _, match := range jitConfigRe.FindAllStringIndex(text, -1) {
+		ranges = append(ranges, [2]int{match[0], match[1]})
+	}
+	for _, match := range giteaTokenRe.FindAllStringSubmatchIndex(text, -1) {
+		ranges = append(ranges, [2]int{match[2], match[3]})
+	}
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		for start := 0; ; {
+			i := strings.Index(text[start:], secret)
+			if i < 0 {
 				break
+			}
+			start += i + len(secret)
+			ranges = append(ranges, [2]int{start - len(secret), start})
+		}
+		// The end may be missing if it was still being written
+		for n := min(len(secret)-1, len(text)); n >= 8; n-- {
+			if strings.HasSuffix(text, secret[:n]) {
+				ranges = append(ranges, [2]int{len(text) - n, len(text)})
+				break
+			}
+		}
+	}
+	return ranges
+}
+
+// cleanOutput makes text from an instance safe to store and to print in a
+// terminal. It hides the secrets, and replaces invalid UTF-8 and control
+// characters, which include escape sequences. The length and the lines stay the
+// same.
+func cleanOutput(text string, secrets ...string) string {
+	data := []byte(text)
+	for _, r := range secretRanges(text, secrets) {
+		for i := r[0]; i < r[1]; i++ {
+			if data[i] != '\n' {
+				data[i] = '*'
 			}
 		}
 	}

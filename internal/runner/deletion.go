@@ -150,10 +150,14 @@ func (m *Manager) runDeletion(ctx context.Context, r *store.Runner, d *deletion,
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err == nil {
+	switch {
+	case err == nil:
 		if err = m.forget(r.ID); err == nil {
 			m.log.Info().Str("runner", r.ID).Msg("Runner deleted")
 		}
+	case ctx.Err() == nil:
+		m.log.Warn().Err(err).Str("runner", r.ID).Msg("Keeping the record of a runner to remove its registration later")
+		m.save(current) // The next attempt is due some time after this one
 	}
 	m.endDeletion(r.ID, d, err)
 }
@@ -243,8 +247,12 @@ func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, e
 		return nil, false
 	}
 	delete(m.mayAppear, id)
-	if r.InstanceID.Valid {
+	since := r.State == string(StateTerminating) && !r.CompletedAt.Valid
+	if r.InstanceID.Valid || since {
 		r.InstanceID = sql.NullString{}
+		if since {
+			r.CompletedAt = sql.NullTime{Time: m.now(), Valid: true}
+		}
 		if err := m.store.UpdateRunner(r); err != nil {
 			m.endDeletion(id, d, fmt.Errorf("failed to save runner %s: %w", id, err))
 			return nil, false
@@ -275,6 +283,7 @@ func (m *Manager) forget(id string) error {
 	delete(m.interrupted, id)
 	delete(m.warned, id)
 	delete(m.mayAppear, id)
+	delete(m.offline, id)
 	return nil
 }
 

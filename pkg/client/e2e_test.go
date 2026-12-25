@@ -246,7 +246,7 @@ func TestEndToEnd(t *testing.T) {
 	}, s, log)
 	fake := &backendtest.Fake{}
 	started := make(chan string, 1)
-	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(&e2eBackend{Fake: fake, runners: started}, m)}, ghClient, poolMgr, runner.Options{
+	runnerMgr := runner.NewManager(s, e2eBackends{backend.Instrument(&e2eBackend{Fake: fake, runners: started}, m)}, runner.Providers{GitHub: ghClient}, poolMgr, runner.Options{
 		FollowInterval: 5 * time.Millisecond,
 		BaseMaxAges:    map[string]time.Duration{"test-backend": 7 * duration.Day},
 		Metrics:        m,

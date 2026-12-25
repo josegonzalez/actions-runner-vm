@@ -108,7 +108,7 @@ It starts the dashboard with sample data, which needs no backend or GitHub App, 
 
 ## Actions runner version
 
-arvm installs the version named in `internal/runner/version/Dockerfile`. That file is never built. It exists because Dependabot can update image tags, and checks this one every week.
+arvm installs the version named in `internal/runner/version/Dockerfile`. That file is never built. It exists because Dependabot can update image tags, and checks this one every week. `internal/runner/version/gitea/Dockerfile` does the same for gitea-runner, which arvm cannot be configured to use yet.
 
 ## Releasing
 

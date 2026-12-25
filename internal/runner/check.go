@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -19,9 +20,14 @@ const reconcileGrace = 2 * time.Minute
 // Other runners wait for the next round then, since each request could take long.
 type outage map[string]error
 
+// isOutage reports whether other requests to the provider would fail like this one.
+func isOutage(err error) bool {
+	return errors.Is(err, types.ErrProviderUnavailable) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // noteFailure records the error of a request about a runner, which may be nil.
 func (m *Manager) noteFailure(down outage, r *store.Runner, err error) {
-	if errors.Is(err, types.ErrProviderUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+	if isOutage(err) {
 		down[r.Provider] = err
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -40,9 +46,25 @@ func (m *Manager) check(ctx context.Context) {
 		case StateTerminating, StateFailed:
 			m.checkStale(ctx, r, down)
 		default:
-			m.reconcile(ctx, r, down)
+			m.checkRunning(ctx, r, down)
 		}
 	}
+}
+
+// ask asks a provider about a runner like removeUnlessBusy, unless something else
+// does already. An answer that can take minutes does not hold up the round of checks.
+// All that need one in the same round are asked together.
+func (m *Manager) ask(ctx context.Context, r *store.Runner, down outage, wanted func(r *store.Runner) bool, apply func(r *store.Runner, answer types.Removal, err error)) {
+	if m.disablesFirst(r) {
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			_, _ = m.removeUnlessBusy(ctx, r.ID, false, wanted, apply)
+		}()
+		return
+	}
+	_, err := m.removeUnlessBusy(ctx, r.ID, false, wanted, apply)
+	m.noteFailure(down, r, err)
 }
 
 // listToCheck returns the runners that need checks. It starts after the one
@@ -103,7 +125,7 @@ func (m *Manager) checkInterrupted(ctx context.Context, r *store.Runner, down ou
 	if m.skipped(ctx, r, down, registering) {
 		return
 	}
-	_, err := m.removeUnlessBusy(ctx, r.ID, false, registering, func(r *store.Runner, answer types.Removal, err error) {
+	m.ask(ctx, r, down, registering, func(r *store.Runner, answer types.Removal, err error) {
 		switch {
 		case err != nil:
 			m.warnKept(r, err)
@@ -116,7 +138,6 @@ func (m *Manager) checkInterrupted(ctx context.Context, r *store.Runner, down ou
 			m.keepIdle(r, answer)
 		}
 	})
-	m.noteFailure(down, r, err)
 }
 
 // keepIdle marks a registered runner whose setup did not finish as idle, since it
@@ -135,8 +156,12 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 	due := func(r *store.Runner) bool {
 		return r.State == state && m.deletions[r.ID] == nil && m.now().Sub(r.UpdatedAt) > retryDelay
 	}
-	if r.InstanceID.String == "" || r.GitHubRunnerID.Int64 == 0 {
+	if r.GitHubRunnerID.Int64 == 0 || (r.InstanceID.String == "" && state == string(StateFailed)) {
 		m.cleanupUnregistered(r.ID, due)
+		return
+	}
+	if r.InstanceID.String == "" {
+		m.retryDeregister(ctx, r, down, due)
 		return
 	}
 	if m.skipped(ctx, r, down, due) {
@@ -144,7 +169,7 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 	}
 
 	// The first attempt may have failed long ago, so ask again
-	_, err := m.removeUnlessBusy(ctx, r.ID, false, due, func(r *store.Runner, answer types.Removal, err error) {
+	m.ask(ctx, r, down, due, func(r *store.Runner, answer types.Removal, err error) {
 		if answer.Gone() {
 			m.startDeletion(r, true)
 			return
@@ -155,11 +180,26 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 		m.warnKept(r, err)
 		m.save(r)
 	})
-	m.noteFailure(down, r, err)
 }
 
-// cleanupUnregistered deletes a runner that has no instance or was never
-// registered, so that it cannot have a job.
+// retryDeregister tries again to remove the registration of a runner whose instance
+// is gone, and forgets the runner then.
+func (m *Manager) retryDeregister(ctx context.Context, r *store.Runner, down outage, due func(r *store.Runner) bool) {
+	if down[r.Provider] != nil || ctx.Err() != nil {
+		return
+	}
+	m.ask(ctx, r, down, due, func(r *store.Runner, _ types.Removal, err error) {
+		if err := m.deregistered(r, err); err != nil {
+			m.log.Debug().Err(err).Str("runner", r.ID).Msg("Trying again later")
+			m.save(r)
+			return
+		}
+		m.startDeletion(r, true)
+	})
+}
+
+// cleanupUnregistered deletes a runner that was never registered, or one that failed
+// and has no instance, so that it cannot have a job.
 func (m *Manager) cleanupUnregistered(id string, due func(r *store.Runner) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -176,28 +216,145 @@ func (m *Manager) cleanupUnregistered(id string, due func(r *store.Runner) bool)
 	}
 }
 
-// reconcile deletes an idle or busy runner that its provider no longer knows. A
-// runner unregisters after its job, so it is done but its completion message was
-// missed.
-func (m *Manager) reconcile(ctx context.Context, r *store.Runner, down outage) {
-	p := m.provider(r)
-	if p == nil || down[r.Provider] != nil || ctx.Err() != nil || !m.settled(r) {
-		return
+// checkRunning checks an idle or busy runner.
+func (m *Manager) checkRunning(ctx context.Context, r *store.Runner, down outage) {
+	switch idle := r.State == string(StateIdle); {
+	case idle && (m.moved(r) || r.Disabled):
+		// A disabled one gets no jobs, but had no answer yet
+		m.removeIdle(ctx, r, down)
+	case m.provider(r.Provider) == nil:
+		m.keepBusy(r)
+	default:
+		m.reconcile(ctx, r, down)
 	}
-	exists, err := bounded(ctx, m.requestTimeout, func(ctx context.Context) (bool, error) {
-		return p.RunnerExists(ctx, r.Name)
-	})
-	m.noteFailure(down, r, err)
+}
+
+// moved reports whether a runner's provider is not the one of its pool any more, or
+// not in the configuration, so that the pool has no use for the runner.
+func (m *Manager) moved(r *store.Runner) bool {
+	if m.provider(r.Provider) == nil {
+		return true
+	}
+	p := m.poolMgr.Get(r.PoolID)
+	return p != nil && p.Config.Provider != r.Provider
+}
+
+// RemoveMoved deletes idle runners whose pool now has another provider, as every
+// round of checks does. Call it between Start and listening for jobs, so that new
+// runners find room. It takes about as long as one request may at most. The runners
+// that are left, and those whose provider needs longer, are checked in the background.
+func (m *Manager) RemoveMoved(ctx context.Context) {
+	runners, err := m.store.ListRunners("", string(StateIdle))
 	if err != nil {
-		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to look up runner on GitHub")
+		m.log.Error().Err(err).Msg("Failed to list idle runners")
 		return
 	}
-	if exists {
+	limited, cancel := context.WithTimeout(ctx, m.requestTimeout)
+	defer cancel()
+	down := outage{}
+	for _, r := range runners {
+		if !m.moved(r) || m.skipped(limited, r, down, isIdle) {
+			continue
+		}
+		if m.disablesFirst(r) {
+			m.removeIdle(ctx, r, down)
+			continue
+		}
+		// The first round of checks may ask about it already
+		_, err := m.removeUnlessBusy(limited, r.ID, true, isIdle, m.idleAnswer)
+		m.noteFailure(down, r, err)
+	}
+}
+
+func isIdle(r *store.Runner) bool { return r.State == string(StateIdle) }
+
+// removeIdle deletes an idle runner unless it has a job.
+func (m *Manager) removeIdle(ctx context.Context, r *store.Runner, down outage) {
+	if !m.skipped(ctx, r, down, isIdle) {
+		m.ask(ctx, r, down, isIdle, m.idleAnswer)
+	}
+}
+
+// idleAnswer applies an answer to an idle runner that is not needed. The caller holds
+// the mutex.
+func (m *Manager) idleAnswer(r *store.Runner, answer types.Removal, err error) {
+	switch {
+	case err != nil:
+		m.warnKept(r, err)
+		return
+	case answer == types.RemovalHasJob, answer == types.RemovalUnknown && !m.settled(r):
+		// The messages about the job arrive soon
 		return
 	}
-	if err := m.deleteUnknown(r.ID); err != nil {
+	m.log.Info().Str("runner", r.ID).Str("answer", string(answer)).Msg("Deleting idle runner that is not needed")
+	if _, err := m.terminate(r, true); err != nil {
 		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
 	}
+}
+
+// keepBusy warns about a busy runner whose provider is not in the configuration, so
+// that arvm does not notice when its job ends.
+func (m *Manager) keepBusy(r *store.Runner) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, err := m.store.GetRunner(r.ID)
+	if err != nil {
+		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to load runner")
+	} else if current != nil && current.State == string(StateBusy) {
+		m.warnKept(current, errNoProvider)
+	}
+}
+
+// reconcile deletes an idle or busy runner that its provider no longer knows. A
+// runner unregisters after its job, so it is done but its completion message was
+// missed. It also deletes an idle runner that is not connected in two checks in a
+// row, for example since its host was restarted, unless it has a job.
+func (m *Manager) reconcile(ctx context.Context, r *store.Runner, down outage) {
+	wasOffline := m.setOffline(r.ID, false)
+	if down[r.Provider] != nil || ctx.Err() != nil || !m.settled(r) {
+		return
+	}
+	type status struct{ exists, online bool }
+	p := m.provider(r.Provider)
+	found, err := bounded(ctx, m.requestTimeout, func(ctx context.Context) (status, error) {
+		exists, online, err := p.RunnerExists(ctx, r.Name, r.GitHubRunnerID.Int64)
+		return status{exists, online}, err
+	})
+	m.noteFailure(down, r, err)
+	switch {
+	case err != nil:
+		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to look up runner at " + providerTitle(r.Provider))
+	case !found.exists:
+		if err := m.deleteUnknown(r.ID); err != nil {
+			m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
+		}
+	case found.online || r.State != string(StateIdle):
+	case !wasOffline:
+		m.setOffline(r.ID, true)
+	default:
+		m.log.Info().Str("runner", r.ID).Msg("Checking whether an idle runner that is offline can be deleted")
+		m.removeIdle(ctx, r, down)
+	}
+}
+
+// setOffline notes whether a runner is offline, and returns what was noted before.
+func (m *Manager) setOffline(id string, offline bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before := m.offline[id]
+	if offline {
+		m.offline[id] = true
+	} else {
+		delete(m.offline, id)
+	}
+	return before
+}
+
+func providerTitle(provider string) string {
+	if provider == config.ProviderGitea {
+		return "Gitea"
+	}
+	return "GitHub"
 }
 
 // settled reports whether a runner is idle or busy, and has been for a while.
@@ -214,7 +371,7 @@ func (m *Manager) deleteUnknown(id string) error {
 	if err != nil || r == nil || !m.settled(r) {
 		return err
 	}
-	m.log.Info().Str("runner", id).Msg("Deleting runner that GitHub no longer knows")
+	m.log.Info().Str("runner", id).Msg("Deleting runner that " + providerTitle(r.Provider) + " no longer knows")
 	_, err = m.terminate(r, true)
 	return err
 }

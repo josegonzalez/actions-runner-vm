@@ -3,6 +3,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -295,7 +298,7 @@ func newBaseTest(t *testing.T, opts baseOptions) *baseTest {
 		clock: time.Date(2026, 12, 25, 11, 34, 0, 0, time.UTC),
 	}
 	log := logging.NewWithOutput("debug", bt.log)
-	bt.m = NewManager(s, bt.b, &fakeGitHub{known: map[string]bool{}}, pool.NewManager(opts.pools, s, log), Options{
+	bt.m = NewManager(s, bt.b, Providers{GitHub: &fakeGitHub{known: map[string]bool{}}}, pool.NewManager(opts.pools, s, log), Options{
 		RunnerVersion:        "9.9.9",
 		ProvisionConcurrency: opts.concurrency,
 		BaseMaxAges:          opts.maxAges,
@@ -548,7 +551,7 @@ func TestBase_CompletedWhileChoosing(t *testing.T) {
 	b, _ := bt.b.Get("b1")
 	built := bt.m.bases.built(bt.hash("p1"))
 	bt.run("p1")
-	if err := bt.m.bases.wait(context.Background(), b, "b1", bt.hash("p1"), "r", bt.now(), built, spec); err != nil {
+	if err := bt.m.bases.wait(context.Background(), b, "b1", bt.hash("p1"), "r", bt.now(), built, baseSpec{InstanceSpec: spec}); err != nil {
 		t.Fatal(err)
 	}
 	bt.m.wg.Wait()
@@ -778,7 +781,7 @@ func TestBase_Hash(t *testing.T) {
 		if change != nil {
 			change(&spec)
 		}
-		h, err := (&bases{m: &Manager{runnerVersion: version}}).hash(b, spec)
+		h, err := (&bases{m: &Manager{runnerVersion: version}}).hash(b, baseSpec{InstanceSpec: spec})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1351,7 +1354,7 @@ func TestBase_RestartWhileCloning(t *testing.T) {
 	if err := bt.s.UpdateRunner(r); err != nil {
 		t.Fatal(err)
 	}
-	restarted := NewManager(bt.s, bt.b, bt.m.ghClient, bt.m.poolMgr, Options{RunnerVersion: "9.9.9", BaseMaxAges: bt.m.bases.maxAges}, bt.m.log)
+	restarted := NewManager(bt.s, bt.b, Providers{GitHub: bt.m.ghClient}, bt.m.poolMgr, Options{RunnerVersion: "9.9.9", BaseMaxAges: bt.m.bases.maxAges}, bt.m.log)
 	if err := restarted.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -1534,5 +1537,126 @@ func TestBase_RebuildKeepsOtherBases(t *testing.T) {
 	bt.want([]string{"delete"}, "delete "+old)
 	if !bt.b.has(other) || !bt.b.has(bt.base(0)) {
 		t.Error("Expected the new base and that of another pool to be kept")
+	}
+}
+
+func TestBase_Providers(t *testing.T) {
+	onGitea := clonePool("p2", "b1")
+	onGitea.Provider = config.ProviderGitea
+	newTest := func(t *testing.T) *baseTest {
+		bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{clonePool("p1", "b1"), onGitea}})
+		bt.m.giteaRunnerVersion = bt.m.runnerVersion
+		return bt
+	}
+
+	t.Run("hash", func(t *testing.T) {
+		bt := newTest(t)
+		hub, tea := bt.hash("p1"), bt.hash("p2")
+		if hub == tea {
+			t.Error("Expected different bases although the versions are the same")
+		}
+		bt.m.giteaRunnerVersion = "6.6.7"
+		if bt.hash("p1") != hub || bt.hash("p2") == tea {
+			t.Error("Expected the version of gitea-runner to only change its own bases")
+		}
+		// Bases from before there were providers must still be used
+		b, _ := bt.b.Get("b1")
+		key, err := b.(types.Cloner).BaseKey(instanceSpec("", clonePool("p1", "b1")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal([]any{key, false, "9.9.9"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum := sha256.Sum256(data); hex.EncodeToString(sum[:])[:12] != hub {
+			t.Error("Expected the hash of GitHub's bases not to change")
+		}
+	})
+	t.Run("startup", func(t *testing.T) {
+		bt := newTest(t)
+		names := []string{"arvm.base." + bt.hash("p1") + ".202612250000", "arvm.base." + bt.hash("p2") + ".202612250000"}
+		bt.b.add(names...)
+		if err := bt.m.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer bt.m.Stop()
+		for _, name := range names {
+			if !bt.b.has(name) {
+				t.Errorf("Expected %s to be kept", name)
+			}
+		}
+	})
+	t.Run("first Gitea runner", func(t *testing.T) {
+		bt := newTest(t)
+		if r := bt.run("p2"); r.State != StateIdle {
+			t.Errorf("Unexpected runner: %+v", r)
+		}
+		calls := bt.b.recorded("clone ", "register")
+		if len(calls) != 2 || !strings.HasPrefix(calls[0], "clone") || !strings.HasPrefix(calls[1], "register") {
+			t.Errorf("Expected one registration after cloning, got %q", calls)
+		}
+	})
+}
+
+// runGiteaInstall runs the script with commands that stand in for those of an
+// instance. It returns what was downloaded and the version that is installed then.
+func runGiteaInstall(t *testing.T, installed, checksum string, args ...string) (urls, version string, err error) {
+	t.Helper()
+	home, bin := t.TempDir(), t.TempDir()
+	runner := func(version string) string { return "#!/bin/sh\necho gitea-runner version v" + version + "\n" }
+	if installed != "" {
+		writeScript(t, filepath.Join(home, "gitea-runner/gitea-runner"), "echo gitea-runner version v"+installed)
+	}
+	build := filepath.Join(home, "build")
+	if err := os.WriteFile(build, []byte(runner("6.6.6")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if checksum == "" {
+		sum := sha256.Sum256([]byte(runner("6.6.6")))
+		checksum = hex.EncodeToString(sum[:]) + "  gitea-runner-6.6.6-linux-amd64\n"
+	}
+	if err := os.WriteFile(build+".sha256", []byte(checksum), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, filepath.Join(bin, "uname"), "echo x86_64")
+	writeScript(t, filepath.Join(bin, "curl"), `echo "$4" >>"`+home+`/urls"
+case "$4" in *.sha256) cp "`+build+`.sha256" "$3" ;; *) cp "`+build+`" "$3" ;; esac`)
+
+	script := strings.ReplaceAll(giteaInstallScript, "/home/runner", home)
+	cmd := exec.Command("bash", append([]string{"-c", script, "install"}, args...)...)
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin:/sbin"}
+	err = cmd.Run()
+	data, _ := os.ReadFile(filepath.Join(home, "urls"))
+	output, _ := exec.Command(filepath.Join(home, "gitea-runner/gitea-runner"), "--version").Output()
+	return string(data), strings.TrimPrefix(strings.TrimSpace(string(output)), "gitea-runner version v"), err
+}
+
+func TestGiteaInstallScript(t *testing.T) {
+	const url = "https://dl.gitea.com/gitea-runner/6.6.6/gitea-runner-6.6.6-linux-amd64\n"
+	const downloads = url + "https://dl.gitea.com/gitea-runner/6.6.6/gitea-runner-6.6.6-linux-amd64.sha256\n"
+	sum := sha256.Sum256([]byte("#!/bin/sh\necho gitea-runner version v6.6.6\n"))
+	for _, tt := range []struct {
+		name, installed, checksum string
+		urls, version             string
+		fails                     bool
+	}{
+		{"new", "", "", downloads, "6.6.6", false},
+		{"installed", "6.6.6", "", "", "6.6.6", false},
+		{"other version installed", "6.6.5", "", downloads, "6.6.6", false},
+		{"checksum without a newline", "", hex.EncodeToString(sum[:]), downloads, "6.6.6", false},
+		{"wrong checksum", "", strings.Repeat("0", 64) + "  x\n", downloads, "", true},
+		{"wrong checksum with other version", "6.6.5", strings.Repeat("0", 64) + "  x\n", downloads, "6.6.5", true},
+		{"no checksum", "", "\n", downloads, "", true},
+		{"error page", "", "<html>not found</html>\n", downloads, "", true},
+	} {
+		for _, args := range [][]string{{"6.6.6"}, {"6.6.6", "strict"}} {
+			t.Run(fmt.Sprintf("%s, %d arguments", tt.name, len(args)), func(t *testing.T) {
+				urls, version, err := runGiteaInstall(t, tt.installed, tt.checksum, args...)
+				if urls != tt.urls || version != tt.version || (err != nil) != tt.fails {
+					t.Errorf("Expected %q, version %q and fails=%v, got %q, %q and %v", tt.urls, tt.version, tt.fails, urls, version, err)
+				}
+			})
+		}
 	}
 }

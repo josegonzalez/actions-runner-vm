@@ -99,7 +99,7 @@ func serveTokens(t *testing.T) *store.Store {
 
 	log := logging.New("error")
 	poolMgr := pool.NewManager(nil, s, log)
-	runnerMgr := runner.NewManager(s, nil, nil, poolMgr, runner.Options{}, log)
+	runnerMgr := runner.NewManager(s, nil, runner.Providers{}, poolMgr, runner.Options{}, log)
 	server := httptest.NewServer(api.NewServer(config.APIConfig{Auth: config.AuthConfig{Mode: "required"}}, s, runnerMgr, poolMgr, dispatcher.New(1, runnerMgr, poolMgr, log), metrics.New(), log).Handler())
 	t.Cleanup(server.Close)
 

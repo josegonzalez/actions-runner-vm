@@ -4,6 +4,7 @@ package pool
 import (
 	"cmp"
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -200,6 +201,13 @@ func (m *Manager) Groups() []Group {
 	return groups
 }
 
+// GroupsOf returns the groups whose pools use a provider, sorted by key.
+func (m *Manager) GroupsOf(provider string) []Group {
+	return slices.DeleteFunc(m.Groups(), func(g Group) bool {
+		return cmp.Or(g.Provider, config.ProviderGitHub) != provider
+	})
+}
+
 // EnabledConfigs returns the configuration of the group's enabled pools.
 func (m *Manager) EnabledConfigs(g Group) []config.PoolConfig {
 	m.mu.RLock()
@@ -262,27 +270,44 @@ func (m *Manager) BackingOff(name string) bool {
 
 // Usage counts the runners of a pool.
 type Usage struct {
-	Serving int // Can run a job now or soon, or are running one
-	Active  int // Serving runners plus others that still have an instance
+	Serving int // Can run a job of the pool now or soon, or are running one
+	Active  int // Serving runners plus others that take up room on the host
 }
 
 // GetUsage returns the runner counts of a pool.
 func (m *Manager) GetUsage(name string) (Usage, error) {
-	counts, err := m.store.CountRunnersByState(name)
+	counts, err := m.store.CountRunnersByState(name, m.provider(name))
 	if err != nil {
 		return Usage{}, err
 	}
-	serving := sumCounts(counts)
-	for _, state := range []string{"completed", "failed", "terminating", "draining"} {
-		serving -= counts[state].Total
+	var usage Usage
+	for state, count := range counts {
+		switch state {
+		case "completed":
+		case "failed", "terminating":
+			// The host has room again only once the instance is gone
+			usage.Active += count.WithInstances
+		case "draining":
+			usage.Active += count.Total
+		default:
+			usage.Active += count.Total
+			usage.Serving += count.ForJobs
+		}
 	}
-	// The host has room again only once the instance of a failed runner is gone
-	active := serving + counts["terminating"].Total + counts["draining"].Total + counts["failed"].WithInstances
-	return Usage{Serving: serving, Active: active}, nil
+	return usage, nil
 }
 
-// ActiveRunners counts runners that are not completed or failed, and failed ones
-// that still have an instance. An empty name counts runners across all pools.
+// provider returns the provider of a pool.
+func (m *Manager) provider(name string) string {
+	if p := m.Get(name); p != nil {
+		return p.Config.Provider
+	}
+	return ""
+}
+
+// ActiveRunners counts runners that are not completed. Failed and terminating ones
+// only count while they have an instance. An empty name counts runners across all
+// pools.
 func (m *Manager) ActiveRunners(name string) (int, error) {
 	return m.store.CountActiveRunners(name)
 }
@@ -294,7 +319,7 @@ func (m *Manager) GetStatus(name string) (*Status, error) {
 		return nil, nil
 	}
 
-	counts, err := m.store.CountRunnersByState(name)
+	counts, err := m.store.CountRunnersByState(name, pool.Config.Provider)
 	if err != nil {
 		return nil, err
 	}

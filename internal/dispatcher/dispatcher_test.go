@@ -142,6 +142,9 @@ func TestConvergeSpreadsByFreeCapacity(t *testing.T) {
 func TestConvergeCountsTerminatingAgainstPoolLimit(t *testing.T) {
 	d, f, _, g := setup(t, 100, config.PoolConfig{Name: "a", MaxRunners: 1})
 	addRunner(t, f, "r1", "a", "terminating")
+	if _, err := f.store.DB().Exec("UPDATE runners SET instance_id = 'vm'"); err != nil {
+		t.Fatal(err)
+	}
 
 	converge(t, d, g, Demand{Assigned: 1})
 	expectCreated(t, f)

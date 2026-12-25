@@ -82,7 +82,7 @@ func TestFollowRunnerLogs_PastTimeouts(t *testing.T) {
 				log := logging.New("error")
 				b := &backendtest.Fake{}
 				poolMgr := pool.NewManager(nil, s, log)
-				runnerMgr := runner.NewManager(s, b.Backends(), nil, poolMgr, runner.Options{}, log)
+				runnerMgr := runner.NewManager(s, b.Backends(), runner.Providers{}, poolMgr, runner.Options{}, log)
 				disp := dispatcher.New(100, runnerMgr, poolMgr, log)
 				cfg := config.APIConfig{Auth: config.AuthConfig{Mode: "none"}}
 

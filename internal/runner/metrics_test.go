@@ -49,7 +49,7 @@ func TestMetrics_JobCountedOnce(t *testing.T) {
 	got.Check(t, "arvm_job", jobMetrics(1, 0, 1, 90))
 
 	// GitHub delivers the message again after a restart
-	restarted := NewManager(s, b, gh, m.poolMgr, Options{}, m.log)
+	restarted := NewManager(s, b, Providers{GitHub: gh}, m.poolMgr, Options{}, m.log)
 	if err := restarted.JobCompleted(ctx, event); err != nil {
 		t.Fatal(err)
 	}

@@ -81,8 +81,8 @@ func TestNew_FailureReleasesDatabase(t *testing.T) {
 
 // recorder counts how often the parts of a server are started and stopped.
 type recorder struct {
-	initialized, maintained, runnersStarted, runnersStopped, listenerStarted, listenerStopped atomic.Int32
-	initializeErr, runnersErr, listenerErr                                                    error
+	initialized, maintained, runnersStarted, runnersStopped, listenerStarted, listenerStopped, movedRemoved atomic.Int32
+	initializeErr, runnersErr, listenerErr                                                                  error
 	// ctx is the context that the runner manager got
 	ctx context.Context
 }
@@ -105,6 +105,13 @@ func (r recordingRunners) Start(ctx context.Context) error {
 	r.runnersStarted.Add(1)
 	r.ctx = ctx
 	return r.runnersErr
+}
+
+// RemoveMoved must come after Start and before the listener.
+func (r recordingRunners) RemoveMoved(context.Context) {
+	if r.runnersStarted.Load() == 1 && r.listenerStarted.Load() == 0 {
+		r.movedRemoved.Add(1)
+	}
 }
 
 // Stop waits like the runner manager does for runners that are being set up.
@@ -199,6 +206,9 @@ func TestRun_StartFails(t *testing.T) {
 			rec.use(srv)
 			if err := run(t, srv); !errors.Is(err, failure) {
 				t.Errorf("Expected %v, got %v", failure, err)
+			}
+			if name == "listener" && rec.movedRemoved.Load() != 1 {
+				t.Error("Expected the runners of moved pools to be removed before the listener starts")
 			}
 			checkReleased(t, srv)
 		})

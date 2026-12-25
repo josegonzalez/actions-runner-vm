@@ -333,3 +333,20 @@ func TestSnapshot(t *testing.T) {
 		t.Error("Expected the first snapshot to stay unchanged")
 	}
 }
+
+func TestGroupsOf(t *testing.T) {
+	m := NewManager([]config.PoolConfig{
+		{Name: "none", Labels: []string{"a"}},
+		{Name: "hub", Provider: config.ProviderGitHub, Labels: []string{"b"}},
+		{Name: "tea", Provider: config.ProviderGitea, Labels: []string{"b"}},
+	}, nil, logging.New("error"))
+	for provider, want := range map[string][]string{config.ProviderGitHub: {"none", "hub"}, config.ProviderGitea: {"tea"}} {
+		var got []string
+		for _, g := range m.GroupsOf(provider) {
+			got = append(got, g.Pools...)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Expected the pools %v of %s, got %v", want, provider, got)
+		}
+	}
+}

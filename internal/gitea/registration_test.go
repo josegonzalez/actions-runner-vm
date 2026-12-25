@@ -240,3 +240,22 @@ func TestRegisterCanceled(t *testing.T) {
 		})
 	}
 }
+
+func TestJITConfigurer(t *testing.T) {
+	f := newFakeGitea(t, map[string]http.HandlerFunc{tokenRequest: tokenResponse(), registerRequest: respond(http.StatusOK, registeredRunner)})
+	jit, err := testClient(t, f.URL).JITConfigurer([]string{"linux"})(t.Context(), "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jit.RunnerID != 42 || !strings.Contains(jit.Encoded, `"token": "runnertoken"`) || len(jit.Secrets) != 1 || jit.Secrets[0] != "runnertoken" {
+		t.Errorf("Unexpected config with the ID %d", jit.RunnerID)
+	}
+	if strings.Contains(jit.Encoded, testRegistrationToken) || strings.Contains(jit.Encoded, testToken) {
+		t.Error("Expected only the runner's own token")
+	}
+
+	f = newFakeGitea(t, nil)
+	if jit, err := testClient(t, f.URL).JITConfigurer([]string{"linux"})(t.Context(), "r"); err == nil || jit != nil {
+		t.Errorf("Expected an error, got %v", err)
+	}
+}
