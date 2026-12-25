@@ -75,9 +75,12 @@ type fakeAPI struct {
 	mu       sync.Mutex
 	sets     []scaleset.RunnerScaleSet
 	creates  int
+	updates  []scaleset.RunnerScaleSet
+	update   func(set scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
 	sessions int
 	openErrs []error
 	opened   []time.Time
+	openedBy map[int]int // Sessions of each scale set
 	session  *fakeSession
 }
 
@@ -105,6 +108,13 @@ func (f *fakeAPI) CreateRunnerScaleSet(ctx context.Context, set *scaleset.Runner
 	return set, nil
 }
 
+func (f *fakeAPI) UpdateRunnerScaleSet(ctx context.Context, id int, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updates = append(f.updates, *set)
+	return f.update(*set)
+}
+
 func (f *fakeAPI) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.RunnerScaleSetJitRunnerSetting, id int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
 	return &scaleset.RunnerScaleSetJitRunnerConfig{Runner: &scaleset.RunnerReference{ID: 42}, EncodedJITConfig: "jit-" + s.Name}, nil
 }
@@ -114,6 +124,10 @@ func (f *fakeAPI) OpenSession(ctx context.Context, id int, owner string) (sessio
 	defer f.mu.Unlock()
 	f.sessions++
 	f.opened = append(f.opened, time.Now())
+	if f.openedBy == nil {
+		f.openedBy = make(map[int]int)
+	}
+	f.openedBy[id]++
 	if len(f.openErrs) > 0 {
 		err := f.openErrs[0]
 		f.openErrs = f.openErrs[1:]

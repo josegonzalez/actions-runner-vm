@@ -154,7 +154,7 @@ func TestRemoveUnlessBusy_LimitIncludesRetries(t *testing.T) {
 			if c.removeTimeout != 10*time.Second {
 				t.Errorf("Expected a limit of 10 seconds, got %s", c.removeTimeout)
 			}
-			c.removeTimeout = 1500 * time.Millisecond
+			c.removeTimeout = 2500 * time.Millisecond
 			start := time.Now()
 			got, err := c.RemoveUnlessBusy(context.Background(), "r1", 42)
 			if got != "" || err == nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -80,7 +81,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		return nil, fmt.Errorf("failed to create GitHub transport: %w", err)
 	}
 
-	httpClient := &http.Client{Transport: transport, Timeout: rest.Timeout}
+	httpClient := &http.Client{Transport: &limitedTransport{next: transport}, Timeout: rest.Timeout, CheckRedirect: checkRedirect}
 
 	var ghClient *github.Client
 	if cfg.APIURL != "" {
@@ -132,6 +133,49 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		removeTimeout:  10 * time.Second,
 		runnerRequests: newRateLimit("existing runners", log),
 	}, nil
+}
+
+// maxRESTAnswer limits how much of an answer of the REST API is read.
+const maxRESTAnswer = 1 << 20
+
+// limitedTransport cuts off answers after maxRESTAnswer.
+type limitedTransport struct{ next http.RoundTripper }
+
+func (t *limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if resp != nil && resp.Body != nil {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.LimitReader(resp.Body, maxRESTAnswer), resp.Body}
+	}
+	return resp, err
+}
+
+// checkRedirect only follows redirects to the same server, since the transport
+// adds the token to every request. http.Client only removes headers of its own.
+func checkRedirect(r *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	from, to := via[len(via)-1].URL, r.URL
+	upgrade := from.Scheme == "http" && to.Scheme == "https"
+	if !strings.EqualFold(from.Hostname(), to.Hostname()) ||
+		!upgrade && (from.Scheme != to.Scheme || port(from) != port(to)) {
+		return errors.New("refused a redirect to another server")
+	}
+	return nil
+}
+
+// port returns the port of a URL, also if it is the default one.
+func port(u *url.URL) string {
+	if u.Port() == "" && u.Scheme == "https" {
+		return "443"
+	}
+	if u.Port() == "" && u.Scheme == "http" {
+		return "80"
+	}
+	return u.Port()
 }
 
 // GetOrg returns the organization name if scope is organization.

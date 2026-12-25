@@ -1,0 +1,111 @@
+package server
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	runnerversion "github.com/josegonzalez/actions-runner-vm/internal/runner/version"
+)
+
+// versionServer returns a server for a GitHub that sends the version that it is
+// asked about to asked, and only answers once a request was canceled.
+func versionServer(t *testing.T, version string, tokens bool) (srv *Server, asked chan string) {
+	t.Helper()
+	asked = make(chan string, 10)
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // Otherwise the server does not notice a closed connection
+		if tokens && strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`)
+			return
+		}
+		_, version, _ := strings.Cut(r.URL.Path, "/deprecations/")
+		asked <- version
+		<-r.Context().Done()
+	}))
+	t.Cleanup(gh.Close)
+
+	like := newTestServer(t, "127.0.0.1:0")
+	if err := like.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := *like.cfg
+	cfg.GitHub.APIURL, cfg.Global.RunnerVersion = gh.URL, version
+	srv, err := New(&cfg, like.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.store.Close() })
+	return srv, asked
+}
+
+// GitHub never answers, which must not keep the server from starting or stopping.
+func TestRunnerVersionIsWatched(t *testing.T) {
+	for _, tt := range []struct {
+		name, version string
+		tokens        bool
+		want          string
+	}{
+		{"default", "", true, runnerversion.Default},
+		{"configured", "2.330.0", true, "2.330.0"},
+		{"no token either", "", false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, asked := versionServer(t, tt.version, tt.tokens)
+			parts := &recorder{}
+			parts.use(srv)
+			apiServer := &servingServer{httpServer: srv.apiServer, serving: make(chan struct{})}
+			srv.apiServer = apiServer
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- srv.Run(ctx) }()
+
+			select {
+			case got := <-asked:
+				if got != tt.want {
+					t.Errorf("Expected a request for %q, got %q", tt.want, got)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("Expected a request")
+			}
+			select {
+			case <-apiServer.serving:
+			case <-time.After(30 * time.Second):
+				t.Fatal("Expected the API server to start")
+			}
+			if got := parts.listenerStarted.Load(); got != 1 {
+				t.Errorf("Expected the listener to start, got %d", got)
+			}
+
+			cancel()
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("Expected Run to return")
+			}
+		})
+	}
+}
+
+// Without a github section, there is nothing to watch.
+func TestRun_NoRunnerVersion(t *testing.T) {
+	srv := newTestServer(t, "127.0.0.1:0")
+	srv.watchRunnerVersion = nil
+	parts := &recorder{}
+	parts.use(srv)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := srv.Run(ctx); err != nil {
+		t.Error(err)
+	}
+}

@@ -2,6 +2,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
+	runnerversion "github.com/josegonzalez/actions-runner-vm/internal/runner/version"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
@@ -37,6 +39,9 @@ type Server struct {
 	dispatcher *dispatcher.Dispatcher
 	listener   jobListener
 	apiServer  httpServer
+	// watchRunnerVersion warns before GitHub stops accepting the Actions runner,
+	// until ctx is done. It is nil without a github section.
+	watchRunnerVersion func(ctx context.Context)
 }
 
 // backends is the part of backend.Coordinator that the server controls.
@@ -146,6 +151,12 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	// Initialize GitHub listener
 	listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.Groups(), disp, runnerMgr, log.WithComponent("listener"))
 
+	var watchRunnerVersion func(ctx context.Context)
+	if cfg.GitHub.Configured() {
+		installed := cmp.Or(cfg.Global.RunnerVersion, runnerversion.Default)
+		watchRunnerVersion = func(ctx context.Context) { ghClient.WatchRunnerVersion(ctx, installed) }
+	}
+
 	// Initialize API server
 	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, m, log.WithComponent("api"))
 
@@ -159,6 +170,8 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		dispatcher: disp,
 		listener:   listener,
 		apiServer:  apiServer,
+
+		watchRunnerVersion: watchRunnerVersion,
 	}, nil
 }
 
@@ -267,7 +280,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// Instances from before a restart may still run, so this does not wait for
 	// the backends to be initialized
-	stopMaintain := s.startMaintain(ctx)
+	stopMaintain := startBackground(ctx, s.backends.Maintain)
 	defer stopMaintain()
 
 	if err := s.start(ctx); err != nil {
@@ -278,6 +291,11 @@ func (s *Server) Run(ctx context.Context) error {
 	// Delete old data
 	stopCleanup := s.startCleanup(ctx, cleanupInterval)
 	defer stopCleanup()
+
+	if s.watchRunnerVersion != nil {
+		stopWatch := startBackground(ctx, s.watchRunnerVersion)
+		defer stopWatch()
+	}
 
 	// Start API server in goroutine
 	apiErrCh := make(chan error, 1)
@@ -328,15 +346,15 @@ func (s *Server) start(ctx context.Context) error {
 	return nil
 }
 
-// startMaintain does the background work of the backends. The returned function
-// stops this and waits for it to end.
-func (s *Server) startMaintain(ctx context.Context) (stop func()) {
+// startBackground runs work in the background. The returned function cancels its
+// context and waits for it to end.
+func startBackground(ctx context.Context, work func(ctx context.Context)) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.backends.Maintain(ctx)
+		work(ctx)
 	}()
 
 	return func() {
