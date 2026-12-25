@@ -387,6 +387,10 @@ func (s *bases) waitForDocker(ctx context.Context, b types.Backend, instanceID s
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-dockerCtx.Done():
+			// Both can have ended by now, but only one of them is the reason
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return fmt.Errorf("docker did not start within %s: %w", s.limits.docker, last)
 		case <-time.After(s.limits.poll):
 		}

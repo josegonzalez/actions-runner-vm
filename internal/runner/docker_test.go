@@ -80,6 +80,28 @@ func TestNested_InstallLimit(t *testing.T) {
 	tt.wantMessage(id, "took longer than 50ms")
 }
 
+// The limit for Docker ends at the same time as that of the caller, or just before
+// it is noticed. The error must have the limit of the caller.
+func TestWaitForDocker_CallerEnds(t *testing.T) {
+	tt := newTracked(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	tt.b.onDocker = func() (*types.ExecResult, error) {
+		time.Sleep(2 * time.Millisecond) // Both contexts have ended after this
+		cancel()
+		return &types.ExecResult{ExitCode: 1}, nil
+	}
+	tt.m.bases.limits.docker = time.Millisecond
+	b, err := tt.m.backends.Get("test-backend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 50 { // The order in which they are noticed is random
+		if err := tt.m.bases.waitForDocker(ctx, b, "i"); err != context.Canceled {
+			t.Fatalf("Expected the caller's error, got %v", err)
+		}
+	}
+}
+
 func TestNested_DoesNotWait(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

@@ -253,7 +253,7 @@ arvm waits up to five minutes for an instance before it installs the runner. Sta
 
 Without `nested`, arvm does not check whether Docker runs, even if the image has it, except on the `docker` backend. Set `nested: true` if your jobs need Docker from the start.
 
-After the installation, arvm checks that the Actions runner starts. If it does not, for example because a library is missing, the setup fails with `the Actions runner does not start in this image` and the runner's output. arvm installs the libraries on the distributions that the runner's own script knows. On others, the image must have them.
+After the installation, arvm checks that the Actions runner starts. If it does not, for example because a library is missing, the setup fails with `the Actions runner does not start in this image` and the runner's output. arvm installs the libraries on the distributions that the runner's own script knows. On others, the image must have them. This check does not notice every missing library, such as OpenSSL. A runner that lacks one starts, but fails with an error that it [did not connect to GitHub](architecture.md#runners-that-do-not-connect).
 
 ## See also
 

@@ -313,7 +313,7 @@ A failed runner stays listed for about five minutes, but its instance is deleted
 curl "http://localhost:8443/api/v1/runners?state=failed"
 ```
 
-The reason is in each runner's `error_message`. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone.
+The reason is in each runner's `error_message`, which only has a part of a long output. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone.
 
 The error `the runner did not connect to GitHub within 2m0s` means that the runner was started, but that GitHub [says it is offline](architecture.md#runners-that-do-not-connect). The lines that start with `[runner]` in its logs usually have the reason, such as a missing library or a network that does not reach GitHub.
 
