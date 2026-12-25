@@ -3,13 +3,22 @@
 (function () {
   "use strict";
 
+  // flash shows a message, unless it is already shown: a table's refresh can
+  // fail with the same one every 5 seconds.
   function flash(message, kind) {
     var area = document.getElementById("flashes");
     if (!area) {
       return;
     }
+    var color = kind === "success" ? "alert-success" : "alert-danger";
+    var shown = Array.prototype.some.call(area.children, function (alert) {
+      return alert.textContent === message && alert.classList.contains(color);
+    });
+    if (shown) {
+      return;
+    }
     var div = document.createElement("div");
-    div.className = "alert m-0 " + (kind === "success" ? "alert-success" : "alert-danger");
+    div.className = "alert m-0 " + color;
     div.setAttribute("role", kind === "success" ? "status" : "alert");
     div.textContent = message;
     area.appendChild(div);

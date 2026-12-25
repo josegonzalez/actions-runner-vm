@@ -33,7 +33,7 @@ arvm serve --config config.yaml
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--server`, `-s` | `ARVM_SERVER`, or `http://localhost:8443` | Address of the server. Use `https://` if [TLS](configuration.md#api) is enabled. |
-| `--token`, `-t` | `ARVM_TOKEN`, or none | [Token](http-api.md#authentication) to send to the server. Needed when `api.auth.mode` is `required`, and to manage tokens. |
+| `--token`, `-t` | `ARVM_TOKEN`, or none | [Token](http-api.md#authentication) to send to the server. Needed when `api.auth.mode` is `required`, and to manage tokens. In `optional` mode, also needed over plain HTTP at a name that is [not in `api.allowed_hosts`](http-api.md#requests-without-a-token), other than `localhost`. |
 | `--version`, `-v` | | Print the version. `arvmctl version` does the same. |
 | `--help`, `-h` | | Show help for any command. |
 

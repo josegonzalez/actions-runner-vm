@@ -44,7 +44,8 @@ api:
 
 - In `none` mode, requests with a token are checked too, since it is ignored.
 - Requests to `/health` and `/api/v1/health` and those that manage tokens are not checked.
-- With [TLS](configuration.md#api), the host name is not checked, since browsers refuse a certificate for another name. Behind a proxy that handles HTTPS, arvm sees plain HTTP, so add the name that the proxy passes on, or send a token.
+- With [TLS](configuration.md#api), arvm does not check the host name. A browser that connects to arvm directly refuses a certificate for another name.
+- Behind a proxy, arvm can only check the host name that it receives. If the proxy connects over plain HTTP and passes on the original name, add that name to `api.allowed_hosts`, or send a token. If the proxy replaces the name or connects to arvm over TLS, the check cannot help: let the proxy accept only its own names, or set the mode to `required`.
 - The checks do not protect the API from other users and programs that can reach it. Only `required` does.
 
 ### Scopes
