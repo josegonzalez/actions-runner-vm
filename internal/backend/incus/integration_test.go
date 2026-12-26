@@ -37,27 +37,44 @@ func initialize(t *testing.T, b *Backend) {
 
 func TestIntegrationContainer(t *testing.T) {
 	image := backendtest.RequireEnv(t, "ARVM_IT_INCUS_IMAGE")
-	b, err := NewContainer(config.BackendConfig{Name: "incus-it", Type: "incus-container"}, logging.New("debug"))
+	b, err := NewContainer(config.BackendConfig{Name: "incus-it", Type: "incus-container",
+		Settings: map[string]string{"security.privileged": "false"}}, logging.New("debug"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	initialize(t, b)
 
 	spec := types.InstanceSpec{Name: "arvm-it-incus-ct", Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 3, Nested: true}
+	spec = backendtest.WithResources(t, "incus", b, spec)
+	// The pool's limits, nested and the backend's settings win over all of these
+	if output, err := exec.Command("incus", "profile", "set", spec.Profiles[1],
+		"limits.cpu=1", "limits.memory=512MiB", "security.nesting=false", "security.privileged=true").CombinedOutput(); err != nil {
+		t.Fatalf("incus profile set: %v, output: %s", err, output)
+	}
 	backendtest.Lifecycle(t, b, backendtest.Options{
 		Spec:         spec,
 		CheckNetwork: true,
 		CheckLogs:    true,
 		AfterReady: func(t *testing.T) {
-			// Nested creates the container with nesting enabled
-			output, err := exec.Command("incus", "config", "get", "arvm-it-incus-ct", "security.nesting").Output()
-			if err != nil {
-				t.Fatalf("incus config get: %v", err)
+			for key, want := range map[string]string{"security.nesting": "true", "security.privileged": "false"} {
+				output, err := exec.Command("incus", "config", "get", spec.Name, key, "--expanded").Output()
+				if err != nil {
+					t.Fatalf("incus config get: %v", err)
+				}
+				if got := strings.TrimSpace(string(output)); got != want {
+					t.Errorf("Expected %s=%s, got %q", key, want, got)
+				}
 			}
-			if got := strings.TrimSpace(string(output)); got != "true" {
-				t.Errorf("Expected security.nesting=true, got %q", got)
+			// In a privileged container, root is root of the host
+			users, err := b.Exec(context.Background(), spec.Name, []string{"cat", "/proc/self/uid_map"}, nil)
+			if err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			if fields := strings.Fields(users.Stdout); len(fields) < 2 || fields[1] == "0" {
+				t.Errorf("Expected an unprivileged container, got the users %q", users.Stdout)
 			}
 
+			backendtest.CheckResources(t, "incus", b, spec)
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 
 			// Storage drivers limit containers with quotas, which df may not show
@@ -84,11 +101,13 @@ func TestIntegrationVM(t *testing.T) {
 
 	// Larger than the default of 10 GiB
 	spec := types.InstanceSpec{Name: "arvm-it-incus-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15}
+	spec = backendtest.WithResources(t, "incus", b, spec)
 	backendtest.Lifecycle(t, b, backendtest.Options{
 		Spec:         spec,
 		ReadyTimeout: 5 * time.Minute,
 		CheckNetwork: true,
 		AfterReady: func(t *testing.T) {
+			backendtest.CheckResources(t, "incus", b, spec)
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 			backendtest.CheckRootFilesystem(t, b, spec)
 		},

@@ -88,6 +88,12 @@ func TestRunArgs(t *testing.T) {
 	if got != want {
 		t.Errorf("Expected %q, got %q", want, got)
 	}
+
+	got = strings.Join(backend.runArgs(types.InstanceSpec{Name: "runner", Image: "i", Network: "runners", PidsLimit: 4096, ShmMB: 1024}), " ")
+	want = "run -d --name runner --hostname runner --runtime sysbox-runc --network runners --pids-limit 4096 --shm-size 1024m i"
+	if got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
 }
 
 func TestParseInspect(t *testing.T) {

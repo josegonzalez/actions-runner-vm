@@ -122,6 +122,24 @@ func TestLaunchArgs(t *testing.T) {
 		t.Errorf("Expected %q, got %q", want, got)
 	}
 
+	// Settings come after the profiles and win
+	spec = types.InstanceSpec{Name: "runner", Image: "i", CPUs: 2, Profiles: []string{"default", "gpu"}, Network: "runners"}
+	got = strings.Join(c.launchArgs(spec), " ")
+	want = "launch i pi1:runner --profile default --profile gpu --network runners -c limits.cpu=2 " +
+		"-c boot.autostart=false -c security.privileged=false"
+	if got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+	got = strings.Join(vm.launchArgs(spec), " ")
+	if want = "launch i runner --vm --profile default --profile gpu --network runners -c limits.cpu=2"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+	spec.Profiles, spec.Network = []string{}, ""
+	got = strings.Join(vm.launchArgs(spec), " ")
+	if want = "launch i runner --vm -c limits.cpu=2"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+
 	// Without limits, the profile decides
 	got = strings.Join(vm.launchArgs(types.InstanceSpec{Name: "runner", Image: "images:ubuntu/22.04"}), " ")
 	if want = "launch images:ubuntu/22.04 runner --vm"; got != want {
@@ -301,6 +319,43 @@ func TestOnThisHost(t *testing.T) {
 		b, _ := NewContainer(config.BackendConfig{Name: "test", Remote: tt.remote}, logging.New("error"))
 		if got := b.OnThisHost(t.Context()); got != tt.want {
 			t.Errorf("Expected %v for %q and %s", tt.want, tt.remote, tt.script)
+		}
+	}
+}
+
+// The client creates a configuration for a user that has none, which a check must not do.
+func TestFind_KeepsConfiguration(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	used := filepath.Join(bin, "used")
+	script := "#!/bin/sh\necho \"$INCUS_CONF\" >'" + used + "'\n/bin/mkdir -p \"$HOME/.config/incus\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", home)
+	t.Setenv("INCUS_CONF", "")
+
+	b, err := NewContainer(config.BackendConfig{Name: "test"}, logging.New("debug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []types.InstanceSetting{types.SettingNetwork, types.SettingProfiles} {
+		if err := b.Find(t.Context(), setting, "x"); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(home); err != nil || len(entries) > 0 {
+			t.Errorf("Expected nothing in the user's home directory, got %v, %v", entries, err)
+		}
+		dir, err := os.ReadFile(used)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := strings.TrimSpace(string(dir))
+		if tmp == "" {
+			t.Fatal("Expected a temporary configuration")
+		}
+		if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+			t.Errorf("Expected %s to be deleted, got %v", tmp, err)
 		}
 	}
 }

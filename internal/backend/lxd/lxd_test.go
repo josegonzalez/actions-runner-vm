@@ -113,6 +113,15 @@ func TestLaunchArgs(t *testing.T) {
 	if got != want {
 		t.Errorf("Expected %q, got %q", want, got)
 	}
+
+	// Settings also override the config of the profiles
+	spec = types.InstanceSpec{Name: "runner", Image: "i", Profiles: []string{"default", "gpu"}, Network: "runners"}
+	got = strings.Join(backend.launchArgs(spec), " ")
+	want = "launch images:i cluster:runner --vm --profile default --profile gpu --network runners " +
+		"-c boot.autostart=false -c limits.cpu=4 -c user.pool=a=b"
+	if got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
 }
 
 func TestMain(m *testing.M) {

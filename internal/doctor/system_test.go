@@ -111,6 +111,70 @@ func TestBackends_Pools(t *testing.T) {
 	}
 }
 
+// Networks and profiles that a pool uses but its backend does not have.
+func TestBackends_Resources(t *testing.T) {
+	const more = ", project: p, remote: pi1"
+	incus := "{network: runners, profiles: [default, gpu], image: x}"
+	for _, tt := range []struct {
+		name, kind, tool, more, instance string
+		asked                            []string
+		missing                          string // What the tool does not find
+		want                             string
+	}{
+		{"incus", "incus-vm", "incus", "", incus, []string{"network show runners", "profile show default", "profile show gpu"}, "", ""},
+		{"incus network", "incus-container", "incus", more, incus,
+			[]string{"--project p network show pi1:runners", "--project p profile show pi1:default", "--project p profile show pi1:gpu"},
+			"runners", "the instance.network runners of the pools p1, p2 cannot be used: "},
+		{"lxd profile", "lxd", "lxc", more, incus,
+			[]string{"--project p network show pi1:runners", "--project p profile show pi1:default", "--project p profile show pi1:gpu"},
+			"gpu", "the instance.profiles entry gpu of the pools p1, p2 cannot be used: "},
+		{"docker", "docker", "docker", ", remote: ssh://pi1", "{network: runners, profiles: [gpu], image: x}",
+			[]string{"-H ssh://pi1 network inspect --format {{.Name}} runners"}, "runners", "the instance.network runners of the pools p1, p2 cannot be used: "},
+		{"docker default", "docker", "docker", "", "{network: default, image: x}", nil, "", ""},
+		{"not set", "incus-vm", "incus", "", "{image: x}", nil, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSetup(t)
+			s.backends = "  - {name: local, type: " + tt.kind + tt.more + "}\n  - {name: other, type: docker}\n"
+			if tt.kind == "docker" {
+				s.backends = "  - {name: local, type: docker" + tt.more + "}\n"
+			}
+			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: " + tt.instance + "}\n" +
+				"  - {name: p2, backend: local, labels: [linux], instance: " + tt.instance + "}\n"
+			if tt.kind != "docker" {
+				s.pools += "  - {name: p3, backend: other, labels: [linux], instance: {image: x, network: elsewhere}}\n"
+			}
+			args := filepath.Join(s.home, "args")
+			missing := tt.missing
+			if missing == "" {
+				missing = "nothing"
+			}
+			s.tool(tt.tool, `case "$*" in
+*" show "*|*" inspect "*) case "$*" in *"project show"*) ;; *) echo "$*" >>`+args+` ;; esac ;;
+*info*) echo '{"sysbox-runc":{}}' ;;
+esac
+case "$*" in *`+missing+`) echo "Error: not found" >&2; exit 1 ;; esac`)
+			o := s.run()
+			if tt.want == "" {
+				o.expect(OK, "backend local", tt.kind)
+			} else {
+				o.expect(Warning, "backend local", tt.want, "not found", "backends.md#networks-and-profiles")
+			}
+			if o.problems != 0 {
+				t.Errorf("Expected no problem, got:\n%s", o.text)
+			}
+			got, err := os.ReadFile(args)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			want := strings.Join(tt.asked, "\n")
+			if strings.TrimSpace(string(got)) != want {
+				t.Errorf("Expected each name once:\n%s\ngot:\n%s", want, got)
+			}
+		})
+	}
+}
+
 // What a command changed wins over the configuration.
 func TestBackends_ChangedPools(t *testing.T) {
 	s := newSetup(t)

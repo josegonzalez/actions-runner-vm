@@ -456,6 +456,42 @@ write_files:
       no_proxy=localhost,.internal.example.com
 ```
 
+## Networks and profiles
+
+On Incus and LXD, a pool can use a network and profiles of its own, for example to give its runners a GPU:
+
+```yaml
+pools:
+  - name: gpu
+    backend: incus
+    labels: [self-hosted, linux, gpu]
+    instance:
+      image: images:ubuntu/24.04
+      profiles: [default, gpu]
+      network: runners
+    max_runners: 1
+    ephemeral: true
+```
+
+arvm does not create them. They must be available in the backend's `project` on its `remote`:
+
+```bash
+incus network create runners
+incus profile create gpu
+incus profile device add gpu gpu0 gpu
+```
+
+With the profile `gpu`, every job of the pool can use the GPU of the host directly.
+
+- **`profiles` replace the default profile.** Later ones override earlier ones. Together they must have a root disk, which is named `root` if the pool sets `disk_gb`, so most lists start with `default`.
+- **`network` replaces the device `eth0`** of the profiles. If their network device has another name, the instance gets two.
+- **Which value wins:** the pool's own limits and what `nested` sets win over a profile. Everything else comes from the profile. The backend's `settings` win over both.
+- **A profile can weaken the isolation** of its runners, for example with a privileged container, with nesting although the pool does not set `nested`, or with devices and folders of the host. arvm does not check what is in a profile, so only use those that you know. You can force a value for all pools of a backend in its `settings`, such as `security.privileged: "false"`.
+- **A network decides what jobs can reach,** and arvm does not check that either. `network` can also be a network interface or a bridge of the host. The runners can then be in your own network, where jobs can reach your other machines.
+- **Another project** needs another backend with that `project`.
+
+If a network or profile is missing, creating a runner fails with the message of the tool. [`arvm doctor`](command-reference.md#check-the-setup) finds that before. For Docker, see [its networks and limits](nested-containers.md#network-and-limits-of-docker-containers).
+
 ## Incus
 
 Incus runs both containers and VMs. `incus-container` is the lightest option and works on small machines. `incus-vm` isolates jobs better and needs KVM.
@@ -482,6 +518,7 @@ pools:
 - Each entry in `settings` is passed to `incus launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb`, `security.nesting` from `nested` and `cloud-init.user-data` from `user_data`.
 - `remote` selects an Incus remote. See [Multiple hosts](multiple-hosts.md).
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
+- `network` and `profiles` select a network and profiles for a pool. See [Networks and profiles](#networks-and-profiles).
 - `user_data` needs an image with cloud-init. See [Installing packages with cloud-init](#installing-packages-with-cloud-init).
 
 ## LXD
@@ -509,6 +546,7 @@ pools:
 
 - An image without a server name is taken from `images:`.
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
+- `network` and `profiles` select a network and profiles for a pool. See [Networks and profiles](#networks-and-profiles).
 - `user_data` needs an image with cloud-init. See [Installing packages with cloud-init](#installing-packages-with-cloud-init).
 - Each entry in `settings` is passed to `lxc launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb` and `cloud-init.user-data` from `user_data`.
 

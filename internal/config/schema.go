@@ -316,7 +316,7 @@ func schemaProblems(root map[string]any, err *jsonschema.ValidationError) []prob
 	}
 	switch k := err.ErrorKind.(type) {
 	// Validate reports these
-	case *kind.Required, *kind.MinItems, *kind.MinLength, *kind.MaxLength, *kind.Not:
+	case *kind.Required, *kind.MinItems, *kind.UniqueItems, *kind.MinLength, *kind.MaxLength, *kind.Not:
 		return nil
 	case *kind.AdditionalProperties:
 		names := propertyNames(schemaAt(err.SchemaURL))
@@ -341,6 +341,12 @@ func schemaProblems(root map[string]any, err *jsonschema.ValidationError) []prob
 		}
 		return at(enumMessage(k.Want))
 	case *kind.Pattern:
+		if strings.HasSuffix(k.Want, resourceName.String()) {
+			if value == "" {
+				return at("must not be empty")
+			}
+			return at("must not start with - or contain a colon")
+		}
 		if schema, ok := schemaAt(err.SchemaURL).(map[string]any); ok {
 			if examples, ok := schema["examples"].([]any); ok && len(examples) > 0 {
 				return at(fmt.Sprintf("must look like %v", examples[0]))

@@ -297,19 +297,21 @@ func TestCoordinatorMaintain(t *testing.T) {
 }
 
 func TestWarnIgnoredSettings(t *testing.T) {
-	all := config.InstanceConfig{Image: "i", Arch: "arm64", CPUs: 2, MemoryMB: 2048, DiskGB: 20, UserData: "/u.yaml", Nested: true}
+	all := config.InstanceConfig{Image: "i", Arch: "arm64", CPUs: 2, MemoryMB: 2048, DiskGB: 20, UserData: "/u.yaml", Nested: true,
+		Network: "n", Profiles: []string{"p"}, PidsLimit: 1, ShmMB: 1}
 	cases := []struct {
 		backend  string
 		instance config.InstanceConfig
 		want     []string
 	}{
-		{"orbstack", all, nil},
-		{"incus-vm", all, []string{"instance.arch"}},
-		{"incus-container", all, []string{"instance.arch"}},
-		{"lxd", all, []string{"instance.arch"}},
-		{"docker", all, []string{"instance.arch", "instance.disk_gb", "instance.user_data"}},
-		{"firecracker", all, []string{"instance.arch"}},
+		{"orbstack", all, []string{"instance.network", "instance.profiles", "instance.pids_limit", "instance.shm_mb"}},
+		{"incus-vm", all, []string{"instance.arch", "instance.pids_limit", "instance.shm_mb"}},
+		{"incus-container", all, []string{"instance.arch", "instance.pids_limit", "instance.shm_mb"}},
+		{"lxd", all, []string{"instance.arch", "instance.pids_limit", "instance.shm_mb"}},
+		{"docker", all, []string{"instance.arch", "instance.disk_gb", "instance.user_data", "instance.profiles"}},
+		{"firecracker", all, []string{"instance.arch", "instance.network", "instance.profiles", "instance.pids_limit", "instance.shm_mb"}},
 		{"docker", config.InstanceConfig{Image: "i", CPUs: 2, MemoryMB: 2048, Nested: true}, nil},
+		{"orbstack", config.InstanceConfig{Image: "i", Profiles: []string{}}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.backend, func(t *testing.T) {
