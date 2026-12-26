@@ -321,3 +321,18 @@ func TestConfiguration_ListenIsNoAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguration_KeptMachines(t *testing.T) {
+	s := newSetup(t)
+	s.pools = "  - {name: p1, backend: local, labels: [linux], max_runners: 1, keep_failed: 30m, instance: {image: x}}\n"
+	o := s.run()
+	o.only("configuration")
+	found := o.find("configuration")
+	if len(found) != 2 || found[0].status != "ok" || found[1].status != "warning" ||
+		!strings.Contains(found[1].text, `pool "p1" runs no jobs`) || !strings.Contains(found[1].fix, "#keep-the-machine-of-a-failed-job") {
+		t.Errorf("Expected a line and a warning, got:\n%s", o.text)
+	}
+	if o.problems != 0 {
+		t.Errorf("Expected no problem, got %d", o.problems)
+	}
+}

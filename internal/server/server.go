@@ -150,6 +150,8 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		}
 	}
 
+	warnKeepFailed(log, cfg)
+
 	// Initialize pool manager
 	poolMgr := pool.NewManager(cfg.Pools, s, log.WithComponent("pool"))
 	poolMgr.WatchBackends(coord.Available)
@@ -452,6 +454,13 @@ func startBackground(ctx context.Context, work func(ctx context.Context)) (stop 
 	return func() {
 		cancel()
 		<-done
+	}
+}
+
+// warnKeepFailed logs where kept machines can take all places.
+func warnKeepFailed(log *logging.Logger, cfg *config.Config) {
+	for _, text := range cfg.KeepFailedWarnings() {
+		log.Warn().Str("reason", text).Msg("Kept machines can leave no room for jobs")
 	}
 }
 

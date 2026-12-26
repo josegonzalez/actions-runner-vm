@@ -24,6 +24,7 @@ var runnerDirs = []string{"/home/runner/actions-runner", "/root/actions-runner"}
 const (
 	resultSucceeded = "succeeded"
 	resultAbandoned = "abandoned"
+	resultFailed    = "failed"
 )
 
 // ending is what arvm knows about how a runner ended, until its record is deleted.
@@ -150,10 +151,16 @@ type remains struct {
 
 // saveRemains stores the output of the Actions runner and what shows why it ended,
 // before its instance is deleted. It takes a limited time and only logs errors, so
-// that they do not prevent the deletion.
+// that they do not prevent the deletion. Of a runner whose job is over, it stores them
+// once, since a kept instance can be changed later.
 func (m *Manager) saveRemains(ctx context.Context, r *store.Runner) {
 	if !hasOutput(r) {
 		return
+	}
+	if r.JobEndedAt.Valid {
+		if logs, err := m.store.ListRunnerLogs(r.ID, 0); err == nil && hasSavedOutput(logs) {
+			return
+		}
 	}
 	left, err := m.readRemains(ctx, r)
 	if err == nil && left.output.end() > 0 {

@@ -164,6 +164,9 @@ type PoolConfig struct {
 	// How long a job may run, such as 8h or 1d12h, at least 1m. arvm then stops the
 	// job and deletes its runner. There is no limit if it is not set
 	MaxJobTime string `yaml:"max_job_time" toml:"max_job_time" json:"max_job_time"`
+	// How long to keep the machine of a failed job, such as 30m, from 1m to 24h. It is
+	// deleted at once if this is not set. Not for pools that run code from strangers
+	KeepFailed string `yaml:"keep_failed" toml:"keep_failed" json:"keep_failed" reload:"true"`
 	// Whether arvm creates runners in the pool. arvmctl pool enable and disable
 	// change that until arvm restarts
 	Enabled *bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=true"`
@@ -182,6 +185,45 @@ func (p PoolConfig) JobTimeLimit() (time.Duration, error) {
 		return 0, fmt.Errorf("invalid duration %q: must be at least 1m", p.MaxJobTime)
 	}
 	return limit, nil
+}
+
+// maxKeepFailed is the most that keep_failed can be.
+const maxKeepFailed = 24 * time.Hour
+
+// KeepFailedTime returns how long the pool keeps the machine of a failed job, or 0 if it
+// does not.
+func (p PoolConfig) KeepFailedTime() (time.Duration, error) {
+	if p.KeepFailed == "" {
+		return 0, nil
+	}
+	keep, err := duration.Parse(p.KeepFailed)
+	if err != nil {
+		return 0, err
+	}
+	if keep < time.Minute || keep > maxKeepFailed {
+		return 0, fmt.Errorf("invalid duration %q: must be from 1m to 24h", p.KeepFailed)
+	}
+	return keep, nil
+}
+
+// KeepFailedWarnings says where kept machines can take all places, so that no jobs run
+// until they are deleted. The configuration must be valid.
+func (c *Config) KeepFailedWarnings() []string {
+	var warnings []string
+	pools := 0
+	for _, p := range c.Pools {
+		if keep, err := p.KeepFailedTime(); err != nil || keep == 0 || !p.IsEnabled() {
+			continue
+		}
+		pools++
+		if p.MaxRunners == 1 {
+			warnings = append(warnings, fmt.Sprintf("pool %q runs no jobs while it keeps the machine of a failed one, since it has keep_failed and max_runners is 1", p.Name))
+		}
+	}
+	if pools > 0 && pools >= c.Global.MaxConcurrentRunners {
+		warnings = append(warnings, fmt.Sprintf("the kept machines of failed jobs can take all places, since the number of pools with keep_failed is %d and global.max_concurrent_runners is %d", pools, c.Global.MaxConcurrentRunners))
+	}
+	return warnings
 }
 
 // IsEnabled reports whether the pool is enabled when arvm starts. A pool
@@ -517,6 +559,9 @@ func (c *Config) Validate() error {
 		}
 		if _, err := p.JobTimeLimit(); err != nil {
 			return fmt.Errorf("pool %q has an invalid max_job_time: %w", p.Name, err)
+		}
+		if _, err := p.KeepFailedTime(); err != nil {
+			return fmt.Errorf("pool %q has an invalid keep_failed: %w", p.Name, err)
 		}
 	}
 

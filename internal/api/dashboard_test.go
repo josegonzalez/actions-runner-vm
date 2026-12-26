@@ -1041,8 +1041,8 @@ func TestOverviewMatchesMetrics(t *testing.T) {
 			t.Errorf("Expected the page to have %s", cell)
 		}
 	}
-	if series != 8 {
-		t.Errorf("Expected 7 states of test-pool and 1 of removed, got %d series", series)
+	if series != 9 {
+		t.Errorf("Expected 8 states of test-pool and 1 of removed, got %d series", series)
 	}
 	for _, cell := range []string{
 		fmt.Sprintf(`id="queue-size">%d<`, int(got["arvm_queue_size"])),

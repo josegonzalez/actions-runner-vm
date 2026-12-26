@@ -1450,3 +1450,40 @@ func TestGetJobByProviderID_Unknown(t *testing.T) {
 		t.Errorf("Expected the job, got %v, %v", j, err)
 	}
 }
+
+func TestJobEndedAt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	createOldDatabase(t, path)
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	wantMayHaveJob := func(want int) {
+		t.Helper()
+		if got, err := s.CountRunnersOf("github"); err != nil || got != want {
+			t.Errorf("Expected %d runners that may have a job, got %d, %v", want, got, err)
+		}
+	}
+	r, err := s.GetRunner("r1")
+	if err != nil || r.JobEndedAt.Valid {
+		t.Fatalf("Expected no end of the job, got %+v, %v", r, err)
+	}
+	wantMayHaveJob(1)
+
+	at := time.Now().UTC()
+	r.JobEndedAt = sql.NullTime{Time: at, Valid: true}
+	for _, state := range []string{"kept", "terminating"} {
+		r.State = state
+		if err := s.UpdateRunner(r); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.GetRunner("r1"); err != nil || !got.JobEndedAt.Time.Equal(at) || got.CompletedAt.Valid {
+			t.Errorf("Expected the job to end at %s, got %+v, %v", at, got, err)
+		}
+		wantMayHaveJob(0)
+		if got, err := s.CountActiveRunners(""); err != nil || got != 1 {
+			t.Errorf("Expected a %s runner to take a place, got %d, %v", state, got, err)
+		}
+	}
+}

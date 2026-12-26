@@ -868,7 +868,7 @@ func (l *Listener) demand(groups []pool.Group) (demand map[string]dispatcher.Dem
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to load runner %s: %w", t.runner, err)
 			}
-			if r == nil || slices.Contains([]string{"draining", "terminating", "completed", "failed"}, r.State) {
+			if r == nil || slices.Contains([]string{"draining", "kept", "terminating", "completed", "failed"}, r.State) {
 				continue // It does not count as one that runs a job, so the job must not either
 			}
 			if key, ok := groupOf[r.PoolID]; ok {

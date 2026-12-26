@@ -311,6 +311,10 @@ func TestListener_Demand(t *testing.T) {
 			lt.runner("r1", "a", 42, "terminating")
 			lt.running(1, 42, "r1", "linux")
 		}, demands{}},
+		{"kept runner", []config.PoolConfig{linux}, func(lt *listenerTest) {
+			lt.runner("r1", "a", 42, "kept")
+			lt.running(1, 42, "r1", "linux")
+		}, demands{}},
 		{"failed runner", []config.PoolConfig{linux}, func(lt *listenerTest) {
 			lt.runner("r1", "a", 42, "failed")
 			lt.running(1, 42, "r1", "linux")

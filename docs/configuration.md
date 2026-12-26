@@ -69,6 +69,7 @@ Without it, send the signal with `kill -HUP` and the process ID of arvm. These s
 | `global` | `log_level` | At once |
 | `global` | `max_concurrent_runners` | Within about 10 seconds, for new runners |
 | `pools` | `max_runners`, `min_runners` | Within about 10 seconds, for new runners |
+| `pools` | `keep_failed` | Within about a minute, also for a machine that is already kept |
 | `logging` | `retention_days` of `runner_logs` and `job_history` | At the next cleanup, once an hour |
 
 - **All or nothing:** if the file has a mistake, or if any other setting changed too, nothing changes. The log says why, and names the settings that need a restart. Adding, removing or renaming a pool or a backend needs one too.
@@ -243,7 +244,7 @@ openssl genrsa -out unused.pem 2048
 
 The old server refuses it, and arvm keeps the runners after such an error. Do not use the key of the new app with the old address, since arvm would send logins signed with it to whoever answers there.
 
-Runners that stay `terminating` because the old server cannot be reached, although their instance is gone, do not keep you from changing the server.
+Runners that stay `terminating` because the old server cannot be reached, although their instance is gone, do not keep you from changing the server. Neither do runners whose job is over, such as those with a [kept machine](#keep-the-machine-of-a-failed-job).
 
 **Changing the scope:** follow the same steps before you change `github.scope`. arvm does not notice that change. It deletes the runners of the old scope, also those that have a job.
 
@@ -320,6 +321,7 @@ pools:
 | `max_runners` | `10` | Maximum runners in the pool. |
 | `min_runners` | `0` | Runners kept waiting for a job, so that it starts without delay. They count towards `max_runners`. |
 | `max_job_time` | No limit | How long a job may run, such as `8h` or `1d12h`, at least `1m`. arvm then stops the job and deletes its runner. See [Job time limit](#job-time-limit). |
+| `keep_failed` | Off | How long to keep the machine of a failed job, such as `30m`, from `1m` to `24h`. Not for pools that run code from strangers. See [Keep the machine of a failed job](#keep-the-machine-of-a-failed-job). |
 | `enabled` | `true` | Whether arvm creates runners in the pool. With `false`, the pool is as after [`arvmctl pool disable`](command-reference.md#pools): it gets no new runners, and those without a job are removed. `arvmctl pool enable` and `disable` win over this setting until you change it. An empty value counts as not set, so the pool is enabled. The rest of its settings must still be valid. |
 | `ephemeral` | `false` | Has no effect other than a warning at startup unless it is `true`. Runners are always deleted after one job. |
 | `instance.image` | Required | Image to create instances from. Its format depends on the backend. |
@@ -366,6 +368,38 @@ pools:
 - **What happens:** arvm [asks the runner to stop](architecture.md#jobs-that-run-too-long). The job then ends on GitHub with `The runner has received a shutdown signal`, or as canceled on Gitea. arvm cannot show its own reason there. The [logs of the runner](http-api.md#runner-logs) in arvm and the log of arvm have it. If the job has not ended two minutes later, arvm deletes the instance.
 - **Other limits:** it is a safety net and does not replace `timeout-minutes`, which stops a job more cleanly and says why in its log. The lower of the two applies. GitHub's default for `timeout-minutes` is 6 hours, so choose more than that unless all workflows are known to be shorter.
 - **Changes:** a new value also applies to jobs that already run, once arvm has restarted with it.
+
+### Keep the machine of a failed job
+
+When a job fails and its log does not say why, `keep_failed` leaves you its machine to look into. It is off by default, and arvm then deletes the machine as soon as the job ends.
+
+Before you turn it on:
+
+- **Processes of the job keep running,** with their access to the network, until the machine is deleted.
+- **Secrets stay on the disk until then,** also if the machine is stopped: the code that was checked out, files that a step wrote, and logins such as that of `docker login`. Everyone who can use the backend on its host can read them.
+- **Do not use it for pools that run code from strangers,** such as pull requests from forks. A job can fail on purpose and leave a process running, which then has the machine and its network for the whole time.
+- **A kept machine takes a place** in `max_runners` and `max_concurrent_runners`, as well as its memory and disk. With `max_runners: 1`, the pool runs no jobs until the machine is deleted. arvm warns at startup and after a reload, and [`arvm doctor`](command-reference.md#check-the-setup) too, if kept machines can take all places. arvm does not check whether there is enough free disk space.
+
+```yaml
+pools:
+  - name: linux
+    backend: incus-local
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: images:ubuntu/24.04
+    max_runners: 4
+    keep_failed: 30m
+```
+
+- **Which jobs:** those with the result `failed`. The machines of jobs that were canceled, skipped, abandoned or [stopped by arvm](#job-time-limit) are deleted as usual. So is a machine if arvm missed the message about the end of its job.
+- **One for each pool:** the first machine stays. While a pool keeps one, arvm deletes the machines of other failed jobs.
+- **How long:** the time counts from the end of the job. arvm checks every minute. The machine stays longer while arvm is stopped or cannot reach its host. If arvm is not going to run any more, delete the machine first.
+- **Find it:** the runner has the [state](architecture.md#runner-states) `kept`, and `kept_until` in the [HTTP API](http-api.md) and the [dashboard](dashboard.md) says when it is deleted. `arvmctl runner list --state kept` lists all of them. The log of arvm has the name of the instance and its backend.
+- **Look into it:** use the backend's own tool on its host, such as `docker exec -it`, `incus exec`, `lxc exec` or `orb -m`. The job's files are in `_work` in the runner's directory. The runner does not start again, since GitHub or Gitea has removed it.
+- **Delete it early:** `arvmctl runner delete <id>`, or the dashboard. The next failed job is kept then.
+- **Changes:** a new value applies after a [reload](#reload-settings-without-a-restart) or restart, also to a machine that is already kept. If the pool is [disabled](command-reference.md#pools) or no longer in the configuration, or if `keep_failed` is not set any more, arvm deletes the machine at the next check. A [pause](command-reference.md#pause) does not do that.
+- **Restarts:** a restart of arvm does not change how long a machine is kept. If the host restarts or the machine stops, arvm does not start it again.
+- **After a downgrade** to a version of arvm without this setting, arvm does not delete kept machines by itself. `arvmctl runner delete` still works.
 
 ## API
 

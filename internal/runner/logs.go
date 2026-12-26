@@ -223,7 +223,7 @@ func (m *Manager) GetLogs(ctx context.Context, id string) (string, error) {
 }
 
 // FollowLogs passes the logs of a runner to emit, first what exists and then
-// what is added, until the runner is gone or ctx ends. The first call is made
+// what is added, until the runner is gone or kept, or ctx ends. The first call is made
 // right away, possibly with an empty text. It returns ErrNotFound without
 // calling emit if there is nothing to follow.
 func (m *Manager) FollowLogs(ctx context.Context, id string, emit func(text string) error) error {
@@ -238,6 +238,7 @@ func (m *Manager) FollowLogs(ctx context.Context, id string, emit func(text stri
 		if err != nil {
 			return err
 		}
+		final := m.hasFinalLogs(r)
 		logs, err := m.store.ListRunnerLogs(id, lastID)
 		if err != nil {
 			return err
@@ -260,7 +261,7 @@ func (m *Manager) FollowLogs(ctx context.Context, id string, emit func(text stri
 				return err
 			}
 		}
-		if r == nil {
+		if final {
 			return nil
 		}
 

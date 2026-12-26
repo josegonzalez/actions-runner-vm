@@ -856,6 +856,13 @@
               "null"
             ]
           },
+          "keep_failed": {
+            "description": "How long to keep the machine of a failed job, such as 30m, from 1m to 24h. It is deleted at once if this is not set. Not for pools that run code from strangers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "description": "Whether arvm creates runners in the pool. arvmctl pool enable and disable change that until arvm restarts.",
             "default": true,

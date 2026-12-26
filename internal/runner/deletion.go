@@ -303,6 +303,7 @@ func (m *Manager) forget(id string) error {
 	delete(m.offline, id)
 	delete(m.notConnected, id)
 	delete(m.endings, id)
+	delete(m.keptOutput, id)
 	return nil
 }
 

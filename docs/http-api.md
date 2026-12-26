@@ -179,7 +179,7 @@ If arvm listens on an address other than localhost and the mode is `none` or `op
 | GET | `/api/v1/pools` | List pools. |
 | GET | `/api/v1/pools/{name}/status` | Count a pool's runners. |
 | POST | `/api/v1/pools/{name}/enable` | Allow new runners in a pool. |
-| POST | `/api/v1/pools/{name}/disable` | Stop creating runners in a pool, and remove those that have no job. |
+| POST | `/api/v1/pools/{name}/disable` | Stop creating runners in a pool, and remove those that have no job, also a [kept machine](configuration.md#keep-the-machine-of-a-failed-job). |
 | GET | `/api/v1/pause` | Get whether arvm is [paused](command-reference.md#pause). |
 | POST | `/api/v1/pause` | Pause arvm: create no runners, and remove those that have no job. |
 | POST | `/api/v1/resume` | End a pause. |
@@ -381,7 +381,7 @@ Each line starts with where it comes from:
 - **Hidden content:** the just-in-time configuration that registers a GitHub runner, and the registration and token of a Gitea runner, are replaced by `*`, and control characters by `?`.
 - **Missing output:** arvm reads the Actions runner's output from the instance, and saves it just before it deletes the instance. If the instance does not answer within 10 seconds, it is deleted without saving.
 
-With `follow=true`, the response first has the existing logs and then new lines every few seconds. It ends when the runner is deleted or arvm stops. The [dashboard](dashboard.md) follows logs the same way, at `/runners/{id}/logs?follow=1`:
+With `follow=true`, the response first has the existing logs and then new lines every few seconds. It ends when the runner is deleted, when its machine is [kept](configuration.md#keep-the-machine-of-a-failed-job) after a failed job, or when arvm stops. The [dashboard](dashboard.md) follows logs the same way, at `/runners/{id}/logs?follow=1`:
 
 ```bash
 curl -N "http://localhost:8443/api/v1/runners/1f0c6f5e-7a53-4c0e-9b2e-3d1f4a5b6c7d/logs?follow=true"
@@ -400,6 +400,14 @@ The reason is in each runner's `error_message`, which only has a part of a long 
 While a runner still has its instance, you can look into it with [`arvm shell`](command-reference.md#open-a-shell-in-a-runner) on the host of the server. The API cannot do that.
 
 The error `the runner did not connect to GitHub within 2m0s` means that the runner was started, but that GitHub [says it is offline](architecture.md#runners-that-do-not-connect). The lines that start with `[runner]` in its logs usually have the reason, such as a missing library or a network that does not reach GitHub.
+
+### Look into the machine of a failed job
+
+A job can fail although its runner works. If its log does not say why, a pool can [keep its machine](configuration.md#keep-the-machine-of-a-failed-job) for a while. The runner then has the state `kept`, and `kept_until` is when arvm deletes it:
+
+```bash
+curl "http://localhost:8443/api/v1/runners?state=kept"
+```
 
 ### Lost runners
 

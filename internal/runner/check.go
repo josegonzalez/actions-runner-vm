@@ -44,6 +44,7 @@ func (m *Manager) noteFailure(down outage, r *store.Runner, err error) {
 // check does one round of checks on all runners. It only waits for providers,
 // since instances are deleted in the background.
 func (m *Manager) check(ctx context.Context) {
+	m.checkKept() // First, since a provider that does not answer must not delay it
 	// A request to remove a runner can always fail for that runner alone, which must not
 	// keep others from being replaced
 	down, lookups := outage{}, outage{}
@@ -53,6 +54,8 @@ func (m *Manager) check(ctx context.Context) {
 			m.checkInterrupted(ctx, r, down)
 		case StateTerminating, StateFailed:
 			m.checkStale(ctx, r, down)
+		case StateKept:
+			m.checkRegistration(ctx, r, down)
 		default:
 			before := down[r.Provider]
 			m.checkRunning(ctx, r, down)
@@ -120,7 +123,7 @@ func (m *Manager) lookUp(ctx context.Context, r *store.Runner) (found, error) {
 // not keep the others from being checked. It only logs errors.
 func (m *Manager) listToCheck() []*store.Runner {
 	var runners []*store.Runner
-	for _, state := range []State{StateRegistering, StateTerminating, StateFailed, StateIdle, StateBusy} {
+	for _, state := range []State{StateRegistering, StateTerminating, StateFailed, StateKept, StateIdle, StateBusy} {
 		rs, err := m.store.ListRunners("", string(state))
 		if err != nil {
 			m.log.Error().Err(err).Str("state", string(state)).Msg("Failed to list runners")
@@ -225,8 +228,8 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 		m.retryDeregister(ctx, r, down, due)
 		return
 	}
-	if state == string(StateTerminating) && r.JobStoppedAt.Valid {
-		// Its provider can still refuse to remove it because of the job
+	if state == string(StateTerminating) && (r.JobStoppedAt.Valid || r.JobEndedAt.Valid) {
+		// Its job is over, or its provider can still refuse to remove it because of the job
 		m.cleanupUnregistered(r.ID, due)
 		return
 	}
@@ -270,7 +273,7 @@ func (m *Manager) retryDeregister(ctx context.Context, r *store.Runner, down out
 
 // cleanupUnregistered deletes a runner without asking its provider: one that was never
 // registered, one that failed and has no instance, so that it cannot have a job, or one
-// whose job arvm has stopped.
+// whose job is over or was stopped by arvm.
 func (m *Manager) cleanupUnregistered(id string, due func(r *store.Runner) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

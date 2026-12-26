@@ -206,7 +206,7 @@ Jobs wait during a pause:
 - **GitHub:** arvm stays connected. For about a minute, until GitHub knows of the pause, it can still assign jobs to arvm. These wait until arvm resumes, and no other runner gets them. GitHub cancels jobs that are queued for more than 24 hours.
 - **Gitea:** arvm takes no jobs. They stay in Gitea's queue, so other runners of Gitea that have their labels can take them.
 
-With `--wait`, the command prints how many runners are left whenever that changes, and exits once there are none. It does not wait for `failed` runners whose instance is deleted, and says how many of them are kept. At the end, it also prints how many jobs wait.
+With `--wait`, the command prints how many runners are left whenever that changes, and exits once there are none. It does not wait for [kept machines](configuration.md#keep-the-machine-of-a-failed-job) of failed jobs, or for `failed` runners whose instance is deleted, and says how many of them are kept. At the end, it also prints how many jobs wait.
 
 - There is no time limit. Ctrl-C ends the waiting with exit code 1, but not the pause.
 - If nothing changes for a minute, it prints the names and states of the runners that are not `busy`, since removing them may not work. An `idle` or `registering` runner stays until GitHub or Gitea confirms that it has no job, so look at the log of arvm for the reason. If the [backend of a runner is unavailable](multiple-hosts.md#hosts-that-are-down), its instance cannot be deleted until the backend works again, and the command says so.
@@ -248,7 +248,7 @@ arvm stays connected to GitHub, and keeps asking [Gitea](gitea.md), for a disabl
 | `arvmctl pool list` | List pools with their backend, labels and limit. |
 | `arvmctl pool status <pool-name>` | Count a pool's idle, busy and pending runners. |
 | `arvmctl pool enable <pool-name>` | Allow new runners in a pool. |
-| `arvmctl pool disable <pool-name>` | Stop creating runners in a pool, and remove those that have no job. |
+| `arvmctl pool disable <pool-name>` | Stop creating runners in a pool, and remove those that have no job, also a [kept machine](configuration.md#keep-the-machine-of-a-failed-job). |
 
 ```bash
 arvmctl pool disable linux-runners

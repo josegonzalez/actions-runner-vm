@@ -105,6 +105,7 @@ If the lists cannot be read, arvm keeps the last demand, and completes no job.
 | `registering` | Registered at its provider, and starting. For GitHub, lasts until the runner is [connected](#runners-that-do-not-connect), or gets a job. For Gitea, until it was started. |
 | `idle` | Ready for a job. |
 | `busy` | Running a job. |
+| `kept` | Its job failed, and the pool [keeps the machine](configuration.md#keep-the-machine-of-a-failed-job) for a while. Counts towards the limits, but gets no job. |
 | `terminating` | Being deleted. Counts towards the limits until its instance is gone. |
 | `failed` | Could not be provisioned. Counts towards the limits until its instance is deleted, which usually happens at once. |
 
@@ -116,7 +117,7 @@ The [logs of a runner](http-api.md#runner-logs) must outlive its instance, but r
 
 - arvm stores the output of the install scripts, the setup script and provisioning errors in its database as they happen. If provisioning fails, it adds the console log.
 - The Actions runner, or gitea-runner, writes its output to `/var/log/arvm-runner.log` in the instance. arvm reads that file when someone asks for the logs, and every two seconds while someone follows them.
-- Just before arvm deletes an instance, it saves the end of that file in the database. An instance that does not answer within 10 seconds is deleted without saving.
+- Just before arvm deletes an instance, or when it starts to [keep](configuration.md#keep-the-machine-of-a-failed-job) it, it saves the end of that file in the database. An instance that does not answer within 10 seconds is deleted without saving.
 - At the same time, it reads how many processes the kernel killed for lack of memory. If the runner is [lost](http-api.md#lost-runners), it also saves the end of the runner's own logs, and asks Docker how the container stopped if that no longer runs.
 
 Jobs can change anything in their instance, including these files. arvm therefore limits how much it reads, and replaces characters that could control a terminal.
@@ -130,6 +131,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 - Idle and busy runners that their provider no longer knows are deleted. A runner unregisters after its job, so these are done.
 - Idle runners that are [not connected](#runners-that-do-not-connect), for example since their host was restarted, are replaced.
 - The job of a busy runner is stopped if it runs longer than the pool's [`max_job_time`](configuration.md#job-time-limit). This also works while GitHub or Gitea cannot be reached, and during a pause.
+- Machines of failed jobs that a pool [keeps](configuration.md#keep-the-machine-of-a-failed-job) are deleted when their time is over. This also works while GitHub or Gitea cannot be reached. After the job, arvm asks GitHub or Gitea once to remove the runner, and again every minute until there is an answer.
 - Runners without a job are removed if their pool is [disabled](command-reference.md#pools) or arvm is [paused](command-reference.md#pause). This also happens right after the command. During a pause, it includes runners of pools that are no longer in the configuration. arvm removes a registered runner from its provider first, and keeps it if it [has a job](#runners-that-may-have-a-job).
 - The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
 - If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart. If GitHub or Gitea cannot be reached to ask whether the runner [has a job](#runners-that-may-have-a-job), arvm asks again every minute.
@@ -158,7 +160,7 @@ At startup, jobs that are `in_progress` but have no runner anymore also become `
 
 ### After a change of the GitHub server
 
-Another GitHub server does not know the existing runners. arvm would take them for done, and delete them during their jobs. It therefore remembers the server that its runners belong to. If `github.api_url` names another one, arvm exits at startup, before it changes anything, until the runners are gone. `failed` runners whose instance is deleted do not count. See [Changing the server](configuration.md#changing-the-server) for the steps.
+Another GitHub server does not know the existing runners. arvm would take them for done, and delete them during their jobs. It therefore remembers the server that its runners belong to. If `github.api_url` names another one, arvm exits at startup, before it changes anything, until the runners are gone. Runners whose job is over, and `failed` ones whose instance is deleted, do not count. See [Changing the server](configuration.md#changing-the-server) for the steps.
 
 ### Runners that do not connect
 
@@ -187,7 +189,7 @@ An idle runner that is offline is only deleted after the first answer. After any
 
 Gitea also removes a runner that has a job, and does not reliably say whether there is one. arvm therefore looks for the job before it removes a registered Gitea runner: it disables the runner, so that it gets no new job, waits 2 seconds, and reads the running jobs twice. It also asks for each job that it has stored for the runner and that is not completed. This can take up to 2 minutes. If Gitea cannot answer, or a list is incomplete, the runner stays disabled, its instance is kept and arvm asks again. Only if the lists stay unusable for a runner without a known job, and Gitea says for 24 hours that it is not busy, is it removed. See the [job time limit](gitea.md#job-time-limit).
 
-The same question comes before each further attempt to delete an instance, also if you deleted the runner yourself, but not if arvm [stopped its job](#jobs-that-run-too-long). If the first attempt failed and the runner has a job, arvm only tries again after that job, so repeat the deletion if it cannot wait.
+The same question comes before each further attempt to delete an instance, also if you deleted the runner yourself, but not if its job is over or arvm [stopped it](#jobs-that-run-too-long). If the first attempt failed and the runner has a job, arvm only tries again after that job, so repeat the deletion if it cannot wait.
 
 arvm logs a warning for each runner that it keeps because it has a job or GitHub cannot be asked, once a day, with the command that deletes it anyway:
 

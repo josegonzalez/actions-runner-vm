@@ -1,0 +1,384 @@
+package runner
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+// keptTest has a pool that keeps the machines of failed jobs for 30 minutes, and one that
+// does not keep any.
+type keptTest struct{ *jobTimeTest }
+
+func testKept(t *testing.T, f func(t *testing.T, kt *keptTest)) {
+	t.Helper()
+	testJobTime(t, func(t *testing.T, jt *jobTimeTest) {
+		kt := &keptTest{jt}
+		kt.keep("30m")
+		f(t, kt)
+	})
+}
+
+// keep changes the setting of the pool.
+func (kt *keptTest) keep(value string) {
+	kt.usePool(config.PoolConfig{Name: "test-pool", Backend: "test-backend", MaxRunners: 10, KeepFailed: value})
+}
+
+func (kt *keptTest) usePool(p config.PoolConfig) {
+	kt.m.poolMgr = pool.NewManager([]config.PoolConfig{p, {Name: "free", Backend: "test-backend", MaxRunners: 10}}, kt.s, kt.m.log)
+}
+
+// end sends the message about the end of a runner's job, and waits for what it starts.
+func (kt *keptTest) end(name, result string, finished time.Time) {
+	kt.Helper()
+	if err := kt.m.JobCompleted(context.Background(), types.JobEvent{RequestID: kt.jobs[name], RunnerName: name, Result: result, FinishedAt: finished}); err != nil {
+		kt.Fatal(err)
+	}
+	kt.m.wg.Wait()
+}
+
+func (kt *keptTest) wantUntil(name string, want time.Time) {
+	kt.Helper()
+	kt.want(name, StateKept, true)
+	if r := kt.m.Get(name); r != nil && !r.KeptUntil.Equal(want) {
+		kt.Errorf("Expected %s to be kept until %s, got %s", name, want, r.KeptUntil)
+	}
+}
+
+func TestKept_Results(t *testing.T) {
+	for _, tc := range []struct {
+		name, pool, result string
+		change             func(kt *keptTest)
+		want               bool
+	}{
+		{"failed", "test-pool", "failed", nil, true},
+		{"succeeded", "test-pool", "succeeded", nil, false},
+		{"canceled", "test-pool", "canceled", nil, false},
+		{"skipped", "test-pool", "skipped", nil, false},
+		{"abandoned", "test-pool", "abandoned", nil, false},
+		{"no result", "test-pool", "", nil, false},
+		{"pool without the setting", "free", "failed", nil, false},
+		{"pool not in the configuration", "gone", "failed", nil, false},
+		{"disabled pool", "test-pool", "failed", func(kt *keptTest) { kt.must(kt.m.poolMgr.Disable("test-pool")) }, false},
+		{"during a pause", "test-pool", "failed", func(kt *keptTest) { kt.must(kt.m.poolMgr.Pause()) }, true},
+		{"stopped by arvm", "test-pool", "failed", func(kt *keptTest) { kt.must(kt.s.SetJobStopped("r1", "1h", time.Now())) }, false},
+		{"stopped by arvm before a restart", "test-pool", "failed", func(kt *keptTest) {
+			kt.must(kt.s.SetJobStopped("r1", "1h", time.Now()))
+			kt.restart(kt.gh)
+		}, false},
+		{"start of the job was missed", "test-pool", "failed", func(kt *keptTest) {
+			kt.exec("UPDATE runners SET state = 'idle', current_job_id = NULL")
+		}, true},
+		{"setup failed", "test-pool", "failed", func(kt *keptTest) { kt.exec("UPDATE runners SET state = 'failed'") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testKept(t, func(t *testing.T, kt *keptTest) {
+				kt.busy("r1", tc.pool, time.Minute)
+				if tc.change != nil {
+					tc.change(kt)
+				}
+				kt.end("r1", tc.result, time.Now())
+				if !tc.want {
+					kt.wantGone("r1")
+					kt.wantCalls("delete", 1)
+					return
+				}
+				kt.wantUntil("r1", time.Now().Add(30*time.Minute))
+				kt.wantCalls("delete", 0)
+				if r := kt.m.Get("r1"); r.CurrentJobID != 7 {
+					t.Errorf("Expected the job that failed, got %d", r.CurrentJobID)
+				}
+				kt.wantJob("completed", "failed", true)
+				for _, want := range []string{`"instance":"r1"`, `"backend":"b"`, `"until":`} {
+					if !strings.Contains(kt.log.String(), want) {
+						t.Errorf("Expected %s in the log, got %s", want, kt.log)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestKept_Deleting(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.busy("r1", "test-pool", time.Minute)
+		kt.b.onDelete = func(context.Context, string) error { return errTest }
+		_ = kt.m.Delete(context.Background(), "r1")
+		kt.end("r1", "failed", time.Now())
+		kt.want("r1", StateTerminating, true)
+
+		// Its job is over, so nobody has to say that it has none
+		kt.b.onDelete = nil
+		kt.answer("", errUnreachable)
+		kt.after(retryDelay + time.Second)
+		kt.check()
+		if r, err := kt.s.GetRunner("r1"); err != nil || r.InstanceID.Valid {
+			t.Errorf("Expected the instance to be deleted, got %+v, %v", r, err)
+		}
+	})
+}
+
+func TestKept_Times(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		start := time.Now()
+		kt.busy("r1", "test-pool", time.Minute)
+		kt.end("r1", "failed", time.Time{})
+		kt.after(5 * time.Minute)
+		kt.end("r1", "failed", time.Now()) // The same message again
+		kt.wantUntil("r1", start.Add(30*time.Minute))
+		kt.after(24 * time.Minute)
+		kt.check()
+		kt.want("r1", StateKept, true)
+		kt.after(2 * time.Minute)
+		kt.check()
+		kt.wantGone("r1")
+	})
+
+	for _, tc := range []struct {
+		name  string
+		ended time.Duration // Before the message
+		want  time.Duration // Until the deletion, or 0 if it is deleted at once
+	}{
+		{"ended before", 10 * time.Minute, 20 * time.Minute},
+		{"already over", 40 * time.Minute, 0},
+		{"in the future", -time.Hour, 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testKept(t, func(t *testing.T, kt *keptTest) {
+				kt.busy("r1", "test-pool", time.Hour)
+				kt.end("r1", "failed", time.Now().Add(-tc.ended))
+				if tc.want == 0 {
+					kt.wantGone("r1")
+					return
+				}
+				kt.wantUntil("r1", time.Now().Add(tc.want))
+			})
+		})
+	}
+}
+
+func TestKept_OnePerPool(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.busy("r1", "test-pool", time.Minute)
+		kt.busy("r2", "test-pool", time.Minute)
+		kt.busy("r3", "test-pool", time.Minute)
+		kt.end("r1", "failed", time.Now())
+		kt.end("r2", "failed", time.Now())
+		kt.want("r1", StateKept, true)
+		kt.wantGone("r2")
+
+		kt.must(kt.m.Delete(context.Background(), "r1"))
+		kt.wantGone("r1")
+		kt.end("r3", "failed", time.Now())
+		kt.want("r3", StateKept, true)
+	})
+	t.Run("at the same time", func(t *testing.T) {
+		testKept(t, func(t *testing.T, kt *keptTest) {
+			for _, name := range []string{"r1", "r2"} {
+				kt.busy(name, "test-pool", time.Minute)
+			}
+			for _, name := range []string{"r1", "r2"} {
+				go func() {
+					if err := kt.m.JobCompleted(context.Background(), types.JobEvent{RequestID: kt.jobs[name], RunnerName: name, Result: "failed"}); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			synctest.Wait()
+			if runners, err := kt.m.List("", ""); err != nil || len(runners) != 1 || runners[0].State != StateKept {
+				t.Errorf("Expected one kept runner, got %+v, %v", runners, err)
+			}
+			kt.wantCalls("delete", 1)
+		})
+	})
+}
+
+func TestKept_Changes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(kt *keptTest)
+		want   bool
+	}{
+		"longer":  {func(kt *keptTest) { kt.keep("1h") }, true},
+		"shorter": {func(kt *keptTest) { kt.keep("5m") }, false},
+		"not set": {func(kt *keptTest) { kt.keep("") }, false},
+		"pool gone": {func(kt *keptTest) {
+			kt.usePool(config.PoolConfig{Name: "new", Backend: "test-backend", MaxRunners: 1, KeepFailed: "1h"})
+		}, false},
+		"pool disabled": {func(kt *keptTest) { kt.keep("1h"); kt.must(kt.m.poolMgr.Disable("test-pool")) }, false},
+		"paused":        {func(kt *keptTest) { kt.keep("1h"); kt.must(kt.m.poolMgr.Pause()) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testKept(t, func(t *testing.T, kt *keptTest) {
+				kt.busy("r1", "test-pool", time.Minute)
+				kt.end("r1", "failed", time.Now())
+				kt.after(20 * time.Minute)
+				tc.change(kt)
+				kt.after(20 * time.Minute)
+				kt.restart(kt.gh)
+				kt.m.drain(context.Background())
+				kt.check()
+				if tc.want {
+					kt.want("r1", StateKept, true)
+				} else {
+					kt.wantGone("r1")
+				}
+			})
+		})
+	}
+}
+
+// A provider that takes long to answer about another runner does not delay the deletion.
+func TestKept_SlowProvider(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.busy("r1", "test-pool", time.Minute)
+		kt.end("r1", "failed", time.Now())
+		kt.busy("r2", "free", time.Minute)
+		kt.after(31 * time.Minute)
+		asked := false
+		kt.gh.onExists = func(context.Context, string) (bool, error) {
+			asked = true
+			if r := kt.m.Get("r1"); r != nil && r.State == StateKept {
+				t.Error("Expected the deletion to have started")
+			}
+			return true, nil
+		}
+		kt.check()
+		if !asked {
+			t.Error("Expected a question about the other runner")
+		}
+		kt.wantGone("r1")
+	})
+}
+
+// Its provider can only be asked once, since it can be another server later.
+func TestKept_Registration(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.busy("r1", "test-pool", time.Minute)
+		answer, answerErr := types.RemovalHasJob, error(nil)
+		kt.gh.onRemove = func(context.Context, string) (types.Removal, error) { return answer, answerErr }
+		kt.end("r1", "failed", time.Now())
+		kt.wantCalls("remove", 1)
+		answer, answerErr = "", errUnreachable
+		kt.check()
+		kt.wantCalls("remove", 2)
+		answer, answerErr = types.RemovalDone, nil
+		kt.check()
+		kt.wantCalls("remove", 3)
+		if r := kt.m.Get("r1"); r == nil || r.GitHubRunnerID != 0 {
+			t.Errorf("Expected no registration, got %+v", r)
+		}
+
+		// The first deletion fails, and the second works
+		kt.check()
+		kt.after(31 * time.Minute)
+		kt.b.onDelete = func(context.Context, string) error { return errTest }
+		kt.check()
+		kt.want("r1", StateTerminating, true)
+		kt.restart(kt.gh)
+		kt.b.onDelete = nil
+		kt.after(retryDelay + time.Second)
+		kt.check()
+		kt.wantGone("r1")
+		kt.wantCalls("remove", 3)
+		kt.wantCalls("exists r1", 0)
+	})
+	t.Run("no answer", func(t *testing.T) {
+		testKept(t, func(t *testing.T, kt *keptTest) {
+			kt.busy("r1", "test-pool", time.Minute)
+			kt.answer("", errUnreachable)
+			kt.end("r1", "failed", time.Now())
+			kt.after(31 * time.Minute)
+			kt.check()
+			kt.wantCalls("delete", 1)
+			kt.want("r1", StateTerminating, false)
+			kt.answer(types.RemovalUnknown, nil)
+			kt.after(retryDelay + time.Second)
+			kt.check()
+			kt.wantGone("r1")
+		})
+	})
+}
+
+func TestKept_Output(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.b.instance.Append("the job failed\n")
+		kt.busy("r1", "test-pool", time.Minute)
+		var followed strings.Builder
+		done := make(chan error, 1)
+		go func() {
+			done <- kt.m.FollowLogs(kt.Context(), "r1", func(text string) error { followed.WriteString(text); return nil })
+		}()
+		synctest.Wait()
+		kt.end("r1", "failed", time.Now())
+		kt.after(kt.m.followEvery)
+		select {
+		case err := <-done:
+			if err != nil || followed.String() != "[runner] the job failed\n" {
+				t.Errorf("Followed %q, %v", followed.String(), err)
+			}
+		default:
+			t.Fatal("Expected following the logs to end")
+		}
+
+		// What someone does in the machine later does not count
+		kt.b.instance.Append("something else\n")
+		kt.restart(kt.gh)
+		for range 2 {
+			kt.check()
+			if logs, err := kt.m.GetLogs(kt.Context(), "r1"); err != nil || logs != "[runner] the job failed\n" {
+				t.Errorf("Expected the output of the job, got %q, %v", logs, err)
+			}
+			kt.after(31 * time.Minute)
+		}
+		kt.wantGone("r1")
+	})
+}
+
+// A message that arrives while arvm stops is handled after the next start.
+func TestKept_WhileStopping(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.b.instance.Append("the job failed\n")
+		kt.busy("r1", "test-pool", time.Minute)
+		kt.m.stopped = true
+		kt.end("r1", "failed", time.Now())
+		kt.want("r1", StateKept, true)
+		kt.wantCalls("output", 0)
+		kt.wantCalls("remove", 0)
+
+		kt.restart(kt.gh)
+		kt.check()
+		kt.wantUntil("r1", time.Now().Add(30*time.Minute))
+		kt.wantCalls("output", 1)
+		kt.wantCalls("remove", 1)
+	})
+}
+
+// Gitea's runners are disabled before they are removed, unless their job is over.
+func TestKept_Gitea(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.busy("r1", "test-pool", time.Minute)
+		kt.exec("UPDATE runners SET provider = 'gitea'")
+		kt.exec("UPDATE jobs SET provider = 'gitea'")
+		api := newFakeGitea(&callLog{})
+		api.add(42, "r1", "idle")
+		kt.m.gitea = newGiteaProvider(api, kt.s, kt.m.log)
+		if err := kt.m.JobCompleted(context.Background(), types.JobEvent{Provider: "gitea", RequestID: 7, RunnerID: 42, Result: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+		kt.m.wg.Wait()
+		kt.want("r1", StateKept, true)
+		if r, err := kt.s.GetRunner("r1"); err != nil || r.Disabled || r.GitHubRunnerID.Int64 != 0 {
+			t.Errorf("Expected no registration and no request to disable it, got %+v, %v", r, err)
+		}
+		if got := api.calls.get(); api.has(42) || !slices.Equal(got, []string{"get 42", "unregister 42"}) {
+			t.Errorf("Expected that it is only removed, got %v", got)
+		}
+	})
+}

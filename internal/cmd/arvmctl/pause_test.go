@@ -84,6 +84,7 @@ func TestPauseWait(t *testing.T) {
 		"busy twice":  {&answers{runners: [][]client.Runner{{busy}, {busy}, none}}, time.Hour, "1 runner left\n" + end},
 		"two":         {&answers{runners: [][]client.Runner{{busy, terminating}, {busy}, none}}, time.Hour, "2 runners left\n1 runner left\n" + end},
 		"failed":      {&answers{runners: [][]client.Runner{{failed}}}, time.Hour, end + "1 failed runner is kept\n"},
+		"kept":        {&answers{runners: [][]client.Runner{{{Name: "r8", State: "kept", InstanceID: "i"}}}}, time.Hour, end + "1 failed runner is kept\n"},
 		"terminating": {&answers{runners: [][]client.Runner{{terminating, busy}, {terminating, busy}, {terminating, busy}, none}}, 0, "2 runners left\n  r3 is terminating\n" + end},
 		"unavailable": {
 			&answers{runners: [][]client.Runner{{terminating}, {terminating}, none}, pools: []client.Pool{{Backend: "down", Available: new(false)}}}, 0,

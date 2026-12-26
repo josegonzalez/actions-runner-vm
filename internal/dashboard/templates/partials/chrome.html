@@ -60,7 +60,7 @@ arvm
 {{- end}}
 
 {{define "state" -}}
-<span class="badge {{if eq . "idle"}}tint-ok{{else if eq . "busy"}}text-bg-primary{{else if eq . "failed"}}tint-danger{{else if eq . "terminating"}}tint-warn{{else}}tint-neutral{{end}}">{{.}}</span>
+<span class="badge {{if eq . "idle"}}tint-ok{{else if eq . "busy"}}text-bg-primary{{else if eq . "failed"}}tint-danger{{else if or (eq . "terminating") (eq . "kept")}}tint-warn{{else}}tint-neutral{{end}}">{{.}}</span>
 {{- end}}
 
 {{/* With an id, a link keeps the focus when htmx reloads its table */}}

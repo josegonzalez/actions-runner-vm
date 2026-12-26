@@ -708,6 +708,7 @@ func TestBackup_EarlierVersions(t *testing.T) {
 			"ALTER TABLE runners ADD COLUMN job_stopped_at DATETIME",
 			"ALTER TABLE runners ADD COLUMN job_stop_limit TEXT",
 		}},
+		{"ended jobs", []string{"ALTER TABLE runners ADD COLUMN job_ended_at DATETIME"}},
 	} {
 		queries = append(queries, version.added...)
 		t.Run(version.name, func(t *testing.T) {

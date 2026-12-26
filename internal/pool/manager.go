@@ -233,14 +233,16 @@ func (m *Manager) Get(name string) *Pool {
 	return &pool
 }
 
-// SetLimits changes how many runners the pools have to those in pools. It leaves other
-// settings and unknown pools as they are, and removes no runner.
+// SetLimits changes how many runners the pools have, and how long they keep the machine of
+// a failed job, to what is in pools. It leaves other settings and unknown pools as they
+// are, and removes no runner.
 func (m *Manager) SetLimits(pools []config.PoolConfig) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, cfg := range pools {
 		if p := m.pools[cfg.Name]; p != nil {
 			p.Config.MaxRunners, p.Config.MinRunners = cfg.MaxRunners, cfg.MinRunners
+			p.Config.KeepFailed = cfg.KeepFailed
 		}
 	}
 }
@@ -491,6 +493,7 @@ func (m *Manager) BackingOff(name string) bool {
 type Usage struct {
 	Serving int // Can run a job of the pool now or soon, or are running one
 	Active  int // Serving runners plus others that take up room on the host
+	Kept    int // Active runners whose machine is kept since its job failed
 }
 
 // GetUsage returns the runner counts of a pool.
@@ -506,6 +509,9 @@ func (m *Manager) GetUsage(name string) (Usage, error) {
 		case "failed", "terminating":
 			// The host has room again only once the instance is gone
 			usage.Active += count.WithInstances
+		case "kept":
+			usage.Active += count.Total
+			usage.Kept += count.Total
 		case "draining":
 			usage.Active += count.Total
 		default:
