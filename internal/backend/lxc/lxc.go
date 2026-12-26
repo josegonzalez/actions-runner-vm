@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
@@ -220,12 +221,26 @@ func CheckAccess(ctx context.Context, command func(ctx context.Context, args ...
 }
 
 // check runs a command without its output, which can have the names of instances. The
-// error has what the command printed to stderr.
+// error has the end of what the command printed to stderr, without characters that could
+// control a terminal, since it can come from the server.
 func check(ctx context.Context, cmd *exec.Cmd) error {
 	_, err := cli.Output(ctx, cmd)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+		return fmt.Errorf("%w: %s", err, printable(exitErr.Stderr))
 	}
 	return err
+}
+
+// printable returns the end of an output for an error.
+func printable(output []byte) string {
+	const limit = 2 << 10
+	output = output[max(0, len(output)-limit):]
+	text := strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
+			return '?'
+		}
+		return r
+	}, strings.ToValidUTF8(string(output), "?"))
+	return strings.TrimSpace(text)
 }

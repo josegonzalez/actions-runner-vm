@@ -44,6 +44,77 @@ func TestUnavailableBackend(t *testing.T) {
 	}
 }
 
+// Runners that are left from before an outage take the places of a pool. They must be
+// gone soon after the backend works again, although an attempt failed just before.
+func TestUnavailableBackend_ReturnsPlaces(t *testing.T) {
+	tt := newTracked(t)
+	tt.b.unavailable.Store(true)
+	tt.add("r1", StateProvisioning, false, 0)
+	tt.add("r2", StateFailed, false, 0)
+	tt.add("r3", StateTerminating, true, 0)
+	tt.add("r4", StateTerminating, false, 0)
+	tt.add("gone", StateFailed, false, 0)
+	if _, err := tt.s.DB().Exec("UPDATE runners SET instance_id = '' WHERE id = 'gone'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.m.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer tt.m.Stop()
+	active := func() int {
+		usage, err := tt.m.poolMgr.GetUsage("test-pool")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return usage.Active
+	}
+	waitFor(t, func() bool { return strings.Contains(tt.log.String(), "backend b is unavailable") })
+	if got := active(); got != 4 {
+		t.Errorf("Expected 4 places to be taken, got %d", got)
+	}
+
+	tt.b.unavailable.Store(false)
+	tt.m.CleanUpBackend(context.Background(), "b")
+	waitFor(t, func() bool { return active() == 0 })
+	if r := tt.m.Get("gone"); r == nil {
+		t.Error("Expected the record of a failed runner without an instance to be kept for a while")
+	}
+}
+
+// An attempt to delete a runner can still fail for the outage when the backend works
+// again. The next one is due at once then, but not for another reason.
+func TestUnavailableBackend_AttemptDuringReturn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		due  bool
+	}{
+		{"outage", types.ErrBackendUnavailable, true},
+		{"instance may appear", errMayAppear, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTracked(t)
+			tt.add("r1", StateTerminating, false, 0)
+			d := &deletion{done: make(chan struct{})}
+			tt.m.deletions["r1"] = d
+			tt.m.CleanUpBackend(context.Background(), "b")
+			tt.check()
+			tt.wantCalls("delete", 0)
+			<-tt.m.checkNow
+			tt.m.instanceDeleted(context.Background(), "r1", d, tc.err)
+			if got := len(tt.m.checkNow) == 1; got != tc.due {
+				t.Errorf("Expected another round of checks: %v, got %v", tc.due, got)
+			}
+			tt.check()
+			want := 0
+			if tc.due {
+				want = 1
+			}
+			tt.wantCalls("delete", want)
+		})
+	}
+}
+
 func TestUnavailableBackend_DeleteByHand(t *testing.T) {
 	tt := newTracked(t)
 	tt.b.unavailable.Store(true)

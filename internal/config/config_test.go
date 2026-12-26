@@ -996,3 +996,19 @@ pools: [{name: p1, backend: b1, labels: [linux], instance: {image: i}}]
 		t.Errorf("Unexpected error: %v", err)
 	}
 }
+
+// Such a value would be an option for the backend's tool.
+func TestValidate_RemoteLikeOption(t *testing.T) {
+	for _, setting := range []string{"remote: --force-local", "project: -v", "remote: pi1", "project: a-b"} {
+		cfg, err := Parse([]byte("backends:\n  - {name: b1, type: incus-vm, "+setting+"}\n"), "yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.GitHub = GitHubConfig{AppID: 1, InstallationID: 1, PrivateKey: "key", Scope: ScopeConfig{Type: "organization", Name: "o"}}
+		cfg.Pools = []PoolConfig{{Name: "p", Backend: "b1", Labels: []string{"l"}, Instance: InstanceConfig{Image: "i"}, Ephemeral: true}}
+		err = cfg.Validate()
+		if refused := strings.Contains(setting, ": -"); (err != nil) != refused || (err != nil && !strings.Contains(err.Error(), `backend "b1"`)) {
+			t.Errorf("%s: expected an error with the backend's name: %v, got %v", setting, refused, err)
+		}
+	}
+}

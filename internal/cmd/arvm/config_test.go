@@ -2,6 +2,10 @@ package arvm
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io/fs"
 	"os"
@@ -364,6 +368,45 @@ func TestTokenList_IncompleteConfig(t *testing.T) {
 			if _, err := execute(t, "token", command, "--config", path); err != nil {
 				t.Errorf("%s with %s: unexpected error: %v", command, path, err)
 			}
+		}
+	}
+}
+
+// The host of a backend can answer with anything.
+func TestServe_ErrorOfBackend(t *testing.T) {
+	home := isolate(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeFile(t, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), home, "key.pem")
+	bin := filepath.Join(home, "bin")
+	tool := writeFile(t, "#!/bin/sh\n{ echo start; head -c 100000 /dev/zero | tr '\\0' x; printf '\\033[2J\\351 refused\\n'; } >&2\nexit 1\n", bin, "incus")
+	if err := os.Chmod(tool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	path := writeFile(t, `
+github:
+  app_id: 1
+  installation_id: 1
+  private_key_path: `+keyFile+`
+  scope: {type: organization, name: o}
+api: {listen: "127.0.0.1:0"}
+database: {path: `+filepath.Join(home, "state.db")+`}
+backends:
+  - {name: b, type: incus-vm}
+pools:
+  - {name: p, backend: b, labels: [l], max_runners: 1, ephemeral: true, instance: {image: i}}
+`, home, "config.yaml")
+
+	out, err := execute(t, "serve", "--config", path)
+	if err == nil {
+		t.Fatal("Expected an error")
+	}
+	for _, text := range []string{err.Error(), out} {
+		if !strings.HasSuffix(strings.TrimSpace(text), "x?[2J? refused") || !strings.Contains(text, "backend b") || strings.Contains(text, "start") || strings.ContainsAny(text, "\x1b\xe9") || len(text) > 2500 {
+			t.Errorf("Expected the end of the error without control characters, got %d bytes: %q", len(text), text)
 		}
 	}
 }

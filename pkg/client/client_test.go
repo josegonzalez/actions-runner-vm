@@ -563,3 +563,23 @@ func TestJobStruct(t *testing.T) {
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
+
+// Servers of older versions do not say whether a pool is available. That must not look
+// like an outage.
+func TestPool_AvailableOfOldServer(t *testing.T) {
+	for _, value := range []any{&Pool{}, &PoolStatus{}} {
+		for _, sent := range []string{`{"name":"p"}`, `{"name":"p","available":false}`, `{"name":"p","available":true}`} {
+			if err := json.Unmarshal([]byte(sent), value); err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, want, known := strings.Cut(sent, `"available":`)
+			if known != strings.Contains(string(data), "available") || (known && !strings.Contains(string(data), `"available":`+strings.TrimSuffix(want, "}"))) {
+				t.Errorf("Expected the value of %s, got %s", sent, data)
+			}
+		}
+	}
+}

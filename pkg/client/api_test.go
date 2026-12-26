@@ -192,11 +192,11 @@ func TestAPI_PoolNameWithSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
-	if status.Enabled || !status.Available {
+	if status.Enabled || status.Available == nil || !*status.Available {
 		t.Errorf("Expected the pool to be disabled and available, got %+v", status)
 	}
 	pools, err := c.ListPools(ctx)
-	if err != nil || len(pools) != 2 || !pools[0].Available {
+	if err != nil || len(pools) != 2 || pools[0].Available == nil || !*pools[0].Available {
 		t.Errorf("Expected the pools to be available, got %+v, %v", pools, err)
 	}
 }

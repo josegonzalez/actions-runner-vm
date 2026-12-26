@@ -223,7 +223,7 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | Field | Description |
 |-------|-------------|
 | `enabled` | Whether new runners are allowed in the pool. |
-| `available` | `false` if the pool's backend did not work when arvm started, and [has not worked since](multiple-hosts.md#hosts-that-are-down). The pool gets no runners then. |
+| `available` | `false` if the pool's backend did not work when arvm started, and [has not worked since](multiple-hosts.md#hosts-that-are-down). The pool gets no runners then. Servers of older versions do not send it. |
 | `pending_runners` | Runners that are being set up. |
 
 ## Job fields

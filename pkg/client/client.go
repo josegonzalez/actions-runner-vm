@@ -49,22 +49,22 @@ type Pool struct {
 	Labels     []string `json:"labels"`
 	MaxRunners int      `json:"max_runners"`
 	Enabled    bool     `json:"enabled"`
-	// Available says whether the pool's backend works. It is also false if the server is
-	// too old to send it
-	Available bool `json:"available"`
+	// Available says whether the pool's backend works. It is nil if the server is too old
+	// to send it
+	Available *bool `json:"available,omitempty"`
 }
 
 // PoolStatus contains pool status information.
 type PoolStatus struct {
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
-	// Available says whether the pool's backend works. It is also false if the server is
-	// too old to send it
-	Available      bool `json:"available"`
-	TotalRunners   int  `json:"total_runners"`
-	IdleRunners    int  `json:"idle_runners"`
-	BusyRunners    int  `json:"busy_runners"`
-	PendingRunners int  `json:"pending_runners"`
+	// Available says whether the pool's backend works. It is nil if the server is too old
+	// to send it
+	Available      *bool `json:"available,omitempty"`
+	TotalRunners   int   `json:"total_runners"`
+	IdleRunners    int   `json:"idle_runners"`
+	BusyRunners    int   `json:"busy_runners"`
+	PendingRunners int   `json:"pending_runners"`
 }
 
 // Job represents a job record. Provider is github or gitea, or empty if the

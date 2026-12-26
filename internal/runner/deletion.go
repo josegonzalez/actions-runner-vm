@@ -230,7 +230,7 @@ func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, e
 	if err != nil {
 		if errors.Is(err, errMayAppear) || errors.Is(err, types.ErrBackendUnavailable) {
 			m.log.Info().Str("runner", id).Str("reason", err.Error()).Msg("Keeping the runner for now, since its instance cannot be deleted yet")
-			if r != nil {
+			if r != nil && !m.returnedSince(r, err) {
 				m.save(r)
 			}
 		} else if ctx.Err() == nil {
@@ -264,6 +264,20 @@ func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, e
 		return nil, false
 	}
 	return r, d.gone
+}
+
+// returnedSince reports whether the backend of a runner works again since an attempt
+// to delete the runner failed with err. The next attempt is due at once then. The caller
+// holds the mutex.
+func (m *Manager) returnedSince(r *store.Runner, err error) bool {
+	if !errors.Is(err, types.ErrBackendUnavailable) || !r.UpdatedAt.Before(m.returned[r.BackendType]) {
+		return false
+	}
+	select {
+	case m.checkNow <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 // endDeletion ends an attempt. The caller holds the mutex.

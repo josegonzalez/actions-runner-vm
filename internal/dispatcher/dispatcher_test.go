@@ -242,7 +242,10 @@ func TestUnavailableBackend(t *testing.T) {
 	start := func(t *testing.T) (*Dispatcher, *fakeCreator, pool.Group) {
 		t.Helper()
 		works = false
-		d, f, poolMgr, g := setup(t, 100, config.PoolConfig{Name: "on-x", Backend: "x", MaxRunners: 5}, config.PoolConfig{Name: "on-y", Backend: "y", MaxRunners: 5})
+		d, f, poolMgr, g := setup(t, 100, config.PoolConfig{Name: "on-x", Backend: "x", MaxRunners: 5}, config.PoolConfig{Name: "on-y", Backend: "y", MaxRunners: 5}, config.PoolConfig{Name: "off", Backend: "x", MaxRunners: 5})
+		if err := poolMgr.Disable("off"); err != nil {
+			t.Fatal(err)
+		}
 		poolMgr.WatchBackends(func(name string) bool { return works || name == "y" })
 		return d, f, g
 	}
@@ -270,7 +273,9 @@ func TestUnavailableBackend(t *testing.T) {
 			addRunner(t, f, id, "on-x", "busy")
 		}
 		addRunner(t, f, "4", "on-x", "terminating")
-		wantCapacity(t, d, g, 8)
+		addRunner(t, f, "5", "off", "busy")
+		addRunner(t, f, "6", "off", "idle")
+		wantCapacity(t, d, g, 9)
 		works = true
 		wantCapacity(t, d, g, 10)
 	})

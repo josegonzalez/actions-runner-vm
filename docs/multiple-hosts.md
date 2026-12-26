@@ -53,7 +53,7 @@ pools:
 
 ## How jobs are shared
 
-Pools share jobs when they have the same set of labels. Their order and case do not matter.
+Pools share jobs when they have the same set of labels. Their order and case do not matter. A job can run in any of them, so all of them should isolate jobs equally well.
 
 - A new runner goes to the pool with the most free capacity, which is `max_runners` minus its current runners.
 - Once a pool is full, its jobs go to the others. When all are full, jobs wait on GitHub.
@@ -75,7 +75,7 @@ When arvm starts, it checks all backends at the same time, for up to 30 seconds 
 A pool whose backend did not work gets no runners. New jobs go to other pools with the same labels, or wait on GitHub. Its [status](http-api.md#pool-fields) has `"available": false`, and the [dashboard](dashboard.md) shows `backend unavailable`.
 
 - **Trying again:** arvm checks the backend again after 10 seconds, and then waits twice as long each time, up to 5 minutes. Once the backend works, arvm logs `Backend is available now`, and its pools get runners within 10 seconds. If its runners are [clones](backends.md#cloning-runners-from-a-base), arvm deletes the bases that are no longer needed first.
-- **Existing runners:** arvm keeps the runners that it has on such a backend, and does not ask the backend about them. Those that have to be deleted are deleted once it works again. Until then, deleting one by hand fails with `backend <name> is unavailable`.
+- **Existing runners:** arvm keeps the runners that it has on such a backend, and does not ask the backend about them. Those that have to be deleted are deleted as soon as it works again. Until then, deleting one by hand fails with `backend <name> is unavailable`.
 - **Idle runners:** they may still be running, so they count as runners for waiting jobs. If they are [not connected to GitHub](architecture.md#runners-that-do-not-connect), arvm removes them after a few minutes, and other pools get runners for these jobs.
 - **Mistakes in the configuration:** arvm cannot tell a wrong setup from a host that is down. With several backends, look for errors in the log after a change.
 

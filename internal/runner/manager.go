@@ -159,6 +159,10 @@ type Manager struct {
 	offline     map[string]bool      // Idle, but not connected at the last check
 	// notConnected is like offline, but for checkConnections.
 	notConnected map[string]bool
+	// returned is when a backend that did not work was usable again. checkNow starts a
+	// round of checks then.
+	returned map[string]time.Time
+	checkNow chan struct{}
 	// lastAsked is the runner that checkConnections asked about last.
 	lastAsked string
 	// lastFailed has the runner whose request ended the last round of checks
@@ -239,6 +243,8 @@ func NewManager(
 		warned:          make(map[string]time.Time),
 		offline:         make(map[string]bool),
 		notConnected:    make(map[string]bool),
+		returned:        make(map[string]time.Time),
+		checkNow:        make(chan struct{}, 1),
 	}
 	if providers.Gitea != nil {
 		m.gitea = newGiteaProvider(providers.Gitea, s, log)
@@ -292,10 +298,18 @@ func (m *Manager) Start(ctx context.Context) error {
 }
 
 // CleanUpBackend deletes the unneeded bases of a backend that did not work when the
-// manager was started. It must have returned before the backend gets new runners.
+// manager was started. It also makes the deletions of its runners due, since those take
+// places in its pools until their instances are gone. It must have returned before the backend gets new runners.
 func (m *Manager) CleanUpBackend(ctx context.Context, name string) {
 	if m.bases.enabled(name) {
 		m.bases.cleanupOf(ctx, name)
+	}
+	m.mu.Lock()
+	m.returned[name] = time.Now()
+	m.mu.Unlock()
+	select {
+	case m.checkNow <- struct{}{}:
+	default: // A round is due already
 	}
 }
 
@@ -326,6 +340,8 @@ func (m *Manager) cleanupLoop(ctx context.Context) {
 		case <-m.stopCh:
 			return
 		case <-ticker.C:
+			m.check(ctx)
+		case <-m.checkNow:
 			m.check(ctx)
 		}
 	}
