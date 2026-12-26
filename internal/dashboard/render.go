@@ -27,6 +27,8 @@ type View struct {
 	// CanWrite and CanAdmin say which buttons to show.
 	CanWrite bool
 	CanAdmin bool
+	// PausedSince is zero unless arvm is paused and the visitor may read that.
+	PausedSince time.Time
 	// Flashes are the messages shown above the page content.
 	Flashes []Flash
 	// Version and Problem are shown in the footer. Problem is why arvm cannot get
@@ -111,16 +113,23 @@ func (rd *renderer) execute(page, tmpl string, data any) (*bytes.Buffer, error) 
 
 // view returns the layout's data for a request.
 func (d *Dashboard) view(w http.ResponseWriter, r *http.Request, title, nav string, data any) View {
+	var pausedSince time.Time
+	if d.canRead(r) {
+		pausedSince, _ = d.deps.PoolMgr.Paused()
+	}
 	return View{
 		Title:    title,
 		Nav:      nav,
 		Token:    tokenFrom(r),
 		CanWrite: d.can(r, store.ScopeWrite),
 		CanAdmin: d.can(r, store.ScopeAdmin),
-		Flashes:  d.flasher().Take(w, r),
-		Version:  version.Info(),
-		Problem:  d.problem(r),
-		Data:     data,
+
+		PausedSince: pausedSince,
+
+		Flashes: d.flasher().Take(w, r),
+		Version: version.Info(),
+		Problem: d.problem(r),
+		Data:    data,
 	}
 }
 

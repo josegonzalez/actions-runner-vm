@@ -73,6 +73,7 @@ Run it as the user that runs the server and with the same `PATH`, since the chec
 - As root, it does not open a database that another user can change. The line then says which user to run it as.
 - It does not look at access control lists. If you use them, check who can change the paths in a command before you run it with `sudo`.
 - With a `gitea` section, it lists the runners of `gitea.scope` with the token. It cannot tell whether the token may also create runners.
+- If arvm is [paused](#pause), or a [pool](#pools) was disabled with `arvmctl`, it shows a `warning`.
 - Each check takes at most 10 seconds, and is a problem after that.
 - A port for the API that is in use is not reported, since that is normal while the server runs. Neither is a database that a running server has locked.
 
@@ -114,7 +115,7 @@ The command makes the same checks as `restore`, so that you can restore what it 
 arvm database restore --config config.yaml backup.db
 ```
 
-Before the question, the command checks the backup. It shows the newest time in it and how many revoked tokens work again, and lists the runners that arvm will not know or will delete. [Restore](configuration.md#restore) says what to do about them. Only `y` or `yes` restores it. Without a terminal, for example in a script, nothing changes unless you add `--yes`. The exit code is 0 if you answer no, and 1 after an error.
+Before the question, the command checks the backup. It shows the newest time in it and how many revoked tokens work again, whether arvm will be [paused](#pause) and which pools a command disabled or enabled, and lists the runners that arvm will not know or will delete. [Restore](configuration.md#restore) says what to do about them. Only `y` or `yes` restores it. Without a terminal, for example in a script, nothing changes unless you add `--yes`. The exit code is 0 if you answer no, and 1 after an error.
 
 - The current database is kept as a file next to it, such as `state.db.before-restore-20261225T100000Z`, which you can restore too. If it has something that must be removed first, the command says so. arvm never deletes it. If the current database is damaged, its files are renamed instead.
 - If the command fails or you press Ctrl-C, the current database stays in place with all of its changes.
@@ -146,6 +147,46 @@ Commands that read data print JSON. Characters that could control a terminal or 
 
 If the server refuses a request, the error has the status and the server's reason, such as `unexpected status: 404 Not Found: Runner not found`.
 
+### Pause
+
+Pause arvm before you update it or its host, so that running jobs finish and no new ones start:
+
+```bash
+arvmctl pause --wait && sudo systemctl stop arvm
+# update and restart the host
+arvmctl resume
+```
+
+Keep the first two commands on one line with `&&`. `--wait` fails if you press Ctrl-C or arvm cannot be asked, for example, and runners may still have jobs then. On two lines, arvm would be stopped anyway.
+
+| Command | Description |
+|---------|-------------|
+| `arvmctl pause` | Create no runners in any pool, and remove those that have no job. |
+| `arvmctl resume` | End the pause. New runners follow within 10 seconds. Pools that are [disabled](#pools) stay so. |
+
+| Flag | Command | Description |
+|------|---------|-------------|
+| `--wait`, `-w` | `pause` | Wait until no runner is left. |
+
+A pause is saved, so it still applies after a restart until you run `arvmctl resume`. arvm logs a warning when the pause starts, at each start and once a day, and `arvm doctor` shows the pause. `pause` returns at once, and the runners are removed in the background:
+
+- Runners that are still being set up are deleted.
+- After many quick changes, for example `pause` and `resume` several times, it can take 5 seconds until arvm removes the next runners.
+- Idle runners are removed from GitHub or Gitea first, and their instance is deleted only after that. A runner that just got a job is kept until the job is done. If GitHub or Gitea does not answer, arvm keeps the runner and tries again every minute.
+- Busy runners finish their job.
+
+Jobs wait during a pause:
+
+- **GitHub:** arvm stays connected. For about a minute, until GitHub knows of the pause, it can still assign jobs to arvm. These wait until arvm resumes, and no other runner gets them. GitHub cancels jobs that are queued for more than 24 hours.
+- **Gitea:** arvm takes no jobs. They stay in Gitea's queue, so other runners of Gitea that have their labels can take them.
+
+With `--wait`, the command prints how many runners are left whenever that changes, and exits once there are none. It does not wait for `failed` runners whose instance is deleted, and says how many of them are kept. At the end, it also prints how many jobs wait.
+
+- There is no time limit. Ctrl-C ends the waiting with exit code 1, but not the pause.
+- If nothing changes for a minute, it prints the names and states of the runners that are not `busy`, since removing them may not work. An `idle` or `registering` runner stays until GitHub or Gitea confirms that it has no job, so look at the log of arvm for the reason. If the [backend of a runner is unavailable](multiple-hosts.md#hosts-that-are-down), its instance cannot be deleted until the backend works again, and the command says so.
+- If a request fails, for example while arvm restarts, it tries again for a minute and then exits with an error. If arvm refuses the request, for example since the token is no longer valid, it exits at once. arvm stays paused in both cases, so you can run the command again.
+- If arvm resumes meanwhile, it exits with an error.
+
 ### Runners
 
 Use these to see what arvm has created and to remove a runner that is stuck.
@@ -170,9 +211,9 @@ The output has the same [fields](http-api.md#runner-fields) as the API, includin
 
 ### Pools
 
-Disable a pool before maintenance on its host. No new runners are created in it, while its existing runners keep going. `enable` and `disable` are not saved. When arvm restarts, the pool's [`enabled` setting](configuration.md#pools) applies again, which is `true` by default. To keep a pool disabled, set it to `false`.
+Disable a pool before maintenance on its host. No new runners are created in it, and those without a job are removed as in a [pause](#pause). Busy runners finish their job.
 
-Idle runners of a disabled pool can still take a job, and count towards the limits. To remove them, find them with `arvmctl runner list --pool <pool-name> --state idle` and delete each with `arvmctl runner delete <runner-id>`. If a runner has taken a job in the meantime, deleting it stops that job.
+`enable` and `disable` are saved, so they still apply after a restart. They win over the pool's [`enabled` setting](configuration.md#pools), but only until you change that setting. arvm logs a warning at startup for each disabled pool, and for each pool that was enabled with `arvmctl` although its setting is `false`.
 
 arvm stays connected to GitHub, and keeps asking [Gitea](gitea.md), for a disabled pool, so you can enable it without a restart. Jobs that only match disabled pools wait until one is enabled.
 
@@ -181,13 +222,13 @@ arvm stays connected to GitHub, and keeps asking [Gitea](gitea.md), for a disabl
 | `arvmctl pool list` | List pools with their backend, labels and limit. |
 | `arvmctl pool status <pool-name>` | Count a pool's idle, busy and pending runners. |
 | `arvmctl pool enable <pool-name>` | Allow new runners in a pool. |
-| `arvmctl pool disable <pool-name>` | Stop creating runners in a pool. |
+| `arvmctl pool disable <pool-name>` | Stop creating runners in a pool, and remove those that have no job. |
 
 ```bash
 arvmctl pool disable linux-runners
 ```
 
-`enable` and `disable` report success even if the pool does not exist, so check the name with `pool list`.
+`enable` and `disable` fail if the pool does not exist.
 
 ### Jobs
 

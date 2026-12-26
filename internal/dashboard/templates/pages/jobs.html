@@ -16,7 +16,7 @@
 <div class="col-auto"><button type="submit" class="btn btn-secondary">Filter</button></div>
 <div class="col-12 small text-secondary" id="since-help">A duration such as 24h, the default, 7d or 1d12h.</div>
 </form>
-<div class="card" id="jobs-table" hx-get="/jobs?pool={{.Pool}}&amp;since={{.Since}}" hx-trigger="every 5s" hx-select="#jobs-table" hx-swap="outerHTML">
+<div class="card" id="jobs-table" hx-get="/jobs?pool={{.Pool}}&amp;since={{.Since}}" hx-trigger="every 5s" hx-select="#jobs-table" hx-select-oob="#pause-banner" hx-swap="outerHTML">
 {{if not .Jobs -}}
 <div class="card-body text-secondary">There are no jobs.</div>
 {{- else -}}

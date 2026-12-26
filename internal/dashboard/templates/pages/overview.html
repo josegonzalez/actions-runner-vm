@@ -1,6 +1,9 @@
 {{define "content" -}}
 <h1 class="h4 m-0">Overview</h1>
-<div id="overview" hx-get="/" hx-trigger="every 5s" hx-select="#overview" hx-swap="outerHTML" class="d-flex flex-column gap-3">
+<div id="overview" hx-get="/" hx-trigger="every 5s" hx-select="#overview" hx-select-oob="#pause-banner" hx-swap="outerHTML" class="d-flex flex-column gap-3">
+{{if .CanWrite -}}
+<form method="post" action="{{if .Data.Summary.Paused}}/resume{{else}}/pause{{end}}" class="m-0"><button id="pause" type="submit" class="btn btn-sm btn-secondary">{{if .Data.Summary.Paused}}Resume arvm{{else}}Pause arvm{{end}}</button></form>
+{{- end}}
 {{with .Data -}}
 <div class="row g-3">
 <div class="col-sm-6 col-lg-3"><div class="card h-100"><div class="card-body">

@@ -131,6 +131,25 @@ func (d *Dashboard) handleOverview(w http.ResponseWriter, r *http.Request) {
 	d.render(w, r, http.StatusOK, "overview", "Overview", "overview", page)
 }
 
+func (d *Dashboard) handlePause(w http.ResponseWriter, r *http.Request) {
+	d.setPaused(w, r, d.deps.PoolMgr.Pause, "arvm is paused")
+}
+
+func (d *Dashboard) handleResume(w http.ResponseWriter, r *http.Request) {
+	d.setPaused(w, r, d.deps.PoolMgr.Resume, "arvm is not paused any more")
+}
+
+// setPaused pauses or resumes arvm with change. The forms load a whole page, since the
+// banner is on each.
+func (d *Dashboard) setPaused(w http.ResponseWriter, r *http.Request, change func() error, done string) {
+	if err := change(); err != nil {
+		d.deps.Log.Error().Err(err).Msg("Failed to pause or resume arvm")
+		d.redirect(w, r, "/", FlashError, "That did not work: "+err.Error())
+		return
+	}
+	d.redirect(w, r, "/", FlashSuccess, done)
+}
+
 type runnersPage struct {
 	Pool    string
 	State   string

@@ -94,6 +94,18 @@ During a restart, GitHub keeps new jobs queued. Runners that were still being se
 - Incus, LXD and Docker instances run outside the service, so their jobs continue.
 - Firecracker VMs are stopped, unless you use the drop-in above.
 
+To update arvm or the host without stopping jobs, [pause](command-reference.md#pause) arvm and wait for its runners first:
+
+```bash
+arvmctl pause --wait && sudo systemctl stop arvm
+# update and restart the host
+arvmctl resume
+```
+
+Keep `&&` between the first two commands, so that arvm is not stopped if waiting fails while jobs still run.
+
+arvm stays paused after the restart until you resume it. If the service starts with the host, `resume` is enough. Otherwise, start it first. Stopping the service does not wait for jobs by itself.
+
 arvm reads its configuration only at startup. `systemctl reload` is not supported: it returns an error and leaves the server running.
 
 If you installed an earlier version of the service file, a reload still stops the server. Copy the new file and make systemd read it:

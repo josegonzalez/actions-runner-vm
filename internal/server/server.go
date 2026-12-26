@@ -267,7 +267,7 @@ func checkGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 			if count == 1 {
 				runners, gone = "1 runner still belongs", "it is gone"
 			}
-			return ChangedServerError(fmt.Sprintf("github.api_url changed from %s to %s, but %s to %s. Start arvm with the old address and wait until %s, see %s",
+			return ChangedServerError(fmt.Sprintf("github.api_url changed from %s to %s, but %s to %s. Start arvm with the old address, run arvmctl pause --wait until %s, and run arvmctl resume after the change, see %s",
 				stored, server, runners, stored, gone, changingServerDocs))
 		}
 	}

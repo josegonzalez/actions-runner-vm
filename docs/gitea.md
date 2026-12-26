@@ -203,6 +203,7 @@ The [image requirements](backends.md#image-requirements) apply, with these diffe
 - **Jobs are not reserved:** if another runner of Gitea, or a second arvm server, takes a job, or a queued job is canceled, arvm's new runner waits for the next job with the same labels. Meanwhile it counts towards the limits.
 - **Several servers:** arvm servers with the same labels in the same scope all create a runner for each job.
 - **Runners that do not connect:** a runner counts as ready as soon as it was started. If it is not connected, arvm replaces it in its [regular checks](architecture.md#runners-that-do-not-connect) after a few minutes. That is not counted as a provisioning failure.
+- **Pausing:** while arvm is [paused](command-reference.md#pause), it takes no jobs from Gitea. They stay in its queue, and other runners with their labels can take them.
 - **Removing runners:** before arvm removes a runner that may have a job, it disables the runner and reads Gitea's running jobs. This can take up to 2 minutes. If arvm cannot tell, the runner and its instance stay. See [Runners that may have a job](architecture.md#runners-that-may-have-a-job).
 - **Job history:** a job that a waiting runner starts and finishes between two requests may be missing. Jobs have no link to their run, no `workflow` and no `assigned_at`.
 - **Job log details:** [`global.job_log_details`](configuration.md#details-in-the-log-of-a-job) only applies to GitHub.
@@ -213,18 +214,16 @@ If a repository is deleted, or the token cannot see it anymore, arvm cannot ask 
 
 A pool can move from GitHub to Gitea or back. Do it while the pool has no runners:
 
-1. Disable the pool with [`arvmctl pool disable <pool-name>`](command-reference.md#pools), so that arvm creates no more runners.
-2. Wait until `arvmctl runner list --pool <pool-name>` shows only idle runners. An idle runner can still take a job, so check at GitHub or Gitea that none runs on them, and delete each with `arvmctl runner delete <runner-id>`. Deleting a runner stops its job.
-3. When the pool has no runners left, stop arvm. Change the pool's `provider`, and its labels if Gitea does not allow them, and start arvm again.
+1. Disable the pool with [`arvmctl pool disable <pool-name>`](command-reference.md#pools), so that arvm creates no more runners and removes those without a job.
+2. Wait until `arvmctl runner list --pool <pool-name>` shows no runners. Those with a job finish it first.
+3. Stop arvm. Change the pool's `provider`, and its labels if Gitea does not allow them, and start arvm again.
 4. Run `arvmctl pool enable <pool-name>`.
-
-If arvm restarts before step 3, the pool is enabled again. Set `enabled: false` on it to prevent that, and remove it in step 3.
 
 To remove the `github` or `gitea` section, first move or remove all of its pools in this way, and wait until `arvmctl runner list` shows no runner with that `provider`. Set `provider` on the pools that stay. If you remove the `github` section, first delete the old [scale sets](architecture.md#scale-sets) with [`arvm scale-set prune`](command-reference.md#unused-scale-sets), which needs the section.
 
 ## Change the Gitea server or scope
 
-Before you change `gitea.url` or `gitea.scope`, follow the same steps for all Gitea pools: disable them, delete their idle runners, and wait until `arvmctl runner list` shows no runner with the provider `gitea`. Then stop arvm, change the settings and the token, start arvm and enable the pools.
+Before you change `gitea.url` or `gitea.scope`, follow the same steps for all Gitea pools: disable them, and wait until `arvmctl runner list` shows no runner with the provider `gitea`. Then stop arvm, change the settings and the token, start arvm and enable the pools.
 
 arvm does not notice this change by itself. With runners left, it no longer finds them and deletes their instances, which ends their jobs. The old registrations may stay listed in Gitea.
 

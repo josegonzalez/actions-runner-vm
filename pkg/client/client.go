@@ -67,6 +67,14 @@ type PoolStatus struct {
 	PendingRunners int   `json:"pending_runners"`
 }
 
+// PauseStatus says whether arvm is paused. Since is zero, and left out of its JSON, if it
+// is not. WaitingJobs counts the jobs for arvm that wait for a runner.
+type PauseStatus struct {
+	Paused      bool      `json:"paused"`
+	Since       time.Time `json:"since,omitzero"`
+	WaitingJobs int       `json:"waiting_jobs"`
+}
+
 // Job represents a job record. Provider is github or gitea, or empty if the
 // server is too old to send it, and GitHubJobID and GitHubRunID are the IDs
 // there. RunURL is the address of the run at the provider. Fields without a value
@@ -343,21 +351,42 @@ func (c *Client) GetPoolStatus(ctx context.Context, name string) (*PoolStatus, e
 
 // EnablePool enables a pool.
 func (c *Client) EnablePool(ctx context.Context, name string) error {
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/pools/"+url.PathEscape(name)+"/enable", nil, nil)
+	return c.post(ctx, "/api/v1/pools/"+url.PathEscape(name)+"/enable")
+}
+
+// DisablePool disables a pool, which also removes its runners that have no job.
+func (c *Client) DisablePool(ctx context.Context, name string) error {
+	return c.post(ctx, "/api/v1/pools/"+url.PathEscape(name)+"/disable")
+}
+
+// GetPause returns whether arvm is paused.
+func (c *Client) GetPause(ctx context.Context) (*PauseStatus, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/pause", nil, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return statusError(resp)
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(resp)
 	}
-	return nil
+
+	var status PauseStatus
+	if err := decode(resp, &status); err != nil {
+		return nil, err
+	}
+	return &status, nil
 }
 
-// DisablePool disables a pool.
-func (c *Client) DisablePool(ctx context.Context, name string) error {
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/pools/"+url.PathEscape(name)+"/disable", nil, nil)
+// Pause makes arvm create no runners and remove those that have no job, until Resume.
+func (c *Client) Pause(ctx context.Context) error { return c.post(ctx, "/api/v1/pause") }
+
+// Resume ends a pause.
+func (c *Client) Resume(ctx context.Context) error { return c.post(ctx, "/api/v1/resume") }
+
+// post sends a request that has neither a body nor an answer.
+func (c *Client) post(ctx context.Context, path string) error {
+	resp, err := c.doRequest(ctx, http.MethodPost, path, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -514,12 +543,20 @@ func statusError(resp *http.Response) error {
 }
 
 func newStatusError(resp *http.Response, reason string) error {
-	status := "unexpected status: " + printable(resp.Status)
+	text := "unexpected status: " + printable(resp.Status)
 	if reason != "" {
-		return errors.New(status + ": " + reason)
+		text += ": " + reason
 	}
-	return errors.New(status)
+	return &StatusError{StatusCode: resp.StatusCode, text: text}
 }
+
+// StatusError means that the server answered a request with an unexpected status.
+type StatusError struct {
+	StatusCode int
+	text       string
+}
+
+func (e *StatusError) Error() string { return e.text }
 
 // errorReason returns the reason that the server gave for an error, or nothing
 // if it cannot be read.

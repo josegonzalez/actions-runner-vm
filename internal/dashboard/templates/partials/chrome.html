@@ -33,6 +33,15 @@ arvm
 <li class="nav-item"><a class="nav-link{{if .Active}} active{{end}}" href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a></li>
 {{- end}}
 
+{{/* The tables' refresh replaces it too, so it is there without a pause */}}
+{{define "pause-banner" -}}
+<div id="pause-banner" role="status">
+{{- if not .PausedSince.IsZero -}}
+<div class="alert alert-danger m-0" data-testid="paused">arvm is paused since <time datetime="{{time .PausedSince}}">{{time .PausedSince}}</time>. It creates no runners, so new jobs wait.</div>
+{{- end -}}
+</div>
+{{- end}}
+
 {{define "flashes" -}}
 <div id="flashes" class="d-flex flex-column gap-2" aria-live="polite">
 {{range .Flashes -}}

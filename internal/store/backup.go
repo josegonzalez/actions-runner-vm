@@ -57,6 +57,11 @@ type Contents struct {
 	// Newest is the latest time of a runner, job, token or event. It is zero if
 	// there is none.
 	Newest time.Time
+	// Paused is whether arvm starts paused with the database. DisabledPools and
+	// EnabledPools are those that a command disabled or enabled, sorted by name.
+	Paused        bool
+	DisabledPools []string
+	EnabledPools  []string
 
 	runners map[string]*Runner // By ID
 	valid   map[string]bool    // IDs of the valid tokens
@@ -759,9 +764,41 @@ func (c *conn) contents(ctx context.Context) (*Contents, error) {
 		contents.runners[r.ID] = r
 	}
 
-	contents.valid, contents.Tokens, err = c.validTokens(ctx)
+	if contents.valid, contents.Tokens, err = c.validTokens(ctx); err != nil {
+		return nil, err
+	}
 	contents.ValidTokens = len(contents.valid)
-	return contents, err
+	return contents, c.poolStates(ctx, contents)
+}
+
+// poolStates reads whether arvm is paused, and which pools a command enabled or
+// disabled. The tables for that are missing in databases of older versions.
+func (c *conn) poolStates(ctx context.Context, contents *Contents) error {
+	schema, err := c.schema(ctx)
+	if err != nil {
+		return err
+	}
+	if schema["settings"] != nil {
+		if err := c.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?)`, SettingPausedSince).Scan(&contents.Paused); err != nil {
+			return err
+		}
+	}
+	if schema["pools"] == nil {
+		return nil
+	}
+	return c.each(ctx, `SELECT name, enabled FROM pools ORDER BY name`, nil, func(rows *sql.Rows) error {
+		var name string
+		var enabled bool
+		if err := rows.Scan(&name, &enabled); err != nil {
+			return err
+		}
+		if enabled {
+			contents.EnabledPools = append(contents.EnabledPools, name)
+		} else {
+			contents.DisabledPools = append(contents.DisabledPools, name)
+		}
+		return nil
+	})
 }
 
 // validTokens returns the IDs of the tokens that are neither revoked nor expired,

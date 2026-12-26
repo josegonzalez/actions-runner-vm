@@ -19,7 +19,7 @@
 </div>
 <div class="col-auto"><button type="submit" class="btn btn-secondary">Filter</button></div>
 </form>
-<div class="card" id="runners-table" hx-get="/runners?pool={{.Pool}}&amp;state={{.State}}" hx-trigger="every 5s" hx-select="#runners-table" hx-swap="outerHTML">
+<div class="card" id="runners-table" hx-get="/runners?pool={{.Pool}}&amp;state={{.State}}" hx-trigger="every 5s" hx-select="#runners-table" hx-select-oob="#pause-banner" hx-swap="outerHTML">
 {{if not .Runners -}}
 <div class="card-body text-secondary">There are no runners.</div>
 {{- else -}}

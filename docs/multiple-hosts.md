@@ -62,7 +62,7 @@ Pools share jobs when they have the same [provider](configuration.md#pools) and 
 - A pool whose runners fail to provision is skipped for 10 seconds. The delay doubles with each further failure, up to 5 minutes.
 - Pools with different labels do not share jobs, even if a job matches both. GitHub then picks one of them. For Gitea, arvm [picks one](gitea.md#labels-and-jobs).
 
-To take a host out for maintenance, disable its pool and wait for its busy runners to finish:
+To take a host out for maintenance, disable its pool, which also removes its runners without a job, and wait for its busy runners to finish:
 
 ```bash
 arvmctl pool disable pi1-runners

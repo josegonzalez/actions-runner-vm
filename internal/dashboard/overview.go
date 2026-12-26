@@ -19,6 +19,7 @@ type PoolSummary struct {
 type Summary struct {
 	QueueSize  int
 	ActiveJobs int
+	Paused     bool
 	// Pools are the pools in the configuration, sorted by name
 	Pools []PoolSummary
 	// Runners counts runners by pool and state. Every pool in the
@@ -34,6 +35,7 @@ func Overview(d *dispatcher.Dispatcher, poolMgr *pool.Manager, s *store.Store) (
 		QueueSize:  d.GetQueueSize(),
 		ActiveJobs: d.GetActiveJobs(),
 	}
+	_, sum.Paused = poolMgr.Paused()
 	for _, p := range poolMgr.Snapshot() {
 		sum.Pools = append(sum.Pools, PoolSummary{Name: p.Config.Name, Enabled: p.Enabled, Available: p.Available, MaxRunners: p.Config.MaxRunners})
 	}

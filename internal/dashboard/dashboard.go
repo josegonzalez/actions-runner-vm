@@ -119,6 +119,8 @@ type Route struct {
 func (d *Dashboard) Routes() []Route {
 	return []Route{
 		{Method: http.MethodGet, Path: "/", Scope: store.ScopeRead, Handler: d.handleOverview},
+		{Method: http.MethodPost, Path: "/pause", Scope: store.ScopeWrite, Handler: d.handlePause},
+		{Method: http.MethodPost, Path: "/resume", Scope: store.ScopeWrite, Handler: d.handleResume},
 		{Method: http.MethodGet, Path: "/runners", Scope: store.ScopeRead, Handler: d.handleRunners},
 		{Method: http.MethodGet, Path: "/runners/{id}", Scope: store.ScopeRead, Handler: d.handleRunner},
 		{Method: http.MethodGet, Path: FollowLogsPath, Scope: store.ScopeRead, Handler: d.handleRunnerLogs},

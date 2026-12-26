@@ -125,7 +125,10 @@ func TestDashboard_DatabaseErrorsHaveNames(t *testing.T) {
 	s.Close()
 	admin = "" // Not needed for the others, and cannot be checked anymore
 	check("/runners/r1/delete", "/runners", "Failed to delete runner r1: failed to load runner r1: ")
-	for _, verb := range []string{"enable", "disable"} {
-		check("/pools/test-pool/"+verb, "", "failed to count the runners of pool test-pool: ")
-	}
+	check("/pools/test-pool/enable", "", "failed to count the runners of pool test-pool: ")
+	check("/pools/test-pool/disable", "/pools", "Failed to disable pool test-pool: failed to save the state of pool test-pool: ")
+	w := visit(srv, http.MethodPost, "/pause", "", "")
+	checkStatus(t, w, http.StatusSeeOther, "/")
+	next := withHeader("Cookie", w.Result().Cookies()[0].String())
+	checkBody(t, visit(srv, http.MethodGet, "/pools", "", "", next), "That did not work: failed to save the pause: ", "alert-danger")
 }

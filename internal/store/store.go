@@ -548,6 +548,12 @@ func (s *Store) GetPoolState(name string) (*PoolState, error) {
 	return p, err
 }
 
+// DeletePoolState deletes the state of a pool, if there is one.
+func (s *Store) DeletePoolState(name string) error {
+	_, err := s.db.Exec(`DELETE FROM pools WHERE name = ?`, name)
+	return err
+}
+
 // StateCount counts the runners of a pool that have the same state.
 type StateCount struct {
 	Total         int
@@ -649,6 +655,10 @@ func (s *Store) EndOldJobs(provider string) error {
 	return err
 }
 
+// SettingPausedSince is the key of the time since when arvm is paused, as in RFC
+// 3339. There is no such setting while it is not paused.
+const SettingPausedSince = "paused_since"
+
 // GetSetting returns a value that arvm remembers across restarts, and whether
 // there is one.
 func (s *Store) GetSetting(key string) (value string, found bool, err error) {
@@ -683,6 +693,12 @@ func (s *Store) SetSettings(settings map[string]string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// DeleteSetting deletes a value, if there is one.
+func (s *Store) DeleteSetting(key string) error {
+	_, err := s.db.Exec(`DELETE FROM settings WHERE key = ?`, key)
+	return err
 }
 
 // LogLevelRunner marks the output of the Actions runner. A runner has at most

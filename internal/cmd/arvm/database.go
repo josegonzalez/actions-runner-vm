@@ -235,6 +235,17 @@ func restoreDatabase(cmd *cobra.Command, backup string) error {
 	return nil
 }
 
+func poolNames(pools []string) string {
+	if len(pools) == 0 {
+		return "none"
+	}
+	names := make([]string, len(pools))
+	for i, name := range pools {
+		names[i] = printable(name)
+	}
+	return strings.Join(names, ", ")
+}
+
 // printRestore shows what a restore would bring back, and what it would lose.
 func printRestore(out io.Writer, backup string, c *store.Contents, changes store.Changes) error {
 	fmt.Fprintf(out, "Backup: %s\n", cleanText(backup))
@@ -246,6 +257,13 @@ func printRestore(out io.Writer, backup string, c *store.Contents, changes store
 	fmt.Fprintf(out, "Runners: %d\n", c.Runners)
 	fmt.Fprintf(out, "Jobs: %d\n", c.Jobs)
 	fmt.Fprintf(out, "Tokens: %d, %d of them valid\n", c.Tokens, c.ValidTokens)
+	if c.Paused {
+		fmt.Fprintln(out, "Paused: yes, so arvm creates no runners until you run arvmctl resume")
+	} else {
+		fmt.Fprintln(out, "Paused: no")
+	}
+	fmt.Fprintf(out, "Pools disabled by a command: %s\n", poolNames(c.DisabledPools))
+	fmt.Fprintf(out, "Pools enabled by a command, also if the configuration disables them: %s\n", poolNames(c.EnabledPools))
 
 	if changes.Unreadable != nil {
 		fmt.Fprintln(out, "\nTokens that were revoked since the backup work again. Their number is unknown")

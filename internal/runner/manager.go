@@ -137,12 +137,14 @@ type Manager struct {
 	// connectInterval is how often the provider is asked whether a new runner is
 	// connected, and connectionRound limits a round of checks of idle runners.
 	connectInterval time.Duration
-	connectionRound time.Duration
-	now             func() time.Time
-	bases           *bases
-	jitConfigs      sync.Map // func() []string by runner ID, with the secrets to keep out of logs
-	stopCh          chan struct{}
-	wg              sync.WaitGroup
+	// drainInterval and drainDelay are those of drainLoop, except in tests
+	drainInterval, drainDelay time.Duration
+	connectionRound           time.Duration
+	now                       func() time.Time
+	bases                     *bases
+	jitConfigs                sync.Map // func() []string by runner ID, with the secrets to keep out of logs
+	stopCh                    chan struct{}
+	wg                        sync.WaitGroup
 
 	mu      sync.Mutex // serializes updates of runners and jobs in the store
 	running bool
@@ -231,6 +233,8 @@ func NewManager(
 
 		requestTimeout:  10 * time.Second,
 		connectInterval: 5 * time.Second,
+		drainInterval:   drainInterval,
+		drainDelay:      drainDelay,
 		connectionRound: 30 * time.Second,
 		now:             time.Now,
 		stopCh:          make(chan struct{}),
@@ -290,11 +294,15 @@ func (m *Manager) Start(ctx context.Context) error {
 			m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
 		}
 	}
-	m.wg.Add(1)
+	m.wg.Add(2)
 	go func() {
 		defer m.wg.Done()
 		m.check(ctx)
 		m.cleanupLoop(ctx)
+	}()
+	go func() {
+		defer m.wg.Done()
+		m.drainLoop(ctx)
 	}()
 
 	m.log.Info().Msg("Runner manager started")
@@ -378,7 +386,7 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 	now := time.Now()
 	created := m.bases.now()
 
-	if err := m.store.CreateRunner(&store.Runner{
+	r := &store.Runner{
 		ID:          runnerID,
 		Name:        runnerName,
 		PoolID:      poolName,
@@ -387,11 +395,18 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 		State:       string(StatePending),
 		CreatedAt:   now,
 		UpdatedAt:   now,
-	}); err != nil {
+	}
+	if err := m.store.CreateRunner(r); err != nil {
 		return "", fmt.Errorf("failed to save runner: %w", err)
 	}
 
 	m.mu.Lock()
+	if m.poolMgr.IsClosed(poolName) && !m.stopped {
+		// It was closed a moment ago, and that change may not have seen the runner
+		defer m.mu.Unlock()
+		_, err := m.terminate(r, false)
+		return runnerID, err
+	}
 	m.settingUp[runnerID] = false
 	m.mu.Unlock()
 	m.wg.Add(1)
@@ -725,16 +740,12 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	secrets := append([]string{jitConfig.Encoded}, jitConfig.Secrets...)
 	m.jitConfigs.Store(id, func() []string { return secrets })
 	err = m.saveRegistration(id, jitConfig.RunnerID)
-	if p.Provider == config.ProviderGitea {
-		if err == nil && limited.Err() != nil {
-			err = fmt.Errorf("failed to start runner: %w", limit(limited.Err()))
-		}
-		if err != nil {
-			// Gitea never removes a runner that had no job
-			m.discardRegistration(ctx, id, name, jitConfig.RunnerID)
-		}
+	if p.Provider == config.ProviderGitea && err == nil && limited.Err() != nil {
+		err = fmt.Errorf("failed to start runner: %w", limit(limited.Err()))
 	}
 	if err != nil {
+		// Gitea never removes a runner that had no job, and GitHub only after a day
+		m.discardRegistration(ctx, id, name, p.Provider, jitConfig.RunnerID)
 		return err
 	}
 
@@ -792,19 +803,23 @@ func (m *Manager) saveRegistration(id string, providerID int64) error {
 	return nil
 }
 
-// discardRegistration removes the registration of a Gitea runner that is not going
-// to be started, also while arvm stops. It only logs errors. If the runner still has
+// discardRegistration removes the registration of a runner that is not going to be
+// started, also while arvm stops. It only logs errors. If the runner still has
 // a record with its ID then, the registration is removed with that later.
-func (m *Manager) discardRegistration(ctx context.Context, id, name string, providerID int64) {
-	p := m.provider(config.ProviderGitea)
+func (m *Manager) discardRegistration(ctx context.Context, id, name, provider string, providerID int64) {
+	p := m.provider(provider)
 	if p == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.deleteTimeout)
 	defer cancel()
-	if _, err := p.Deregister(ctx, name, providerID); err != nil {
-		m.log.Error().Err(err).Str("runner", id).Str("name", name).Int64("gitea_id", providerID).
-			Msg("Failed to deregister a runner that was not started, so it may be left in Gitea")
+	answer, err := p.Deregister(ctx, name, providerID)
+	if err == nil && answer == types.RemovalHasJob {
+		err = errHasJob
+	}
+	if err != nil {
+		m.log.Error().Err(err).Str("runner", id).Str("name", name).Int64("provider_id", providerID).
+			Msg("Failed to deregister a runner that was not started, so it may be left at " + providerTitle(provider))
 		return
 	}
 

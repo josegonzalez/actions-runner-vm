@@ -1,6 +1,6 @@
 {{define "content" -}}
 <h1 class="h4 m-0">Pools</h1>
-<div class="card" id="pools-table" hx-get="/pools" hx-trigger="every 5s" hx-select="#pools-table" hx-swap="outerHTML">
+<div class="card" id="pools-table" hx-get="/pools" hx-trigger="every 5s" hx-select="#pools-table" hx-select-oob="#pause-banner" hx-swap="outerHTML">
 {{if not .Data.Rows -}}
 <div class="card-body text-secondary">There are no pools.</div>
 {{- else -}}

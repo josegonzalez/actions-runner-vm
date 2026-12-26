@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -964,4 +965,40 @@ func TestDenied_Hints(t *testing.T) {
 			t.Errorf("Expected a hint about the names, got %s", fix)
 		}
 	}
+}
+
+// A pause and disabled pools are shown whether or not a server runs, and without a
+// change of its files.
+func TestDatabase_Paused(t *testing.T) {
+	s := newSetup(t)
+	db, _ := s.database(s.server(), 0)
+	if err := errors.Join(
+		db.SetSetting(store.SettingPausedSince, "2026-01-02T03:04:05Z"),
+		db.UpsertPoolState(&store.PoolState{Name: "p1"}),
+		db.UpsertPoolState(&store.PoolState{Name: "gone"}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	s.run()
+	check := func() {
+		t.Helper()
+		before := snapshot(t, s.home)
+		o := s.check()
+		expectSame(t, before, snapshot(t, s.home))
+		var got []string
+		for _, l := range o.find("database") {
+			got = append(got, l.status+" "+l.fix)
+		}
+		if want := []string{"ok ", "warning Run: arvmctl resume", "warning Run: arvmctl pool enable p1"}; !slices.Equal(got, want) {
+			t.Errorf("Expected %q, got %q in:\n%s", want, got, o.text)
+		}
+		if !strings.Contains(o.text, "paused since 2026-01-02T03:04:05Z") {
+			t.Errorf("Expected the time of the pause, got:\n%s", o.text)
+		}
+	}
+	check()
+	if err := errors.Join(db.DeleteSetting("none"), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }

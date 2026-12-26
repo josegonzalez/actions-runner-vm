@@ -30,6 +30,9 @@ var apiRouteScopes = map[string]string{
 	"GET /api/v1/pools/{name}/status":   store.ScopeRead,
 	"POST /api/v1/pools/{name}/enable":  store.ScopeWrite,
 	"POST /api/v1/pools/{name}/disable": store.ScopeWrite,
+	"GET /api/v1/pause":                 store.ScopeRead,
+	"POST /api/v1/pause":                store.ScopeWrite,
+	"POST /api/v1/resume":               store.ScopeWrite,
 	"GET /api/v1/jobs":                  store.ScopeRead,
 	"GET /api/v1/metrics":               store.ScopeRead,
 	"GET /api/v1/tokens":                store.ScopeAdmin,
@@ -41,6 +44,8 @@ var apiRouteScopes = map[string]string{
 // here too.
 var dashboardRouteScopes = map[string]string{
 	"GET /":                      store.ScopeRead,
+	"POST /pause":                store.ScopeWrite,
+	"POST /resume":               store.ScopeWrite,
 	"GET /runners":               store.ScopeRead,
 	"GET /runners/{id}":          store.ScopeRead,
 	"GET /runners/{id}/logs":     store.ScopeRead,

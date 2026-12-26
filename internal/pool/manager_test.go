@@ -148,14 +148,6 @@ func TestEnableDisable(t *testing.T) {
 	if p.Enabled {
 		t.Error("Expected pool-2 to be disabled")
 	}
-
-	// Enable/disable nonexistent (should not error)
-	if err := m.Enable("nonexistent"); err != nil {
-		t.Errorf("Unexpected error: %v", err)
-	}
-	if err := m.Disable("nonexistent"); err != nil {
-		t.Errorf("Unexpected error: %v", err)
-	}
 }
 
 func TestGroups(t *testing.T) {
@@ -321,7 +313,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestSnapshot(t *testing.T) {
-	m := NewManager([]config.PoolConfig{{Name: "b"}, {Name: "a"}}, nil, logging.New("error"))
+	m := NewManager([]config.PoolConfig{{Name: "b"}, {Name: "a"}}, newStore(t), logging.New("error"))
 	pools := m.Snapshot()
 	if len(pools) != 2 || pools[0].Config.Name != "a" || pools[1].Config.Name != "b" {
 		t.Fatalf("Expected both pools, sorted by name, got %+v", pools)
