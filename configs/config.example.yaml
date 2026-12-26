@@ -28,6 +28,17 @@ github:
   # Starts scale set names, must differ between arvm instances sharing a scope
   # scale_set_prefix: arvm
 
+# A self-hosted Gitea server, with or instead of github. See docs/gitea.md
+# gitea:
+#   url: https://gitea.example.com  # arvm and its instances must reach it
+#   token_path: /etc/arvm/gitea-token
+#   # Alternative: token: <access token>
+#   scope:
+#     type: organization  # or "repository", or "instance" without a name
+#     name: my-org        # org name or "owner/repo"
+#   poll_interval: 10s    # time between two requests for jobs
+#   # runner_version: 6.2.1  # overrides the gitea-runner version arvm ships with
+
 backends:
   - name: orbstack-local
     type: orbstack
@@ -81,6 +92,7 @@ backends:
 
 pools:
   - name: linux-large
+    # provider: github  # or gitea, set it on each pool if both sections exist
     backend: orbstack-local
     labels:
       - self-hosted
@@ -114,6 +126,17 @@ pools:
     min_runners: 0
     ephemeral: true
     # enabled: false  # create no runners here until arvmctl pool enable
+
+  # A pool for Gitea, needs the gitea section. Its image needs git
+  # - name: gitea-linux
+  #   provider: gitea
+  #   backend: orbstack-local
+  #   labels: [self-hosted, linux, x64]  # no colons or commas
+  #   instance:
+  #     image: ubuntu:24.04
+  #     user_data: /etc/arvm/user-data.yaml  # installs git and curl
+  #   max_runners: 4
+  #   ephemeral: true
 
   # Pools with the same labels share jobs; each job goes to the pool
   # with the most free capacity.
@@ -150,6 +173,8 @@ api:
   # Names besides localhost that requests without a token can use over HTTP
   # allowed_hosts: [runner-host]
   auth:
+    # Only required protects the API, also on localhost: on a Mac with Orbstack,
+    # jobs can reach it there
     mode: optional  # none | optional | required
   tls:
     enabled: false

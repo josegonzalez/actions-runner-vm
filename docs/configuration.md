@@ -96,10 +96,12 @@ global:
 |---------|---------|-------------|
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`, in lowercase. `warning` is the same as `warn`. |
 | `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state. |
-| `max_concurrent_runners` | `50` | Maximum runners across all pools. Jobs above the limit wait on GitHub. |
+| `max_concurrent_runners` | `50` | Maximum runners across all pools, of GitHub and [Gitea](gitea.md#the-shared-limit) together. Jobs above the limit wait on GitHub or Gitea. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
 | `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. A runner in the image is only used if it [has this version](backends.md#images-that-contain-the-runner). |
 | `job_log_details` | `false` | Show the pool and the image of a runner in the [log of its job](#details-in-the-log-of-a-job) on GitHub. |
+
+A configuration needs a [`github`](#github) section, a [`gitea`](#gitea) section or both.
 
 ### Details in the log of a job
 
@@ -157,7 +159,7 @@ A directory that you set with `data_dir` must already exist and be writable. The
 
 ## GitHub
 
-This section says who arvm signs in as and where its runners are registered. See [Create a GitHub App](getting-started.md#create-a-github-app) for the credentials.
+This section says who arvm signs in as on GitHub and where its runners are registered. Leave it out if you only use [Gitea](#gitea). See [Create a GitHub App](getting-started.md#create-a-github-app) for the credentials.
 
 ```yaml
 github:
@@ -223,6 +225,31 @@ Runners that stay `terminating` because the old server cannot be reached, althou
 
 **After a downgrade,** do not change the server. Versions of arvm without this check do not update the remembered server, so the error would later name the wrong one.
 
+## Gitea
+
+This section says which [Gitea server](gitea.md) arvm gets jobs from and where its runners are registered. Leave it out if you only use GitHub.
+
+```yaml
+gitea:
+  url: https://gitea.example.com
+  token_path: /etc/arvm/gitea-token
+  scope:
+    type: organization
+    name: my-org
+```
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `url` | Required | Address of the Gitea server, `http` or `https`, without credentials, a query or a fragment. arvm and its instances must reach it. |
+| `token_path` | | Path to a file with the [access token](gitea.md#create-an-access-token). Either this or `token` is required. arvm reads it at startup. |
+| `token` | | The token itself. It takes precedence over `token_path`, and makes the whole file a secret. |
+| `scope.type` | Required | `instance`, `organization` or `repository`. Read [Change the Gitea server or scope](gitea.md#change-the-gitea-server-or-scope) before you change the scope. |
+| `scope.name` | | The organization's name, or `owner/repo`. Required, except with `instance`, where it must not be set. |
+| `poll_interval` | `10s` | Time between two requests for jobs, above zero, such as `30s` or `1m`. |
+| `runner_version` | Pinned per release | The [gitea-runner](https://gitea.com/gitea/runner/releases) version to install, such as `6.2.1`. |
+
+`arvmctl config validate` does not read the file at `token_path`.
+
 ## Backends
 
 A backend is a place where instances are created. Define one per host or cluster.
@@ -263,8 +290,9 @@ pools:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `name` | Required | Unique name. It becomes part of runner and instance names, so its backend limits it. See [Pool names](#pool-names). |
+| `provider` | See below | Where the jobs of the pool come from: `github` or `gitea`. The section of that name must be there. Without the setting, a pool belongs to Gitea if there is only a `gitea` section, and to GitHub otherwise. [Set it on each pool](gitea.md#github-and-gitea-together) if both sections are there. |
 | `backend` | Required | Name of the backend to use. |
-| `labels` | Required | Labels that jobs can ask for. Pools with the same labels [share jobs](multiple-hosts.md). |
+| `labels` | Required | Labels that jobs can ask for. Pools with the same provider and labels [share jobs](multiple-hosts.md). Those of Gitea pools cannot contain `:` or `,`. |
 | `max_runners` | `10` | Maximum runners in the pool. |
 | `min_runners` | `0` | Runners kept waiting for a job, so that it starts without delay. They count towards `max_runners`. |
 | `enabled` | `true` | Whether arvm creates runners in the pool. With `false`, the pool starts as after [`arvmctl pool disable`](command-reference.md#pools): it gets no new runners, and keeps those it has. An empty value counts as not set, so the pool is enabled. The rest of its settings must still be valid. |
@@ -311,7 +339,7 @@ api:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `listen` | `127.0.0.1:8443` | Address and port. Read about [authentication](http-api.md#authentication) before using anything but localhost. |
+| `listen` | `127.0.0.1:8443` | Address and port. Read about [authentication](http-api.md#authentication) before using anything but localhost, and on a Mac with Orbstack also about [jobs that can reach localhost](http-api.md#jobs-on-a-mac-with-orbstack). |
 | `allowed_hosts` | None | Host names, besides `localhost`, that [requests without a token](http-api.md#requests-without-a-token) can use to reach arvm over plain HTTP. Give names without a scheme, port, path or `*`, such as `runner-host`. IP addresses always work. |
 | `auth.mode` | `optional` | When requests need a token: `none`, `optional` or `required`. Only `required` [protects the API](http-api.md#authentication). Create a token before you use it. |
 | `tls.enabled` | `false` | Serve HTTPS. Without it, tokens can be read on the network. |
@@ -376,6 +404,7 @@ The backup only has the database. Also save these files, if you use them:
 
 - The configuration file
 - The private key of the GitHub app, from `github.private_key_path`
+- The Gitea access token, from `gitea.token_path`
 - The cloud-init files in `instance.user_data`
 - `id_ed25519` in the [`data_dir` of the Firecracker backend](firecracker.md#configuration)
 
@@ -455,7 +484,7 @@ sudo systemctl start arvm
 Afterwards, the server has the state of the backup:
 
 - **Tokens** are those of the backup. A token that was revoked since then works again, and newer tokens do not.
-- **Runners that are newer than the backup** are unknown to arvm. Their instances stay, and idle ones can still take a job. The command lists them with their backend, so that you can delete their instances there yourself. They disappear from GitHub by themselves.
+- **Runners that are newer than the backup** are unknown to arvm. Their instances stay, and idle ones can still take a job. The command lists them with their backend, so that you can delete their instances there yourself. They disappear from GitHub by themselves. In Gitea, one that never had a job stays listed until you delete it there.
 - **Runners that were not set up yet in the backup** are deleted when arvm starts, even if they have a job by now. The command lists them too. If the backup does not have their instance, they are in the list of unknown runners instead.
 - **Runners of the backup that are gone** are deleted from the database after the start.
 - **Jobs** since the backup are missing in the history.

@@ -11,6 +11,7 @@ If you run one server per host in the same repository or organization:
 - Give each its own private key of the GitHub App, so that you can revoke one alone.
 - Use different labels if a job must run on a certain host. With the same labels, GitHub may give a job to a host that is full while another is free.
 - A host that is off may keep jobs that GitHub has already assigned to it. They can wait even if another host is free.
+- For [Gitea](gitea.md), there is no prefix to set. Servers with the same labels in the same scope all create a runner for each job, so use different labels, or one server.
 
 ## Separate Incus servers
 
@@ -53,13 +54,13 @@ pools:
 
 ## How jobs are shared
 
-Pools share jobs when they have the same set of labels. Their order and case do not matter. A job can run in any of them, so all of them should isolate jobs equally well.
+Pools share jobs when they have the same [provider](configuration.md#pools) and the same set of labels. Their order and case do not matter. A job can run in any of them, so all of them should isolate jobs equally well.
 
 - A new runner goes to the pool with the most free capacity, which is `max_runners` minus its current runners.
-- Once a pool is full, its jobs go to the others. When all are full, jobs wait on GitHub.
+- Once a pool is full, its jobs go to the others. When all are full, jobs wait on GitHub or Gitea.
 - Each pool's `max_runners` is the limit for that host. Set it to what the host can handle.
 - A pool whose runners fail to provision is skipped for 10 seconds. The delay doubles with each further failure, up to 5 minutes.
-- Pools with different labels do not share jobs, even if a job matches both. GitHub then picks one of them.
+- Pools with different labels do not share jobs, even if a job matches both. GitHub then picks one of them. For Gitea, arvm [picks one](gitea.md#labels-and-jobs).
 
 To take a host out for maintenance, disable its pool and wait for its busy runners to finish:
 
@@ -72,11 +73,11 @@ arvmctl pool status pi1-runners
 
 When arvm starts, it checks all backends at the same time, for up to 30 seconds each. If at least one works, it starts, and logs an error for each of the others. If none works, it exits with `failed to initialize backends` and the error of each.
 
-A pool whose backend did not work gets no runners. New jobs go to other pools with the same labels, or wait on GitHub. Its [status](http-api.md#pool-fields) has `"available": false`, and the [dashboard](dashboard.md) shows `backend unavailable`.
+A pool whose backend did not work gets no runners. New jobs go to other pools with the same labels, or wait on GitHub or Gitea. A Gitea job can also go to a pool with more labels. Its [status](http-api.md#pool-fields) has `"available": false`, and the [dashboard](dashboard.md) shows `backend unavailable`.
 
 - **Trying again:** arvm checks the backend again after 10 seconds, and then waits twice as long each time, up to 5 minutes. Once the backend works, arvm logs `Backend is available now`, and its pools get runners within 10 seconds. If its runners are [clones](backends.md#cloning-runners-from-a-base), arvm deletes the bases that are no longer needed first.
 - **Existing runners:** arvm keeps the runners that it has on such a backend, and does not ask the backend about them. Those that have to be deleted are deleted as soon as it works again. Until then, deleting one by hand fails with `backend <name> is unavailable`.
-- **Idle runners:** they may still be running, so they count as runners for waiting jobs. If they are [not connected to GitHub](architecture.md#runners-that-do-not-connect), arvm removes them after a few minutes, and other pools get runners for these jobs.
+- **Idle runners:** they may still be running, so they count as runners for waiting jobs. If they are [not connected](architecture.md#runners-that-do-not-connect), arvm removes them after a few minutes, and other pools get runners for these jobs.
 - **Mistakes in the configuration:** arvm cannot tell a wrong setup from a host that is down. With several backends, look for errors in the log after a change.
 
 For `incus` and `lxd` backends, arvm lists the instances of the `remote`, and looks up the `project` if there is one. The check fails if the server does not answer, does not trust the user that runs arvm, or does not have the project. The user needs permission to see the instances and settings of the project (`incus project show <remote>:<project>`, or `lxc` for LXD). A client certificate that is [restricted](https://linuxcontainers.org/incus/docs/main/authentication/) to this project has it.

@@ -1,6 +1,6 @@
 # actions-runner-vm
 
-A GitHub Actions runner orchestrator for non-Kubernetes environments. Similar to Actions Runner Controller (ARC), but designed to work with VM and container backends: Orbstack, Incus, LXD, Docker and Firecracker.
+A GitHub Actions runner orchestrator for non-Kubernetes environments. Similar to Actions Runner Controller (ARC), but designed to work with VM and container backends: Orbstack, Incus, LXD, Docker and Firecracker. It can also run the jobs of a [self-hosted Gitea server](docs/gitea.md).
 
 ## Installation
 
@@ -73,6 +73,7 @@ See the [command reference](docs/command-reference.md) for all flags and options
 - [Getting started](docs/getting-started.md) - why arvm, installation, and your first job
 - [Command reference](docs/command-reference.md) - all `arvm` and `arvmctl` commands, flags and arguments
 - [Configuration](docs/configuration.md) - every setting in the configuration file, with defaults
+- [Gitea](docs/gitea.md) - running the jobs of a self-hosted Gitea server
 - [Workflows](docs/workflows.md) - switching to GitHub's runners when arvm is off, and public repositories
 - [Backends](docs/backends.md) - choosing where runners run, and setting up Orbstack, Incus and LXD
 - [Multiple hosts](docs/multiple-hosts.md) - spreading runners over several machines

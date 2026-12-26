@@ -107,7 +107,7 @@ The advice for the [API](http-api.md#remote-access) applies, since the dashboard
 ssh -L 8443:localhost:8443 my-host
 ```
 
-Then open `http://localhost:8443/`. To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS.
+Then open `http://localhost:8443/`. To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS. On a Mac with Orbstack, set `required` also on `localhost` if [jobs can reach it](http-api.md#jobs-on-a-mac-with-orbstack).
 
 ## See also
 

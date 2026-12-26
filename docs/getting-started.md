@@ -55,6 +55,8 @@ GOOS=linux GOARCH=arm64 make build
 - arvm downloads the runner build that matches each instance's architecture.
 - `incus-container` is the lightest backend. `incus-vm` and `lxd` need KVM, which needs a 64-bit kernel.
 
+arvm also runs the jobs of a self-hosted Gitea server. For that, see [Gitea](gitea.md) instead of the next sections.
+
 ## Create a GitHub App
 
 arvm signs in to GitHub as a GitHub App. An app has its own narrow permissions and is not tied to a person's account, unlike a personal access token.

@@ -127,7 +127,7 @@ Disable a pool before maintenance on its host. No new runners are created in it,
 
 Idle runners of a disabled pool can still take a job, and count towards the limits. To remove them, find them with `arvmctl runner list --pool <pool-name> --state idle` and delete each with `arvmctl runner delete <runner-id>`. If a runner has taken a job in the meantime, deleting it stops that job.
 
-arvm stays connected to GitHub for a disabled pool, so you can enable it without a restart. Jobs that only match disabled pools wait until one is enabled.
+arvm stays connected to GitHub, and keeps asking [Gitea](gitea.md), for a disabled pool, so you can enable it without a restart. Jobs that only match disabled pools wait until one is enabled.
 
 | Command | Description |
 |---------|-------------|

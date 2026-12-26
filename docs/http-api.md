@@ -24,9 +24,13 @@ Whoever can use the API can delete runners and stop pools. `api.auth.mode` decid
 | `optional` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. This is the default. | Are limited to the token's scopes, and rejected if it is not valid. |
 | `required` | Are rejected. | Are limited to the token's scopes, and rejected if it is not valid. |
 
-**`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners and stop pools. Set the mode to `required` if other users or machines can reach the API.
+**`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners and stop pools. Set the mode to `required` if other users, machines or jobs can reach the API.
 
 Managing tokens needs a token with the `admin` scope in every mode, including `none`. `/health`, `/ready` and the same paths under `/api/v1/` never need a token.
+
+### Jobs on a Mac with Orbstack
+
+**Listening on `localhost` does not keep jobs out.** On a Mac with Orbstack, jobs can reach an API that only listens there, from containers of the `docker` backend and from machines with [`isolate_network: "false"`](backends.md#isolated-machines). Machines with the default settings cannot connect to it. If jobs can reach the API, set the mode to `required`.
 
 ### Requests without a token
 
@@ -126,6 +130,8 @@ Over plain HTTP, anyone on the network path can read a token and use it. Keep `l
 ```bash
 ssh -L 8443:localhost:8443 my-host
 ```
+
+On a Mac with Orbstack, `localhost` does not keep out [jobs](#jobs-on-a-mac-with-orbstack).
 
 To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS. A proxy must pass the `Authorization` header on to arvm.
 
@@ -262,12 +268,12 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | `runner_id` | The `id` of the runner that ran the job. |
 | `pool_id` | Name of the runner's pool. |
 | `repository` | Repository of the workflow, as `owner/name`. |
-| `workflow` | Path and Git ref of the workflow file. |
+| `workflow` | Path and Git ref of the workflow file. Left out for Gitea jobs. |
 | `job_name` | Name of the job. |
 | `labels` | Labels that the job asked for. |
 | `status` | `in_progress`, `completed`, or `unknown` if the runner is gone but arvm [got no message that the job is over](architecture.md#jobs-without-an-end). |
 | `result` | Result that the provider reported, such as `succeeded`. Left out until the job completes. |
-| `queued_at`, `assigned_at`, `started_at`, `completed_at` | When the job was queued, assigned to arvm, started and completed. |
+| `queued_at`, `assigned_at`, `started_at`, `completed_at` | When the job was queued, assigned to arvm, started and completed. Gitea jobs have no `assigned_at`. |
 
 Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs. Jobs with the status `unknown` have no `result` and no `completed_at` either.
 
@@ -321,15 +327,15 @@ Each line starts with where it comes from:
 
 | Source | Content |
 |--------|---------|
-| `setup` | Output of the scripts that install the Actions runner and, with `nested`, Docker. Also says whether the [runner of the image](backends.md#images-that-contain-the-runner) was used or replaced, if there is one. |
+| `setup` | Output of the scripts that install the Actions runner, or gitea-runner, and, with `nested`, Docker. Also says whether the [runner of the image](backends.md#images-that-contain-the-runner) was used or replaced, if there is one. |
 | `error` | Why the runner could not be provisioned or did not connect, or why its output could not be read. |
 | `console` | Console log of the instance. Only stored when provisioning fails, and empty on Orbstack. |
-| `runner` | Output of the Actions runner. It has its own times. |
+| `runner` | Output of the Actions runner or gitea-runner. It has its own times. |
 
 - **Job output:** the output of a job's steps is not in these logs. Read it on GitHub.
 - **After deletion:** the logs stay available until their [retention](configuration.md#storage) ends. The request then returns `404 Not Found`, as for a runner that never existed.
 - **Size:** arvm keeps the last 256 KiB of the output of each script, of the console log and of the Actions runner. A line says so if earlier output was cut.
-- **Hidden content:** the just-in-time configuration that registers the runner is replaced by `*`, and control characters by `?`.
+- **Hidden content:** the just-in-time configuration that registers a GitHub runner, and the registration and token of a Gitea runner, are replaced by `*`, and control characters by `?`.
 - **Missing output:** arvm reads the Actions runner's output from the instance, and saves it just before it deletes the instance. If the instance does not answer within 10 seconds, it is deleted without saving.
 
 With `follow=true`, the response first has the existing logs and then new lines every few seconds. It ends when the runner is deleted or arvm stops. The [dashboard](dashboard.md) follows logs the same way, at `/runners/{id}/logs?follow=1`:
@@ -372,7 +378,7 @@ arvm_runners{pool="linux-runners",state="failed"} 0
 
 ### Check the connection to GitHub and Gitea
 
-`/ready` answers `200` with `{"status":"ready"}` if arvm can get jobs from each provider that has pools:
+`/ready` answers `200` with `{"status":"ready"}` if arvm can get jobs from each provider that has pools. The [dashboard](dashboard.md) shows the same:
 
 - **GitHub:** it answered for every scale set in the last 3 minutes.
 - **Gitea:** it answered in the last 3 minutes plus `gitea.poll_interval`, which is 10 seconds by default.
@@ -437,7 +443,7 @@ service:
 
 - You can leave out `authorization` in the same cases as for Prometheus. Add `scheme: https` if you enabled TLS.
 - The names of the metrics are those in the tables below. The receiver adds `up`, which is `0` if it cannot read them, and a few about reading, such as `scrape_duration_seconds`. A histogram is one metric there, and not three with `_bucket`, `_sum` and `_count`. The metrics contain the names of pools and backends.
-- arvm only listens on `localhost` by default. Keep it that way, and run the collector's container with `--network host`. This also works on a Mac with Orbstack, and with Docker Desktop 4.34 or later if you enable host networking in its settings. With `host.docker.internal` as the target instead, use a token in `optional` or `required` mode, or add the name to [`api.allowed_hosts`](configuration.md#api). If arvm has to listen on another address, set `api.auth.mode` to `required` and use TLS, see [Remote access](#remote-access): in `optional` mode, anyone who reaches the API can leave out the token and delete runners.
+- arvm only listens on `localhost` by default. Keep it that way, and run the collector's container with `--network host`. On a Mac with Orbstack, also see [what jobs can reach](#jobs-on-a-mac-with-orbstack). This also works on a Mac with Orbstack, and with Docker Desktop 4.34 or later if you enable host networking in its settings. With `host.docker.internal` as the target instead, use a token in `optional` or `required` mode, or add the name to [`api.allowed_hosts`](configuration.md#api). If arvm has to listen on another address, set `api.auth.mode` to `required` and use TLS, see [Remote access](#remote-access): in `optional` mode, anyone who reaches the API can leave out the token and delete runners.
 - Before version 0.144.0, `otlp_http` was called `otlphttp`. The example was tested with version 0.167.0.
 - The collector has to reach arvm's API. Running a collector next to arvm that passes the data on is better than opening the API to the network.
 - The receiver has the stability "beta", and its README lists limitations when several copies of a collector run: each one reads arvm's metrics.
@@ -472,6 +478,23 @@ groups:
         for: 5m
         annotations:
           summary: arvm cannot get jobs from GitHub
+```
+
+### Alert when Gitea does not answer
+
+There is no metric for the time of Gitea's last answer. Alert on `/ready`, or on [`arvm_gitea_requests_total`](#events). This rule fires if arvm has asked Gitea for jobs for 15 minutes without an answer with status `200`:
+
+```yaml
+groups:
+  - name: arvm-gitea-connection
+    rules:
+      - alert: ArvmNoGiteaConnection
+        expr: |
+          sum by (instance) (increase(arvm_gitea_requests_total{endpoint="jobs"}[15m])) > 0
+          unless sum by (instance) (increase(arvm_gitea_requests_total{endpoint="jobs",code="200"}[15m])) > 0
+        for: 5m
+        annotations:
+          summary: arvm cannot get jobs from Gitea
 ```
 
 ### State
