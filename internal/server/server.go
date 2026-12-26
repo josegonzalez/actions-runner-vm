@@ -372,7 +372,7 @@ func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 	return nil
 }
 
-// checkFiles returns an error if the user data file or the setup script of a pool
+// checkFiles returns an error if the user data file, the setup script or a hook of a pool
 // cannot be used. Otherwise every runner of the pool would fail.
 func checkFiles(backends []config.BackendConfig, pools []config.PoolConfig) error {
 	for _, p := range pools {
@@ -385,6 +385,14 @@ func checkFiles(backends []config.BackendConfig, pools []config.PoolConfig) erro
 		}
 		if _, err := runner.ReadSetupScript(p.Instance.SetupScript); err != nil {
 			return hide.FileError("instance.setup_script of pool "+p.Name, p.Instance.SetupScript, err)
+		}
+		for setting, path := range map[string]string{"job_started_hook": p.Instance.JobStartedHook, "job_completed_hook": p.Instance.JobCompletedHook} {
+			if path == "" {
+				continue
+			}
+			if _, err := runner.ReadJobHook(path); err != nil {
+				return hide.FileError("instance."+setting+" of pool "+p.Name, path, err)
+			}
 		}
 	}
 	return nil

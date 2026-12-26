@@ -52,15 +52,26 @@ func decodeYAML(data []byte) (any, func(path []any) int, error) {
 	}
 	root = normalizeRoot(root)
 
-	// Backend settings are text, which can be written like a number, boolean or
-	// date. Plain values do not keep how it was written.
-	var texts struct{ Backends yamlBackends }
+	// Backend settings and variables are text, which can be written like a number,
+	// boolean or date. Plain values do not keep how it was written.
+	var texts struct {
+		Backends yamlBackends
+		Pools    yamlPools
+	}
 	// Anything that is not text is an error in the plain values already
 	_ = document.Decode(&texts)
 	if object, ok := root.(map[string]any); ok {
-		for i, backend := range backendsOf(object) {
+		for i, backend := range entriesOf(object, "backends") {
 			if _, ok := backend["settings"].(map[string]any); ok && i < len(texts.Backends) {
 				backend["settings"] = texts.Backends[i]
+			}
+		}
+		for i, pool := range entriesOf(object, "pools") {
+			if env := envOf(pool); env != nil && i < len(texts.Pools) {
+				if value, ok := env[noName]; ok { // The parser leaves it out of a map of texts
+					texts.Pools[i][noName] = value
+				}
+				pool["instance"].(map[string]any)["env"] = texts.Pools[i]
 			}
 		}
 	}
@@ -113,13 +124,37 @@ func (b *yamlBackends) UnmarshalYAML(node *yaml.Node) error {
 		}
 		// Anything that is not text is an error in the plain values already
 		_ = entry.Decode(&backend)
-		settings := make(map[string]any, len(backend.Settings))
-		for name, text := range backend.Settings {
-			settings[name] = text.value
-		}
-		*b = append(*b, settings)
+		*b = append(*b, textValues(backend.Settings))
 	}
 	return nil
+}
+
+// yamlPools has the variables of each pool, as they are written.
+type yamlPools []map[string]any
+
+func (p *yamlPools) UnmarshalYAML(node *yaml.Node) error {
+	for _, entry := range node.Content {
+		var pool struct {
+			Instance struct {
+				Env map[string]yamlText `yaml:"env"`
+			} `yaml:"instance"`
+		}
+		// Anything that is not text is an error in the plain values already
+		_ = entry.Decode(&pool)
+		*p = append(*p, textValues(pool.Instance.Env))
+	}
+	return nil
+}
+
+// noName is what normalize makes of the name ~ or null.
+const noName = "<nil>"
+
+func textValues(texts map[string]yamlText) map[string]any {
+	values := make(map[string]any, len(texts))
+	for name, text := range texts {
+		values[name] = text.value
+	}
+	return values
 }
 
 // yamlText is the text of a value, nil if it has none, or a list if the value

@@ -161,10 +161,12 @@ func TestIntegration_User(t *testing.T) {
 		user      string // runner if empty
 		provider  string
 		nested    bool
-		env       []string // Of the instance
-		container []string // More options for the container
-		before    string   // Changes the image, as root
-		setup     string   // The setup script
+		env       []string          // Of the instance
+		pool      map[string]string // The variables of the pool
+		hook      string            // The hook before a job
+		container []string          // More options for the container
+		before    string            // Changes the image, as root
+		setup     string            // The setup script
 		fails     string
 		report    string // Of the runner, works if empty
 		check     string // A script that runs afterwards
@@ -216,6 +218,15 @@ chmod 0755 /usr/local/bin/apt-get
 		},
 		{name: "tool cache deleted after the preparation", setup: "#!/bin/bash\nrm -rf /opt/hostedtoolcache\n", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
 		{name: "variables", before: "printf 'HOME=/x\\nUSER=x\\nLOGNAME=x\\nSHELL=/x\\nX=1\\n' >/etc/environment", report: itReport("runner", "/home/runner", "runner", "1")},
+		{name: "variables and hook of the pool", before: "printf 'X=1\\n' >/etc/environment", pool: map[string]string{"X": " jitsecret 'a' $HOME"}, hook: "id -un\necho \"$1\"\nfalse\necho not reached\n",
+			report: itReport("runner", "/home/runner", "runner", " jitsecret 'a' $HOME"),
+			check:  "cd /opt/arvm; stat -c '%n %U %a' . *; setpriv --reuid=runner --regid=runner --init-groups bash -e /opt/arvm/job-started.sh x || echo failed", want: ". root 755\njob-started.sh root 755\nrunner\nx\nfailed"},
+		{name: "variables with root", user: config.RootUser, pool: map[string]string{"X": "2"},
+			report: "root\nroot\n/root   /bin/bash\nsession=,\nroot=1 X=2 jit=jitsecret\n0\nrunner directory\ntool cache\nhome\ncredentials\n0"},
+		{name: "tool cache of the pool", pool: map[string]string{"AGENT_TOOLSDIRECTORY": "/opt/hostedtoolcache"}, check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
+		{name: "another missing tool cache of the pool", before: "echo RUNNER_TOOL_CACHE=/home/runner/a >/etc/environment", pool: map[string]string{"RUNNER_TOOL_CACHE": "/x/y"}, fails: cannotCreate},
+		{name: "Gitea with variables and a missing tool cache of the pool", provider: config.ProviderGitea, before: itGitea, pool: map[string]string{"X": "2", "RUNNER_TOOL_CACHE": "/x/y"}, fails: cannotCreate},
+		{name: "Gitea with variables of the pool", provider: config.ProviderGitea, before: itGitea, pool: map[string]string{"X": "2"}, report: itReport("runner", "/home/runner", "runner", "2")},
 		{name: "folder that the user cannot enter", before: "mkdir -m 0766 /opt/hostedtoolcache; chown 1234 /opt/hostedtoolcache", fails: "runner cannot write to /opt/hostedtoolcache, which belongs to UNKNOWN (ID 1234). " + give},
 		{name: "another tool cache", before: "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; mkdir /x; echo RUNNER_TOOL_CACHE=/x >/etc/environment", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
 		{name: "the same tool cache in the file", before: "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache/ >/etc/environment", fails: "runner cannot write to /opt/hostedtoolcache, a link to /srv/other, which"},
@@ -301,12 +312,15 @@ chmod 0755 /usr/local/bin/apt-get
 			c.sh(t, itPrepare+tc.before)
 			before := c.sh(t, owned)
 
-			cfg := config.InstanceConfig{User: tc.user, Nested: tc.nested}
+			cfg := config.InstanceConfig{User: tc.user, Nested: tc.nested, Env: tc.pool}
 			if cfg.User == "" {
 				cfg.User = config.DefaultUser
 			}
 			if tc.setup != "" {
 				cfg.SetupScript = setupFile(t, tc.setup)
+			}
+			if tc.hook != "" {
+				cfg.JobStartedHook = setupFile(t, tc.hook)
 			}
 			tt := newTracked(t)
 			tt.m.log = logging.New("error")
@@ -325,11 +339,14 @@ chmod 0755 /usr/local/bin/apt-get
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := tt.m.copyJobHooks(t.Context(), c, c.name, cfg); err != nil {
+				t.Fatal(err)
+			}
 			info := ""
 			if tc.provider != config.ProviderGitea {
 				info = "details"
 			}
-			if err := tt.m.startRunner(t.Context(), c, c.name, sw, "jitsecret", withUser(info, cfg.User)...); err != nil {
+			if err := tt.m.startRunner(t.Context(), c, c.name, sw, "jitsecret", jobVariables(cfg), withUser(info, cfg.User)...); err != nil {
 				t.Fatal(err)
 			}
 			end := time.Now().Add(20 * time.Second)

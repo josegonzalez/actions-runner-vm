@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -226,14 +227,22 @@ func (*e2eBackend) WaitForReady(ctx context.Context, id string, timeout time.Dur
 	return nil
 }
 
+// e2eVariables is what the instances of the pool for GitHub get.
+const e2eVariables = "A=1 2\n"
+
 func (b *e2eBackend) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
 	if stdin != nil {
-		// Only the script that starts the runner has input: the JIT config of GitHub, or
-		// the .runner file of Gitea. The runner cannot get a job before that.
+		// The script that starts the runner reads the JIT config of GitHub, or the .runner
+		// file of Gitea. The runner cannot get a job before that. The variables of the pool
+		// follow, and the script before that also reads them.
 		input, err := io.ReadAll(stdin)
 		if err != nil {
 			return nil, err
 		}
+		if string(input) == e2eVariables {
+			return &types.ExecResult{}, nil
+		}
+		input, hasVariables := bytes.CutSuffix(input, []byte("\n"+e2eVariables))
 		var file struct{ Name, Address string }
 		if json.Unmarshal(input, &file) == nil {
 			b.giteaRunners <- file.Name + " " + file.Address
@@ -242,6 +251,9 @@ func (b *e2eBackend) Exec(ctx context.Context, id string, cmd []string, stdin io
 		name, err := base64.StdEncoding.DecodeString(string(input))
 		if err != nil {
 			return nil, err
+		}
+		if !hasVariables {
+			return nil, errors.New("the variables of the pool are missing")
 		}
 		b.runners <- string(name)
 		return &types.ExecResult{}, nil
@@ -335,7 +347,7 @@ func TestEndToEnd(t *testing.T) {
 
 	labels := []string{"linux"}
 	poolMgr := pool.NewManager([]config.PoolConfig{
-		{Name: "linux", Backend: "test-backend", Labels: labels, MaxRunners: 1},
+		{Name: "linux", Backend: "test-backend", Labels: labels, MaxRunners: 1, Instance: config.InstanceConfig{Env: map[string]string{"A": "1 2"}}},
 		{Name: "linux-gitea", Provider: config.ProviderGitea, Backend: "test-backend", Labels: labels, MaxRunners: 1},
 		{Name: "broken", Backend: "test-backend", Labels: labels, MaxRunners: 1, Instance: config.InstanceConfig{Image: "missing"}, Enabled: new(false)},
 	}, s, log)

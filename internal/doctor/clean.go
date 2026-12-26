@@ -34,7 +34,7 @@ func (d *doctor) addConfigSecrets(cfg *config.Config) {
 		}
 	}
 	for _, p := range cfg.Pools {
-		for _, value := range []string{p.Instance.UserData, p.Instance.SetupScript} {
+		for _, value := range []string{p.Instance.UserData, p.Instance.SetupScript, p.Instance.JobStartedHook, p.Instance.JobCompletedHook} {
 			if !d.isFile(value) {
 				d.addSecret(value)
 			}

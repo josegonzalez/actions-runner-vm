@@ -815,6 +815,38 @@
                   "null"
                 ]
               },
+              "env": {
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "propertyNames": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "description": "Environment variables for all jobs, such as TZ. Not for secrets, since every job can read them.",
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "job_started_hook": {
+                "description": "Path of a bash script that runs before each job, as the user that runs jobs. Every job can read it. Only for GitHub.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "job_completed_hook": {
+                "description": "Path of a bash script that runs after each job, like job_started_hook.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "nested": {
                 "description": "Install Docker in the instance.",
                 "default": false,

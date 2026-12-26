@@ -485,6 +485,9 @@ type startTest struct {
 	script string
 	runner string
 	env    []string
+	// args and variables are for the script
+	args      []string
+	variables string
 }
 
 func newStartTest(t *testing.T, provider string) *startTest {
@@ -505,9 +508,9 @@ func (st *startTest) run(t *testing.T) (vars map[string]string, log string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bash, "-c", startScriptIn(st.dir, logFile, st.script))
+	cmd := exec.Command(bash, append([]string{"-c", startScriptIn(st.dir, logFile, st.script)}, st.args...)...)
 	cmd.Env = st.env
-	cmd.Stdin = strings.NewReader("config\n")
+	cmd.Stdin = startInput("config", st.variables)
 	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
 		t.Fatalf("Unexpected result: %v, %q", err, output)
 	}
