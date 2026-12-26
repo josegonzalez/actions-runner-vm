@@ -83,6 +83,8 @@ Its logs can be followed live.
 
 A job's name links to its workflow run on GitHub, here and on the page of the runner that has the job. The link leads to the whole run, not to the single job. The name is plain text if arvm does not know the run or its repository, and for jobs from before the [GitHub server was changed](configuration.md#changing-the-server). A runner's page shows the job's number if arvm has no record of the job.
 
+The column "Resources" shows [what a job used](backends.md#choose-limits), once it is over: the average number of CPUs, the most memory and the disk space. Numbers that arvm does not know are left out.
+
 ![The job list for the last 7 days](images/dashboard/jobs.png)
 
 ### Usage

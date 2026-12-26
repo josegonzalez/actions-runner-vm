@@ -101,6 +101,16 @@ type Job struct {
 	AssignedAt  time.Time `json:"assigned_at,omitzero"`
 	StartedAt   time.Time `json:"started_at,omitzero"`
 	CompletedAt time.Time `json:"completed_at,omitzero"`
+	Resources   Resources `json:"resources,omitzero"`
+}
+
+// Resources is what a job used, apart from what its machine used before. A field is nil,
+// and left out of its JSON, if arvm does not know it.
+type Resources struct {
+	CPUSeconds   *float64 `json:"cpu_seconds,omitempty"`    // CPU time in seconds
+	MemoryPeakMB *int64   `json:"memory_peak_mb,omitempty"` // Highest memory of the whole machine
+	DiskUsedMB   *int64   `json:"disk_used_mb,omitempty"`   // Highest growth of the disk
+	DiskEndMB    *int64   `json:"disk_end_mb,omitempty"`    // Growth of the disk at the end, on Orbstack
 }
 
 // UsageReport is how much the jobs that ended since a time used.

@@ -114,6 +114,7 @@ func lifecycle(t *testing.T, b *Backend, name, image string) {
 
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 			backendtest.CheckRootFilesystem(t, b, spec)
+			backendtest.CheckUsage(t, b, spec.Name, false)
 		},
 		BeforeDelete: func(t *testing.T) { keepConsoleLog(t, b, name) },
 		AfterDelete: func(t *testing.T) {

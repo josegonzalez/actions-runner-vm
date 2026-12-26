@@ -20,6 +20,7 @@ type Fake struct {
 
 	mu      sync.Mutex
 	log     string
+	usage   string
 	console string
 	reads   int
 	deletes int
@@ -45,6 +46,13 @@ func (f *Fake) Append(text string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log += text
+}
+
+// SetUsage sets the content of the file with what the job used.
+func (f *Fake) SetUsage(line string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.usage = line
 }
 
 // SetConsole sets the console log.
@@ -89,7 +97,7 @@ func (f *Fake) Type() types.BackendType { return "fake" }
 // Exec answers the commands that read the runner's log. The last two arguments are
 // the position to start at and the most bytes to return. The command for the end of a
 // runner, whose $0 is "end", has the most bytes after the file, and there is nothing
-// but the log.
+// but the log and what the job used.
 func (f *Fake) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
 	f.mu.Lock()
 	f.reads++
@@ -124,7 +132,7 @@ func (f *Fake) Exec(ctx context.Context, id string, cmd []string, stdin io.Reade
 	start = max(start, len(f.log)-limit)
 	text := f.log[min(start, len(f.log)):]
 	if end {
-		return &types.ExecResult{Stdout: fmt.Sprintf("%d %d 0 0 0 0 0\n%s", start, len(text), text)}, nil
+		return &types.ExecResult{Stdout: fmt.Sprintf("%d %d 0 0 0 0 0\n%s\n%s", start, len(text), f.usage, text)}, nil
 	}
 	return &types.ExecResult{Stdout: fmt.Sprintf("%d\n%s", start, text)}, nil
 }

@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -58,9 +59,32 @@ var funcs = template.FuncMap{
 		}
 		return strconv.FormatFloat(*cost, 'f', 4, 64)
 	},
+	"resources": resources,
 	"navItem": func(current, name, url, label string) navItem {
 		return navItem{Active: current == name, URL: url, Label: label}
 	},
+}
+
+// resources describes what a job used, as far as it is known. The CPUs are the average
+// over the time that the job took. The spaces are chosen so that lines break well.
+func resources(j *store.Job) []string {
+	var parts []string
+	if took := j.CompletedAt.Time.Sub(j.StartedAt.Time); j.Usage.CPUSeconds.Valid && j.CompletedAt.Valid && j.StartedAt.Valid && took > 0 {
+		parts = append(parts, fmt.Sprintf("%.1f\u00a0CPUs", j.Usage.CPUSeconds.Float64/took.Seconds()))
+	}
+	for _, p := range []struct {
+		bytes sql.NullInt64
+		text  string
+	}{
+		{j.Usage.MemoryPeakBytes, "memory"},
+		{j.Usage.DiskUsedBytes, "disk"},
+		{j.Usage.DiskEndBytes, "disk at the end"},
+	} {
+		if mb := store.WholeMB(p.bytes); mb != nil {
+			parts = append(parts, fmt.Sprintf("%d\u00a0MB\u00a0%s", *mb, p.text))
+		}
+	}
+	return parts
 }
 
 // navItem is a masthead link.

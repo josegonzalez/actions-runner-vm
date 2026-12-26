@@ -124,6 +124,25 @@ A pool's `instance.cpus`, `instance.memory_mb` and `instance.disk_gb` limit what
 | `docker` | Yes | No |
 | `firecracker` | Yes | Yes, 10 by default |
 
+### Choose limits
+
+To choose limits, look at what earlier jobs used. The [job list](dashboard.md#jobs) of the dashboard, the [API](http-api.md#job-fields) and `arvmctl job list` show it for each job that has ended. Look at several jobs of a pool, and leave some room above the highest value.
+
+| Number | Meaning |
+|--------|---------|
+| CPU time | The CPU time since the job began. The dashboard divides it by the duration of the job, which gives the average number of CPUs in use. For Gitea, it counts from the start of the runner, since gitea-runner has no process of its own for a job. An idle one uses about 2 seconds per hour. |
+| Memory | The most memory in use at one time, without caches that the kernel can give back. |
+| Disk | The most space in use at one time, apart from what was in use when the runner started. With Orbstack, it is the space in use at the end of the job, so files that the job had deleted by then are missing. |
+
+- The numbers are those of the whole instance: the runner, the job and its containers. For VMs, the memory includes the operating system.
+- arvm measures in the instance, every 5 seconds. It can miss shorter peaks. The CPU time is read once more at the end. For a job that takes only a few seconds, it can be missing, and the memory can be that from before the job.
+- With Orbstack, the number for the disk is missing if the machine cannot write everything to the disk within a few seconds, for example while other machines write a lot.
+- Docker and Incus containers have no number for the disk, since their file system can be one that they share with others.
+- CPU time and memory are missing for containers on hosts with cgroup v1. For containers that use the cgroup namespace of the host, they are missing or those of the host.
+- All numbers are missing if the instance no longer answers at the end, or if its image lacks `bash` or a tool such as `sleep`. The job runs anyway.
+- If the machine of a failed job is [kept](configuration.md#keep-the-machine-of-a-failed-job), what happens in it after the job does not count.
+- A job can change its own numbers, for example with `sudo`. Nothing in arvm depends on them.
+
 ### Processes killed for lack of memory
 
 If a job fails without a clear reason, the kernel may have killed one of its processes for lack of memory. The [runner's logs](http-api.md#runner-logs) then have a line such as:

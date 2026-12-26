@@ -1519,3 +1519,77 @@ func TestSetOutputFinal(t *testing.T) {
 		t.Errorf("Expected that updates keep it, got %+v, %v", r, err)
 	}
 }
+
+func TestJobUsage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	createOldDatabase(t, path)
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	mustExec(t, s, `DELETE FROM jobs`)
+	mustExec(t, s, `INSERT INTO jobs (id, github_job_id, pool_id, runner_id) VALUES (1, 1, 'p', 'r1'), (2, 2, 'p', 'r1'), (3, 3, 'p', 'r2')`)
+	usage := func(id int64) JobUsage {
+		t.Helper()
+		j, err := s.getJob("id = ?", id)
+		if err != nil || j == nil {
+			t.Fatalf("Expected a job, got %v, %v", j, err)
+		}
+		return j.Usage
+	}
+	before, err := s.getJob("id = ?", 2)
+	if err != nil || before.Usage != (JobUsage{}) {
+		t.Fatalf("Expected a job without numbers, got %+v, %v", before, err)
+	}
+
+	first := JobUsage{MemoryPeakBytes: sql.NullInt64{Int64: 5, Valid: true}, DiskEndBytes: sql.NullInt64{Valid: true}}
+	for _, u := range []JobUsage{first, {CPUSeconds: sql.NullFloat64{Float64: 1.5, Valid: true}, DiskUsedBytes: sql.NullInt64{Int64: 7, Valid: true}}} {
+		if err := s.SetJobUsage("r1", u); err != nil {
+			t.Fatal(err)
+		}
+		if got := usage(2); got != first {
+			t.Errorf("Expected the first numbers, got %+v", got)
+		}
+	}
+	before.Status = "completed"
+	if err := s.UpdateJob(before); err != nil {
+		t.Fatal(err)
+	}
+	if got := usage(2); got != first {
+		t.Errorf("Expected that updates keep the numbers, got %+v", got)
+	}
+	for _, id := range []int64{1, 3} {
+		if got := usage(id); got != (JobUsage{}) {
+			t.Errorf("Expected no numbers of job %d, got %+v", id, got)
+		}
+	}
+	if err := s.SetJobUsage("without a job", first); err != nil {
+		t.Error(err)
+	}
+
+	r, err := s.GetRunner("r1")
+	if err != nil || r.DiskStartBytes.Valid {
+		t.Fatalf("Expected no size of the disk, got %+v, %v", r, err)
+	}
+	if err := s.SetRunnerDiskStart("r1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateRunner(r); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.GetRunner("r1"); err != nil || !r.DiskStartBytes.Valid || r.DiskStartBytes.Int64 != 0 {
+		t.Errorf("Expected a size of 0, got %+v, %v", r, err)
+	}
+}
+
+func TestWholeMB(t *testing.T) {
+	for bytes, want := range map[int64]int64{0: 0, 1: 1, 1 << 20: 1, 1<<20 + 1: 2, 3092368588: 2950} {
+		if got := WholeMB(sql.NullInt64{Int64: bytes, Valid: true}); got == nil || *got != want {
+			t.Errorf("Expected %d MB for %d bytes, got %v", want, bytes, got)
+		}
+	}
+	if got := WholeMB(sql.NullInt64{}); got != nil {
+		t.Errorf("Expected nothing, got %d", *got)
+	}
+}

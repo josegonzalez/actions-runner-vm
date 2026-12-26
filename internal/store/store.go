@@ -103,7 +103,8 @@ func (s *Store) migrate() error {
 			job_stopped_at DATETIME,
 			job_stop_limit TEXT,
 			job_ended_at DATETIME,
-			output_final INTEGER NOT NULL DEFAULT 0
+			output_final INTEGER NOT NULL DEFAULT 0,
+			disk_start_bytes INTEGER
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_runners_pool ON runners(pool_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_runners_state ON runners(state)`,
@@ -124,6 +125,10 @@ func (s *Store) migrate() error {
 			started_at DATETIME,
 			completed_at DATETIME,
 			result TEXT,
+			cpu_seconds REAL,
+			memory_peak_bytes INTEGER,
+			disk_used_bytes INTEGER,
+			disk_end_bytes INTEGER,
 			FOREIGN KEY (runner_id) REFERENCES runners(id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_github_job ON jobs(github_job_id)`,
@@ -189,6 +194,11 @@ func (s *Store) migrate() error {
 		{"runners", "job_stop_limit", "TEXT"},
 		{"runners", "job_ended_at", "DATETIME"},
 		{"runners", "output_final", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "disk_start_bytes", "INTEGER"},
+		{"jobs", "cpu_seconds", "REAL"},
+		{"jobs", "memory_peak_bytes", "INTEGER"},
+		{"jobs", "disk_used_bytes", "INTEGER"},
+		{"jobs", "disk_end_bytes", "INTEGER"},
 	} {
 		if err := s.addColumn(c.table, c.name, c.definition); err != nil {
 			return err
@@ -254,13 +264,16 @@ type Runner struct {
 	// OutputFinal means that arvm has read the output of a kept runner, or tried to, and
 	// does not read it again. Only SetOutputFinal changes it.
 	OutputFinal bool
+	// DiskStartBytes is how much disk the instance used before the runner started. It is
+	// not set if the backend cannot tell. Only SetRunnerDiskStart changes it.
+	DiskStartBytes sql.NullInt64
 }
 
 // runnerColumns are the columns that scanRunner reads.
 const runnerColumns = `id, name, pool_id, backend_type, provider, instance_id, github_runner_id, jit_config,
 	state, current_job_id, error_message, created_at, updated_at,
 	started_at, registered_at, busy_at, completed_at, disabled, job_stopped_at, job_stop_limit, job_ended_at,
-	output_final`
+	output_final, disk_start_bytes`
 
 // scanRunner reads a runner from a row of runnerColumns.
 func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
@@ -270,7 +283,7 @@ func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
 		&r.JITConfig, &r.State, &r.CurrentJobID, &r.ErrorMessage, &r.CreatedAt,
 		&r.UpdatedAt, &r.StartedAt, &r.RegisteredAt, &r.BusyAt, &r.CompletedAt,
 		&r.Disabled, &r.JobStoppedAt, &r.JobStopLimit, &r.JobEndedAt,
-		&r.OutputFinal,
+		&r.OutputFinal, &r.DiskStartBytes,
 	)
 	return r, err
 }
@@ -352,6 +365,13 @@ func (s *Store) SetOutputFinal(id string) error {
 	return err
 }
 
+// SetRunnerDiskStart saves how much disk the instance of a runner used before the runner
+// started. It does not count as an update of the runner.
+func (s *Store) SetRunnerDiskStart(id string, size int64) error {
+	_, err := s.db.Exec("UPDATE runners SET disk_start_bytes = ? WHERE id = ?", size, id)
+	return err
+}
+
 // ListRunners returns runners matching the given criteria.
 func (s *Store) ListRunners(poolID, state string) ([]*Runner, error) {
 	query := "SELECT " + runnerColumns + " FROM runners WHERE 1=1"
@@ -425,11 +445,30 @@ type Job struct {
 	StartedAt    sql.NullTime
 	CompletedAt  sql.NullTime
 	Result       sql.NullString
+	Usage        JobUsage // Only SetJobUsage changes it
+}
+
+// JobUsage is what a job used, as far as it is known.
+type JobUsage struct {
+	CPUSeconds      sql.NullFloat64
+	MemoryPeakBytes sql.NullInt64
+	DiskUsedBytes   sql.NullInt64 // The most at any time, beyond what was used at the start
+	DiskEndBytes    sql.NullInt64 // The same at the end of the job, if the most is not known
+}
+
+// WholeMB returns bytes as MB of 1024 KB, rounded up, or nil if there is no value.
+func WholeMB(bytes sql.NullInt64) *int64 {
+	if !bytes.Valid {
+		return nil
+	}
+	mb := (bytes.Int64 + 1<<20 - 1) >> 20
+	return &mb
 }
 
 // jobColumns are the columns that scanJob reads.
 const jobColumns = `id, provider, github_job_id, github_run_id, runner_id, pool_id, repository, workflow_name,
-	job_name, labels, status, queued_at, assigned_at, started_at, completed_at, result`
+	job_name, labels, status, queued_at, assigned_at, started_at, completed_at, result,
+	cpu_seconds, memory_peak_bytes, disk_used_bytes, disk_end_bytes`
 
 // scanJob reads a job from a row of jobColumns.
 func scanJob(row interface{ Scan(dest ...any) error }) (*Job, error) {
@@ -438,6 +477,7 @@ func scanJob(row interface{ Scan(dest ...any) error }) (*Job, error) {
 		&j.ID, &j.Provider, &j.GitHubJobID, &j.GitHubRunID, &j.RunnerID, &j.PoolID,
 		&j.Repository, &j.WorkflowName, &j.JobName, &j.Labels, &j.Status,
 		&j.QueuedAt, &j.AssignedAt, &j.StartedAt, &j.CompletedAt, &j.Result,
+		&j.Usage.CPUSeconds, &j.Usage.MemoryPeakBytes, &j.Usage.DiskUsedBytes, &j.Usage.DiskEndBytes,
 	)
 	return j, err
 }
@@ -514,6 +554,17 @@ func (s *Store) UpdateJob(j *Job) error {
 			runner_id = ?, status = ?, assigned_at = ?, started_at = ?, completed_at = ?, result = ?
 		WHERE id = ?
 	`, j.RunnerID, j.Status, j.AssignedAt, j.StartedAt, j.CompletedAt, j.Result, j.ID)
+	return err
+}
+
+// SetJobUsage saves what the newest job of a runner used, unless that is already known. It
+// does nothing if the runner had no job.
+func (s *Store) SetJobUsage(runnerID string, u JobUsage) error {
+	_, err := s.db.Exec(`
+		UPDATE jobs SET cpu_seconds = ?, memory_peak_bytes = ?, disk_used_bytes = ?, disk_end_bytes = ?
+		WHERE id = (SELECT MAX(id) FROM jobs WHERE runner_id = ?)
+			AND cpu_seconds IS NULL AND memory_peak_bytes IS NULL AND disk_used_bytes IS NULL AND disk_end_bytes IS NULL
+	`, u.CPUSeconds, u.MemoryPeakBytes, u.DiskUsedBytes, u.DiskEndBytes, runnerID)
 	return err
 }
 

@@ -280,6 +280,37 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	return nil, fmt.Errorf("%w: %s", types.ErrInstanceNotFound, id)
 }
 
+// MeasuresDisk returns true. In a machine, df shows the disk that all of them share.
+func (b *Backend) MeasuresDisk() bool { return true }
+
+// DiskUse returns the size of a machine, without the parts that a clone still shares with
+// its base. Orbstack only knows the size of what is on the disk, so the machine writes
+// everything first. That takes longer while other machines write a lot, since all of them
+// share a file system.
+func (b *Backend) DiskUse(ctx context.Context, id string) (int64, error) {
+	result, err := b.Exec(ctx, id, []string{"sync", "-f", "/"}, nil)
+	if err != nil {
+		return 0, fmt.Errorf("failed to write everything to the disk: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return 0, fmt.Errorf("failed to write everything to the disk: exit code %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
+	}
+	output, err := orb(ctx, "info", id, "-f", "json")
+	if err != nil {
+		return 0, fmt.Errorf("failed to get machine info: %w", err)
+	}
+	var info struct {
+		DiskSize *int64 `json:"disk_size"`
+	}
+	if err := json.Unmarshal([]byte(output), &info); err != nil {
+		return 0, fmt.Errorf("failed to parse machine info: %w", err)
+	}
+	if info.DiskSize == nil || *info.DiskSize < 0 {
+		return 0, fmt.Errorf("orb info has no size of the machine")
+	}
+	return *info.DiskSize, nil
+}
+
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Orbstack machine")
 

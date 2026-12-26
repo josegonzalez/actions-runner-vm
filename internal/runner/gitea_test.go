@@ -272,7 +272,7 @@ func TestGitea_Start(t *testing.T) {
 	if want := []string{"bash", "-c", giteaInstallScript, "install", "6.6.6", "", "runner"}; !slices.Equal(install.cmd, want) {
 		t.Errorf("Unexpected install command: %q", install.cmd)
 	}
-	if want := []string{"bash", "-c", giteaStartScript, "start", "", "runner"}; !slices.Equal(start.cmd, want) {
+	if want := []string{"bash", "-c", giteaStartScript, "start", "", "runner", "container"}; !slices.Equal(start.cmd, want) {
 		t.Errorf("Unexpected start command: %q", start.cmd)
 	}
 	if want := giteaFile(42, gt.m.Get(id).Name); start.stdin != want {

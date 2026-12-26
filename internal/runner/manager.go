@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
@@ -748,7 +749,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	if m.jobLogDetails && p.Provider != config.ProviderGitea {
 		info = setupInfo(p.Name, b.Type(), p.Instance.Image)
 	}
-	startArgs := withUser(info, p.Instance.User)
+	m.saveDiskStart(ctx, b, id, instance.ID)
 
 	// Register last, since GitHub expects the runner to connect soon after
 	register := func(ctx context.Context) (*types.JITConfig, error) { return jit(ctx, name) }
@@ -775,7 +776,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return err
 	}
 
-	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded, startArgs...); err != nil {
+	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded, info, p.Instance.User); err != nil {
 		// Its output can contain the JIT config, which is forgotten if the runner
 		// has been deleted since
 		err = m.limitError(ctx, limited, installLimit, id, err, secrets...)
@@ -1073,14 +1074,15 @@ fi
   ARVM_VARIABLES+=(RUNNER_TOOL_CACHE=/opt/hostedtoolcache)
 fi
 nohup "${ARVM_RUN[@]}" env "${ARVM_VARIABLES[@]}" ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
+` + jobusage.Start + jobusage.Worker + ` &
 `
 
-// startRunner runs a start script. args are its arguments.
-func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig string, args ...string) error {
-	cmd := []string{"bash", "-c", sw.start}
-	if len(args) > 0 {
-		cmd = append(append(cmd, "start"), args...)
+// startRunner runs a start script. info is what GitHub's runner shows about its setup.
+func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig, info, user string) error {
+	if user == config.RootUser {
+		user = ""
 	}
+	cmd := []string{"bash", "-c", sw.start, "start", info, user, jobusage.Kind(b.Type())}
 	result, err := b.Exec(ctx, instanceID, cmd, strings.NewReader(strings.TrimSuffix(jitConfig, "\n")+"\n"))
 	if err != nil {
 		return fmt.Errorf("start script failed: %w", err)

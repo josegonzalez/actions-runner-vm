@@ -53,6 +53,8 @@ type fakeBackend struct {
 	results map[string]*types.ExecResult
 	// root has the files of the instance. If it is set, endScript runs with them
 	root string
+	// disk answers how much disk an instance uses, if it is set
+	disk func(ctx context.Context) (int64, error)
 	// instance answers reads of logs and deletions
 	instance backendtest.Fake
 }
@@ -131,6 +133,10 @@ func (v backendView) Create(ctx context.Context, spec types.InstanceSpec) (*type
 	}
 	return &types.Instance{ID: spec.Name}, nil
 }
+
+func (v backendView) MeasuresDisk() bool { return v.f.disk != nil }
+
+func (v backendView) DiskUse(ctx context.Context, _ string) (int64, error) { return v.f.disk(ctx) }
 
 func (v backendView) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
 	if v.f.onReady != nil {
@@ -543,5 +549,6 @@ func (b *fakeBackend) runEndScript(ctx context.Context, cmd []string) (*types.Ex
 			args[i] = b.root + arg
 		}
 	}
+	args[1] = strings.NewReplacer("/proc/", b.root+"/proc/", "/sys/", b.root+"/sys/").Replace(args[1])
 	return cli.Run(ctx, exec.CommandContext(ctx, cmd[0], args...), nil)
 }

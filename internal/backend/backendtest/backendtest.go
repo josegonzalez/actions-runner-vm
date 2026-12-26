@@ -5,6 +5,7 @@ package backendtest
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -89,6 +91,61 @@ func CheckCPUsAndMemory(t *testing.T, b types.Backend, spec types.InstanceSpec) 
 	limit := int64(spec.MemoryMB) * 1024
 	if got := MustExecInt(t, b, spec.Name, "awk", "/^MemTotal:/ {print $2}", "/proc/meminfo"); got > limit || got < limit*3/4 {
 		t.Errorf("Expected about %d KiB of memory, got %d KiB", limit, got)
+	}
+}
+
+// usageRunner stands in for a runner. Its job holds 200 MB of memory, writes a file of
+// 300 MB, which stays in the cache, and keeps a CPU busy.
+const usageRunner = `sleep 6
+/root/` + jobusage.Worker + ` -c 'x=$(head -c 200000000 /dev/zero | tr "\0" a)
+dd if=/dev/zero of=/root/big bs=1M count=300
+sync
+while [ $SECONDS -lt 14 ]; do :; done'
+`
+
+// CheckUsage checks what jobusage.Script measures in an instance. CPU time and memory may be
+// unknown if optional is set.
+func CheckUsage(t *testing.T, b types.Backend, name string, optional bool) {
+	t.Helper()
+	kind := jobusage.Kind(b.Type())
+	MustExec(t, b, name, "bash", "-c", `cp /bin/bash /root/`+jobusage.Worker+`
+nohup bash -c "$4" </dev/null >/dev/null 2>&1 &
+`+jobusage.Start+jobusage.Worker+` &`, "start", "", "", kind, usageRunner)
+
+	const measuring = `for c in /proc/[0-9]*/cmdline; do
+  if tr "\0" " " <"$c" 2>/dev/null | grep -q "[ ]arvm-usage "; then exit 0; fi
+done; echo ended`
+	for end := time.Now().Add(2 * time.Minute); MustExec(t, b, name, "bash", "-c", measuring) == ""; time.Sleep(time.Second) {
+		if time.Now().After(end) {
+			t.Fatal("Expected the script to end after the runner")
+		}
+	}
+	if got := MustExec(t, b, name, "stat", "-c", "%a %U", filepath.Dir(jobusage.Path), jobusage.Path); got != "700 root\n600 root" {
+		t.Errorf("Expected that only root can use the file, got %q", got)
+	}
+	line := MustExec(t, b, name, "cat", jobusage.Path)
+	t.Logf("The job used %s", line)
+	MustExec(t, b, name, "rm", "-f", "/root/big")
+
+	got := jobusage.Parse(line)
+	const mb = 1 << 20
+	check := func(what string, n sql.NullInt64, optional bool, low, high int64) {
+		t.Helper()
+		if !n.Valid && optional {
+			t.Logf("The %s is not known", what)
+		} else if !n.Valid || n.Int64 < low || n.Int64 > high {
+			t.Errorf("Expected between %d and %d for the %s, got %s", low, high, what, line)
+		}
+	}
+	check("CPU time", got.CPU, optional, 4e6, 60e6)
+	if kind == "vm" {
+		check("memory", got.Memory, optional, 190*mb, 1200*mb)
+		check("disk", got.Disk, false, 290*mb, 400*mb)
+		return
+	}
+	check("memory", got.Memory, optional, 190*mb, 480*mb)
+	if got.Disk.Valid {
+		t.Errorf("Expected no disk of a container, got %s", line)
 	}
 }
 

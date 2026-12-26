@@ -65,6 +65,32 @@ func TestInstrumentCreatesLocally(t *testing.T) {
 	}
 }
 
+// stubMeter is a stubBackend that measures disks.
+type stubMeter struct{ *stubBackend }
+
+func (stubMeter) MeasuresDisk() bool                               { return true }
+func (b stubMeter) DiskUse(context.Context, string) (int64, error) { return 7, b.err }
+
+func TestInstrumentDiskUse(t *testing.T) {
+	stub := &stubBackend{}
+	for name, b := range map[string]types.Backend{"none": stub, "cloner": stubCloner{stub}} {
+		meter, ok := Instrument(b, metrics.New()).(types.DiskMeter)
+		if !ok || meter.MeasuresDisk() {
+			t.Errorf("%s: expected that it does not measure disks", name)
+		}
+		if _, err := meter.DiskUse(t.Context(), "r1"); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	meter, ok := Instrument(stubMeter{stub}, metrics.New()).(types.DiskMeter)
+	if !ok || !meter.MeasuresDisk() {
+		t.Fatal("Expected that it measures disks")
+	}
+	if size, err := meter.DiskUse(t.Context(), "r1"); err != nil || size != 7 {
+		t.Errorf("Expected 7 bytes, got %d, %v", size, err)
+	}
+}
+
 // stubCloner is a stubBackend that supports cloning.
 type stubCloner struct{ *stubBackend }
 

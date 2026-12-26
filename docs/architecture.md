@@ -119,6 +119,7 @@ The [logs of a runner](http-api.md#runner-logs) must outlive its instance, but r
 - The Actions runner, or gitea-runner, writes its output to `/var/log/arvm-runner.log` in the instance. arvm reads that file when someone asks for the logs, and every two seconds while someone follows them.
 - Just before arvm deletes an instance, or when it starts to [keep](configuration.md#keep-the-machine-of-a-failed-job) it, it saves the end of that file in the database. An instance that does not answer within 10 seconds is deleted without saving.
 - At the same time, it reads how many processes the kernel killed for lack of memory. If the runner is [lost](http-api.md#lost-runners), it also saves the end of the runner's own logs, and asks Docker how the container stopped if that no longer runs.
+- A script in the instance measures [what the job uses](backends.md#choose-limits) every five seconds, and writes the highest values to `/run/arvm/usage`. It runs as root, goes on while arvm restarts, and ends with the runner. arvm reads that file at the same time as the output, and stores the numbers with the job. With Orbstack, arvm also asks for the size of the machine, before the runner starts and at the end.
 
 Jobs can change anything in their instance, including these files. arvm therefore limits how much it reads, and replaces characters that could control a terminal.
 

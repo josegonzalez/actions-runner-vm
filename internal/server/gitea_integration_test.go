@@ -445,12 +445,25 @@ func testGiteaSuccess(g *giteaIT) {
 	}
 }
 
+// arvm looks at the instance every five seconds.
+func (g *giteaIT) checkUsage(repo, result string) {
+	g.Helper()
+	g.eventually("what the job used", func() error {
+		u := g.waitForResults(repo, result)[0].Usage
+		if u.CPUSeconds.Float64 <= 0 || u.CPUSeconds.Float64 > 600 || u.MemoryPeakBytes.Int64 < 1<<20 || u.DiskUsedBytes.Valid {
+			return fmt.Errorf("unexpected numbers: %+v", u)
+		}
+		return nil
+	})
+}
+
 func testGiteaRerun(g *giteaIT) {
 	repo, run := g.push("rerun", job("test", "it-linux", waitingJob))
 	first := g.waitForInstance()
+	time.Sleep(11 * time.Second)
 	g.finish(first, 3)
 	g.waitForRun(repo, run, "failure")
-	g.waitForResults(repo, "failed")
+	g.checkUsage(repo, "failed")
 
 	g.mustCall(http.MethodPost, runPath(repo, run)+"/rerun", nil, nil)
 	second := g.waitForInstance()

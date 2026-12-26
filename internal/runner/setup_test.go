@@ -16,6 +16,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/orbstack"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -438,7 +439,7 @@ func TestSetupScript_Shell(t *testing.T) {
 // startScriptIn returns a start script for the runner in dir. It uses no files outside
 // of dir, except for its log.
 func startScriptIn(dir, log, script string) string {
-	return strings.NewReplacer(runnerLogPath, log,
+	return strings.NewReplacer(runnerLogPath, log, jobusage.Path, "/dev/null/usage",
 		"/home/runner/actions-runner", dir, "/home/runner/gitea-runner", dir,
 		"/etc/environment", filepath.Join(dir, "environment"),
 		"/opt/hostedtoolcache", filepath.Join(dir, "hostedtoolcache"),
@@ -456,7 +457,7 @@ func TestSetupScript_CreatesHome(t *testing.T) {
 	p := withScript(clonePool("p1", "b1"), setupFile(t, "#!/bin/sh\nmkdir '"+home+"'\n"))
 	p.Instance.User = config.RootUser // Others always have a home
 	bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{p}})
-	replace := strings.NewReplacer(runnerLogPath, filepath.Join(dir, "log"), "/home/runner", home, "/root", root,
+	replace := strings.NewReplacer(runnerLogPath, filepath.Join(dir, "log"), jobusage.Path, "/dev/null/usage", "/home/runner", home, "/root", root,
 		"/etc/environment", filepath.Join(dir, "environment"), "/opt/hostedtoolcache", filepath.Join(dir, "tools"))
 	bt.b.onExec = func(id string, cmd []string, stdin io.Reader) *types.ExecResult {
 		if cmd[2] == installScript {

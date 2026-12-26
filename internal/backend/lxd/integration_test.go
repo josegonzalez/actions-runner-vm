@@ -62,6 +62,7 @@ func TestIntegrationVM(t *testing.T) {
 
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 			backendtest.CheckRootFilesystem(t, b, spec)
+			backendtest.CheckUsage(t, b, spec.Name, false)
 		},
 	})
 	backendtest.CheckDiskTooSmall(t, b, spec)

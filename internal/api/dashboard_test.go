@@ -840,6 +840,46 @@ func TestDashboard_JobStatus(t *testing.T) {
 		`<span class="badge tint-warn">unknown</span>`)
 }
 
+func TestDashboard_JobResources(t *testing.T) {
+	srv, s := setupDashboard(t, "none")
+	at := func(d time.Duration) sql.NullTime { return sql.NullTime{Time: time.Now().Add(d), Valid: true} }
+	number := func(mb int64) sql.NullInt64 { return sql.NullInt64{Int64: mb << 20, Valid: true} }
+	cpu := sql.NullFloat64{Float64: 320, Valid: true}
+	for _, tc := range []struct {
+		usage              store.JobUsage
+		started, completed sql.NullTime
+		want               string
+	}{
+		{store.JobUsage{CPUSeconds: cpu, MemoryPeakBytes: number(2950), DiskUsedBytes: number(4100)}, at(-200 * time.Second), at(0), "1.6 CPUs, 2950 MB memory, 4100 MB disk"},
+		{store.JobUsage{CPUSeconds: cpu, DiskEndBytes: number(0)}, at(-200 * time.Second), at(0), "1.6 CPUs, 0 MB disk at the end"},
+		{store.JobUsage{CPUSeconds: cpu, MemoryPeakBytes: number(1)}, at(-200 * time.Second), sql.NullTime{}, "1 MB memory"},
+		{store.JobUsage{CPUSeconds: cpu, MemoryPeakBytes: number(1)}, sql.NullTime{}, at(0), "1 MB memory"},
+		{store.JobUsage{CPUSeconds: cpu, MemoryPeakBytes: number(1)}, at(0), at(-time.Second), "1 MB memory"},
+		{store.JobUsage{}, at(-200 * time.Second), at(0), ""},
+	} {
+		if _, err := s.DB().Exec("DELETE FROM jobs"); err != nil {
+			t.Fatal(err)
+		}
+		j := &store.Job{PoolID: "test-pool", Status: "completed", QueuedAt: time.Now()}
+		if err := s.CreateJob(j); err != nil {
+			t.Fatal(err)
+		}
+		j.RunnerID, j.StartedAt, j.CompletedAt = nullString("r1"), tc.started, tc.completed
+		if err := s.UpdateJob(j); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetJobUsage("r1", tc.usage); err != nil {
+			t.Fatal(err)
+		}
+		body := visit(srv, http.MethodGet, "/jobs", "", "").Body.String()
+		_, cell, _ := strings.Cut(body, `<td class="small">`)
+		cell, _, found := strings.Cut(cell, "</td>\n</tr>")
+		if got := strings.NewReplacer("<br>", "", "\u00a0", " ").Replace(cell); !found || got != tc.want {
+			t.Errorf("Expected %q, got %q", tc.want, got)
+		}
+	}
+}
+
 func TestDashboard_JobsSince(t *testing.T) {
 	srv, s := setupDashboard(t, "none")
 	for _, age := range []time.Duration{time.Hour, 3 * 24 * time.Hour} {
