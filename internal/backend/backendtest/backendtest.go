@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,6 +100,77 @@ func CheckRootFilesystem(t *testing.T, b types.Backend, spec types.InstanceSpec)
 	disk := int64(spec.DiskGB) * 1024 * 1024
 	if got := MustExecInt(t, b, spec.Name, "sh", "-c", "df -k / | tail -1 | awk '{print $2}'"); got > disk || got < disk*3/4 {
 		t.Errorf("Expected a root filesystem of about %d KiB, got %d KiB", disk, got)
+	}
+}
+
+// Finder looks for a network or a profile on the host of a backend.
+type Finder interface {
+	types.Backend
+	Find(ctx context.Context, setting types.InstanceSetting, name string) error
+}
+
+// Names of the network and the profile of WithResources.
+const (
+	testNetwork = "arvmit0"
+	testProfile = "arvm-it"
+)
+
+// WithResources creates a network and a profile with incus or lxc for a spec, and checks
+// that the backend finds them. They are deleted after the test.
+func WithResources(t *testing.T, tool string, b Finder, spec types.InstanceSpec) types.InstanceSpec {
+	t.Helper()
+	run := func(args ...string) {
+		t.Helper()
+		if output, err := exec.Command(tool, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s %q: %v, output: %s", tool, args, err, output)
+		}
+	}
+	find := func(want bool) {
+		t.Helper()
+		for setting, name := range map[types.InstanceSetting]string{types.SettingNetwork: testNetwork, types.SettingProfiles: testProfile} {
+			if err := b.Find(t.Context(), setting, name); (err == nil) != want || err != nil && !strings.Contains(err.Error(), "not found") {
+				t.Errorf("Expected found=%t for %s %s, got %v", want, setting, name, err)
+			}
+		}
+	}
+
+	find(false)
+	run("network", "create", testNetwork)
+	t.Cleanup(func() { run("network", "delete", testNetwork) })
+	run("profile", "create", testProfile)
+	t.Cleanup(func() { run("profile", "delete", testProfile) })
+	run("profile", "set", testProfile, "user.arvm-test", "1")
+	find(true)
+	spec.Network, spec.Profiles = testNetwork, []string{"default", testProfile}
+	return spec
+}
+
+// CheckResources checks that an instance uses what WithResources created.
+func CheckResources(t *testing.T, tool string, b types.Backend, spec types.InstanceSpec) {
+	t.Helper()
+	expanded, err := exec.Command(tool, "config", "show", spec.Name, "--expanded").Output()
+	if err != nil {
+		t.Fatalf("%s config show: %v", tool, err)
+	}
+	for _, want := range []string{`user.arvm-test: "1"`, "network: " + testNetwork} {
+		if !strings.Contains(string(expanded), want) {
+			t.Errorf("Expected %q in the configuration, got:\n%s", want, expanded)
+		}
+	}
+	address, err := exec.Command(tool, "network", "get", testNetwork, "ipv4.address").Output()
+	if err != nil {
+		t.Fatalf("%s network get: %v", tool, err)
+	}
+	subnet, err := netip.ParsePrefix(strings.TrimSpace(string(address)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := b.Get(t.Context(), spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip, err := netip.ParseAddr(instance.IPAddress); err != nil || !subnet.Contains(ip) {
+		t.Errorf("Expected an address in %s, got %q", subnet, instance.IPAddress)
 	}
 }
 

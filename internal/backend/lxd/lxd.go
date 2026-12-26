@@ -47,7 +47,7 @@ func (b *Backend) Name() string {
 
 // InstanceSettings returns the instance settings that the backend applies.
 func (b *Backend) InstanceSettings() []types.InstanceSetting {
-	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData, types.SettingNetwork, types.SettingProfiles}
 }
 
 func (b *Backend) lxcArgs(args ...string) []string {
@@ -93,6 +93,11 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	return nil
 }
 
+// Find returns an error if a pool cannot use a network or a profile.
+func (b *Backend) Find(ctx context.Context, setting types.InstanceSetting, name string) error {
+	return lxc.Find(ctx, b.lxcCmd, b.remote, setting, name)
+}
+
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating LXD instance")
 
@@ -117,6 +122,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 // launchArgs builds the lxc launch arguments for an instance.
 func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	args := []string{"launch", b.imageName(spec.Image), b.instanceName(spec.Name), "--vm"}
+	args = append(args, lxc.ResourceArgs(spec)...)
 
 	// Add resource limits
 	if spec.CPUs > 0 {

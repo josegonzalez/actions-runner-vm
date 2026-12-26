@@ -121,6 +121,20 @@ func RootDiskArgs(spec types.InstanceSpec) []string {
 	return []string{"-d", fmt.Sprintf("root,size=%dGiB", spec.DiskGB)}
 }
 
+// ResourceArgs returns the launch arguments for the profiles and the network of an
+// instance. Without profiles, both CLIs use the one named default. The network replaces
+// the device eth0 of the profiles.
+func ResourceArgs(spec types.InstanceSpec) []string {
+	var args []string
+	for _, name := range spec.Profiles {
+		args = append(args, "--profile", name)
+	}
+	if spec.Network != "" {
+		args = append(args, "--network", spec.Network)
+	}
+	return args
+}
+
 // answerRoom is what the answer about an instance can have besides its user data.
 const answerRoom = 1 << 20
 
@@ -225,6 +239,19 @@ func CheckAccess(ctx context.Context, command func(ctx context.Context, args ...
 		return fmt.Errorf("failed to look up project %s: %w", project, err)
 	}
 	return nil
+}
+
+// Find returns an error if instances cannot use a network or a profile, depending on the
+// setting. command and remote are those of CheckAccess.
+func Find(ctx context.Context, command func(ctx context.Context, args ...string) *exec.Cmd, remote string, setting types.InstanceSetting, name string) error {
+	kind := "network"
+	if setting == types.SettingProfiles {
+		kind = "profile"
+	}
+	if remote != "" {
+		name = remote + ":" + name
+	}
+	return check(ctx, command(ctx, kind, "show", name))
 }
 
 // check runs a command without its output, which can have a line for each instance. The

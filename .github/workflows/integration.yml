@@ -120,8 +120,11 @@ jobs:
 
       - name: Allow instance traffic through Docker's firewall
         run: |
-          sudo iptables -I FORWARD -i incusbr0 -j ACCEPT
-          sudo iptables -I FORWARD -o incusbr0 -j ACCEPT
+          # The tests create arvmit0
+          for bridge in incusbr0 arvmit0; do
+            sudo iptables -I FORWARD -i "$bridge" -j ACCEPT
+            sudo iptables -I FORWARD -o "$bridge" -j ACCEPT
+          done
 
       - name: Build integration tests
         run: go test -c -tags integration -o it.test ./internal/backend/incus/
@@ -162,8 +165,11 @@ jobs:
 
       - name: Allow instance traffic through Docker's firewall
         run: |
-          sudo iptables -I FORWARD -i lxdbr0 -j ACCEPT
-          sudo iptables -I FORWARD -o lxdbr0 -j ACCEPT
+          # The tests create arvmit0
+          for bridge in lxdbr0 arvmit0; do
+            sudo iptables -I FORWARD -i "$bridge" -j ACCEPT
+            sudo iptables -I FORWARD -o "$bridge" -j ACCEPT
+          done
 
       - name: Build integration tests
         run: go test -c -tags integration -o it.test ./internal/backend/lxd/

@@ -257,6 +257,14 @@ const (
 // /etc/sudoers.d get them.
 var userPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
+// resourceName matches the networks and profiles that the tools of Incus and LXD do not
+// take for an option or for one of another remote.
+var resourceName = regexp.MustCompile(`^[^:-][^:]*$`)
+
+// dockerNetwork matches the names that Docker accepts for new networks. Its --network
+// also has other forms, which could remove the isolation.
+var dockerNetwork = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
 // InstanceConfig defines instance specifications.
 type InstanceConfig struct {
 	// Image to create instances from. Its format depends on the backend
@@ -269,6 +277,17 @@ type InstanceConfig struct {
 	MemoryMB int `yaml:"memory_mb" toml:"memory_mb" json:"memory_mb" jsonschema:"minimum=0"`
 	// Disk size in GB. Defaults to the backend's own default. docker ignores it
 	DiskGB int `yaml:"disk_gb" toml:"disk_gb" json:"disk_gb" jsonschema:"minimum=0"`
+	// Network that exists on the backend's host, instead of the default one. Only for
+	// the Incus types, lxd and docker, where host and none are not allowed
+	Network string `yaml:"network" toml:"network" json:"network" jsonschema:"pattern=^[^:-][^:]*$,example=runners"`
+	// Profiles that replace the default profile, later ones win. They must have a root
+	// disk. Only for the Incus types and lxd
+	Profiles []string `yaml:"profiles" toml:"profiles" json:"profiles" jsonschema:"pattern=^[^:-][^:]*$,example=default"`
+	// Most processes and threads in the runner's container. Not limited by default. Only
+	// docker uses it
+	PidsLimit int `yaml:"pids_limit" toml:"pids_limit" json:"pids_limit" jsonschema:"minimum=0"`
+	// Size of /dev/shm in MB. Defaults to Docker's own default. Only docker uses it
+	ShmMB int `yaml:"shm_mb" toml:"shm_mb" json:"shm_mb" jsonschema:"minimum=0"`
 	// Path of a cloud-init file that sets up each runner, or the base it is
 	// cloned from. docker ignores it
 	UserData string `yaml:"user_data" toml:"user_data" json:"user_data"`
@@ -494,6 +513,30 @@ var runnerVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 // hostNamePattern matches a host name without a scheme, port or path.
 var hostNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
 
+// validateOptions checks the options of a backend that a pool can set.
+func (p PoolConfig) validateOptions(backendType types.BackendType) error {
+	i := p.Instance
+	if i.Network != "" && !resourceName.MatchString(i.Network) {
+		return fmt.Errorf("pool %q must have an instance.network that does not start with - or contain a colon", p.Name)
+	}
+	if backendType == types.BackendDocker && i.Network != "" &&
+		(!dockerNetwork.MatchString(i.Network) || i.Network == "host" || i.Network == "none") {
+		return fmt.Errorf("pool %q must have the name of a Docker network other than host and none as instance.network", p.Name)
+	}
+	for _, name := range i.Profiles {
+		if !resourceName.MatchString(name) {
+			return fmt.Errorf("pool %q must have instance.profiles that are not empty and do not start with - or contain a colon", p.Name)
+		}
+	}
+	if i.PidsLimit < 0 {
+		return fmt.Errorf("pool %q instance.pids_limit must not be negative", p.Name)
+	}
+	if i.ShmMB < 0 {
+		return fmt.Errorf("pool %q instance.shm_mb must not be negative", p.Name)
+	}
+	return nil
+}
+
 // Validate checks the configuration for errors.
 func (c *Config) Validate() error {
 	if err := c.validateProviders(); err != nil {
@@ -573,6 +616,9 @@ func (c *Config) Validate() error {
 		}
 		if err := validateDockerMirror(p.Instance.DockerMirror); err != nil {
 			return fmt.Errorf("pool %q %w", p.Name, err)
+		}
+		if err := p.validateOptions(types.BackendType(backendType)); err != nil {
+			return err
 		}
 		if err := c.validatePoolProvider(p); err != nil {
 			return err

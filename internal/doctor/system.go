@@ -28,7 +28,7 @@ func (d *doctor) backendChecks() []check {
 	for _, b := range d.cfg.Backends {
 		c := check{
 			name: backendCheck(b.Name), slow: d.backendFix(b), limit: d.BackendLimit, backend: true,
-			run: func(ctx context.Context) []Result { return []Result{d.backend(ctx, b)} },
+			run: func(ctx context.Context) []Result { return d.backend(ctx, b) },
 		}
 		checks = append(checks, c)
 		if types.BackendType(b.Type) == types.BackendOrbstack {
@@ -47,13 +47,16 @@ func (d *doctor) backendChecks() []check {
 // backendCheck returns the name of the check of a backend.
 func backendCheck(name string) string { return "backend " + name }
 
-func (d *doctor) backend(ctx context.Context, b config.BackendConfig) Result {
+func (d *doctor) backend(ctx context.Context, b config.BackendConfig) []Result {
 	coordinator, err := backend.NewCoordinator(d.cfg.Backends, metrics.New(), d.quiet)
 	if err == nil {
 		err = coordinator.Check(ctx, b.Name)
 	}
 	if err == nil {
-		return ok("%s", b.Type)
+		if missing := d.missing(ctx, coordinator, b.Name); len(missing) > 0 {
+			return missing
+		}
+		return []Result{ok("%s", b.Type)}
 	}
 
 	text, fix := err.Error(), d.backendFix(b)
@@ -69,7 +72,50 @@ func (d *doctor) backend(ctx context.Context, b config.BackendConfig) Result {
 	if errors.As(err, &missing) {
 		fix = fmt.Sprintf("Install %s, or add its directory to the PATH of this command and of the server", d.clean(missing.Name))
 	}
-	return problem(text, fix)
+	return []Result{problem(text, fix)}
+}
+
+// missing looks for the networks and profiles that the pools of a backend use. It is no
+// problem of the backend, since its other pools still get runners.
+func (d *doctor) missing(ctx context.Context, coordinator *backend.Coordinator, name string) []Result {
+	type resource struct {
+		setting types.InstanceSetting
+		name    string
+	}
+	var used []resource
+	pools := map[resource][]string{}
+	add := func(r resource, pool string) {
+		if len(pools[r]) == 0 {
+			used = append(used, r)
+		}
+		if !slices.Contains(pools[r], pool) {
+			pools[r] = append(pools[r], pool)
+		}
+	}
+	for _, p := range d.cfg.Pools {
+		if p.Backend != name {
+			continue
+		}
+		if p.Instance.Network != "" {
+			add(resource{types.SettingNetwork, p.Instance.Network}, p.Name)
+		}
+		for _, profile := range p.Instance.Profiles {
+			add(resource{types.SettingProfiles, profile}, p.Name)
+		}
+	}
+
+	var results []Result
+	for _, r := range used {
+		if err := coordinator.Find(ctx, name, r.setting, r.name); err != nil {
+			setting := string(r.setting)
+			if r.setting == types.SettingProfiles {
+				setting += " entry"
+			}
+			results = append(results, warning(fmt.Sprintf("the %s %s of %s cannot be used: %v", setting, r.name, poolNames(pools[r]), err),
+				"Create it, or correct the pool. See "+docs+"backends.md#networks-and-profiles"))
+		}
+	}
+	return results
 }
 
 // backendFix returns what to do if a backend cannot be used, with a command that

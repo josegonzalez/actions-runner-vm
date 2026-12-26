@@ -46,6 +46,7 @@ func TestIntegrationVM(t *testing.T) {
 
 	// Larger than the default of 10 GiB
 	spec := types.InstanceSpec{Name: "arvm-it-lxd-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15}
+	spec = backendtest.WithResources(t, "lxc", b, spec)
 	backendtest.Lifecycle(t, b, backendtest.Options{
 		Spec:         spec,
 		ReadyTimeout: 5 * time.Minute,
@@ -60,6 +61,7 @@ func TestIntegrationVM(t *testing.T) {
 				t.Errorf("Expected user.arvm-it=lxd, got %q", got)
 			}
 
+			backendtest.CheckResources(t, "lxc", b, spec)
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 			backendtest.CheckRootFilesystem(t, b, spec)
 		},

@@ -65,7 +65,7 @@ func (b *Backend) Name() string {
 
 // InstanceSettings returns the instance settings that the backend applies.
 func (b *Backend) InstanceSettings() []types.InstanceSetting {
-	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData, types.SettingNetwork, types.SettingProfiles}
 }
 
 func (b *Backend) incusArgs(args ...string) []string {
@@ -107,22 +107,36 @@ func (b *Backend) Initialize(ctx context.Context) error {
 
 // Check is Initialize, but keeps the client from creating its configuration.
 func (b *Backend) Check(ctx context.Context) error {
-	env, remove := withoutConfig()
+	command, remove := b.withoutConfig()
 	defer remove()
-	command := func(ctx context.Context, args ...string) *exec.Cmd {
-		cmd := b.incusCmd(ctx, args...)
-		cmd.Env = env
-		return cmd
-	}
 	if err := lxc.CheckAccess(ctx, command, b.remote, b.project); err != nil {
 		return fmt.Errorf("incus not available: %w", err)
 	}
 	return nil
 }
 
-// withoutConfig returns an environment in which the client does not create a
+// Find returns an error if a pool cannot use a network or a profile. Like Check, it
+// keeps the client from creating its configuration.
+func (b *Backend) Find(ctx context.Context, setting types.InstanceSetting, name string) error {
+	command, remove := b.withoutConfig()
+	defer remove()
+	return lxc.Find(ctx, command, b.remote, setting, name)
+}
+
+// withoutConfig returns a variant of incusCmd that does not create a configuration, and
+// a function that cleans up.
+func (b *Backend) withoutConfig() (command func(ctx context.Context, args ...string) *exec.Cmd, remove func()) {
+	env, remove := envWithoutConfig()
+	return func(ctx context.Context, args ...string) *exec.Cmd {
+		cmd := b.incusCmd(ctx, args...)
+		cmd.Env = env
+		return cmd
+	}, remove
+}
+
+// envWithoutConfig returns an environment in which the client does not create a
 // configuration for a user that has none, and a function that cleans up.
-func withoutConfig() (env []string, remove func()) {
+func envWithoutConfig() (env []string, remove func()) {
 	env, remove = os.Environ(), func() {}
 	dir := os.Getenv("INCUS_CONF")
 	if dir == "" {
@@ -172,6 +186,7 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	if b.backendType == types.BackendIncusVM {
 		args = append(args, "--vm")
 	}
+	args = append(args, lxc.ResourceArgs(spec)...)
 
 	// Add resource limits
 	if spec.CPUs > 0 {
