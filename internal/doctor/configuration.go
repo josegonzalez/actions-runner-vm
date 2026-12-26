@@ -78,6 +78,9 @@ func (d *doctor) configuration(ctx context.Context) []Result {
 	for _, text := range cfg.KeepFailedWarnings() {
 		results = append(results, warning(text, "Raise the limit, or remove keep_failed. See "+docs+"configuration.md#keep-the-machine-of-a-failed-job"))
 	}
+	if text := cfg.Notifications.Warning(); text != "" {
+		results = append(results, warning(text, "Use an address with https://, unless you trust the network. See "+docs+"notifications.md"))
+	}
 	return results
 }
 

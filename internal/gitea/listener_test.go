@@ -1028,7 +1028,7 @@ func TestListener_Places(t *testing.T) {
 		lt := newListenerTest(t, a, z)
 		c := &creator{lt: lt}
 		lt.useDispatcher(2, c)
-		lt.pools.ProvisionFailed("z")
+		lt.pools.ProvisionFailed("z", "r1")
 		for i, label := range []string{"z", "z", "a", "a"} {
 			lt.queued(int64(i+1), label)
 		}

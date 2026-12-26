@@ -1056,6 +1056,23 @@
         "null"
       ]
     },
+    "notifications": {
+      "properties": {
+        "webhook_url": {
+          "description": "The http or https address that gets the messages as JSON, such as an incoming webhook of Slack. Treat it as a secret. arvm sends nothing if it is not set. A change needs a restart.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "Who gets a message when arvm has a problem that keeps jobs from running.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
     "$schema": {
       "description": "Address of this schema, for editors. arvm ignores it.",
       "type": [

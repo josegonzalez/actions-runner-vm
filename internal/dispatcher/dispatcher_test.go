@@ -182,7 +182,7 @@ func TestConvergeSkipsDisabledAndFailingPools(t *testing.T) {
 		config.PoolConfig{Name: "c", MaxRunners: 10},
 	)
 	poolMgr.Disable("a")
-	poolMgr.ProvisionFailed("c")
+	poolMgr.ProvisionFailed("c", "r1")
 
 	converge(t, d, g, Demand{Assigned: 3})
 	expectCreated(t, f, "b")

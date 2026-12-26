@@ -127,6 +127,8 @@ arvm logs to standard output, which systemd collects:
 journalctl -u arvm -f
 ```
 
+To get a message when something is wrong, see [Messages about problems](notifications.md).
+
 ## Change the service
 
 Use a drop-in instead of editing the installed file, so that your changes survive an update. This opens one in an editor:

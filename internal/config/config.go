@@ -39,6 +39,8 @@ type Config struct {
 	Database DatabaseConfig `yaml:"database" toml:"database" json:"database"`
 	// How long logs and jobs are kept
 	Logging LoggingConfig `yaml:"logging" toml:"logging" json:"logging"`
+	// Who gets a message when arvm has a problem that keeps jobs from running
+	Notifications NotificationsConfig `yaml:"notifications" toml:"notifications" json:"notifications"`
 
 	// createDataDir is set if data_dir defaults to the user's data directory
 	// and something is kept in it
@@ -580,6 +582,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Logging.JobHistory.RetentionDays < 0 {
 		return fmt.Errorf("logging.job_history.retention_days must not be negative")
+	}
+	if _, err := c.Notifications.parse(); err != nil {
+		return err
 	}
 
 	return nil

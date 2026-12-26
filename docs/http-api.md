@@ -459,7 +459,7 @@ arvm_runners{pool="linux-runners",state="failed"} 0
 - **GitHub:** it answered for every scale set in the last 3 minutes.
 - **Gitea:** it answered in the last 3 minutes plus `gitea.poll_interval`, which is 10 seconds by default.
 
-Otherwise it answers `503` with `{"status":"not ready"}`. The log says why.
+Otherwise it answers `503` with `{"status":"not ready"}`. The log says why. arvm can also [send you a message](notifications.md).
 
 ```bash
 curl --max-time 5 http://localhost:8443/ready

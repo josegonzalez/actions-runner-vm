@@ -90,7 +90,7 @@ func (ct *connectionTest) provisioned() float64 {
 func TestConnection_Online(t *testing.T) {
 	testConnection(t, func(t *testing.T, ct *connectionTest) {
 		ct.connections("offline", "offline", "online")
-		ct.m.poolMgr.ProvisionFailed("test-pool")
+		ct.m.poolMgr.ProvisionFailed("test-pool", "r1")
 		id := ct.start()
 		pass(9 * time.Second)
 		ct.want(id, StateRegistering, true)

@@ -30,6 +30,8 @@ type Manager struct {
 	stopCh  chan struct{}
 	running bool
 	retries map[string]retry
+	// attempts has the pools that have set up a runner since the start
+	attempts map[string]Attempts
 	// available is set by WatchBackends
 	available func(backend string) bool
 	// pausedSince is zero unless arvm is paused
@@ -54,6 +56,19 @@ type retry struct {
 	delay time.Duration
 	until time.Time
 }
+
+// Attempts says how the last attempts to set up runners of a pool went.
+type Attempts struct {
+	Works    bool      // The last one worked
+	Failures int       // Failures in a row, where those at the same time count once
+	First    time.Time // When the first of them was
+	Last     time.Time // When the last one was
+	Runner   string    // The ID of the last runner that failed
+}
+
+// StaleFailures is after which time without a new one the failures of a pool do not count
+// any more. It is longer than it can take to set up a runner.
+const StaleFailures = 3 * time.Hour
 
 // Group is a set of pools that share a provider and the same labels, and so
 // their jobs. On GitHub they also share a scale set.
@@ -85,12 +100,13 @@ type Pool struct {
 // NewManager creates a new pool manager.
 func NewManager(pools []config.PoolConfig, s *store.Store, log *logging.Logger) *Manager {
 	m := &Manager{
-		pools:   make(map[string]*Pool),
-		store:   s,
-		log:     log,
-		stopCh:  make(chan struct{}),
-		retries: make(map[string]retry),
-		closed:  make(chan struct{}, 1),
+		pools:    make(map[string]*Pool),
+		store:    s,
+		log:      log,
+		stopCh:   make(chan struct{}),
+		retries:  make(map[string]retry),
+		attempts: make(map[string]Attempts),
+		closed:   make(chan struct{}, 1),
 
 		available: func(string) bool { return true },
 	}
@@ -459,13 +475,23 @@ func normalizeLabels(labels []string) []string {
 	return result
 }
 
-// ProvisionFailed delays further use of a pool, doubling the delay each time.
-func (m *Manager) ProvisionFailed(name string) {
+// ProvisionFailed delays further use of a pool after a runner failed, doubling the delay
+// each time.
+func (m *Manager) ProvisionFailed(name, runnerID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	r := m.retries[name]
-	if time.Now().Before(r.until) {
+	r, a, now := m.retries[name], m.attempts[name], time.Now()
+	together := now.Before(r.until)
+	if a.Failures == 0 || now.Sub(a.Last) >= StaleFailures {
+		a = Attempts{First: now}
+	}
+	if !together || a.Failures == 0 {
+		a.Failures++
+	}
+	a.Last, a.Runner = now, runnerID
+	m.attempts[name] = a
+	if together {
 		// Runners that were provisioned together count as one failure
 		return
 	}
@@ -480,6 +506,23 @@ func (m *Manager) ProvisionSucceeded(name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.retries, name)
+	m.attempts[name] = Attempts{Works: true}
+}
+
+// Attempts returns how the last attempts to set up runners of a pool went.
+func (m *Manager) Attempts(name string) Attempts {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.attempts[name]
+}
+
+// ForgetFailures starts to count the failures of a pool again. The delay stays.
+func (m *Manager) ForgetFailures(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.attempts[name].Works {
+		delete(m.attempts, name)
+	}
 }
 
 // BackingOff reports whether a pool is delayed after a failure.

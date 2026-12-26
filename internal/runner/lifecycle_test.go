@@ -407,6 +407,9 @@ func TestCreateRunnerFailureBacksOff(t *testing.T) {
 	if !m.poolMgr.BackingOff("test-pool") {
 		t.Error("Expected the pool to back off")
 	}
+	if got := m.poolMgr.Attempts("test-pool"); got.Failures != 1 || got.Runner != r.ID {
+		t.Errorf("Expected one failure of %s, got %+v", r.ID, got)
+	}
 }
 
 func TestJobLifecycle(t *testing.T) {
