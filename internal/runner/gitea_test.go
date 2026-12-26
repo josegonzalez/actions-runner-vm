@@ -560,6 +560,37 @@ func TestGitea_JobGivenBack(t *testing.T) {
 			gt.Error(err)
 		}
 	}
+	// The repository of the first job is gone, so Gitea cannot say whether it is over
+	t.Run("ID stands for another job", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.both("r1", 42, StateIdle, "online", time.Hour)
+		gt.g.onGetJob = func(int64) (*gitea.Job, error) { return nil, gitea.ErrRepositoryNotFound }
+		gt.jobStarted(7, 42, "r1")
+		if err := gt.m.JobGivenBack("r1", types.JobEvent{Provider: "gitea", RequestID: 7}, false); err != nil {
+			t.Fatal(err)
+		}
+		gt.want("r1", StateIdle, true)
+		if hasJob, err := gt.m.gitea.hasStoredJob(t.Context(), "r1", 42); hasJob || err != nil {
+			t.Errorf("Expected no job to be left, got %t, %v", hasJob, err)
+		}
+		gt.jobCompleted(7, 99, "other")
+		if jobs := gt.jobs(); len(jobs) != 1 || jobs[0].Status != "completed" || jobs[0].Result.Valid || !jobs[0].CompletedAt.Valid {
+			t.Errorf("Expected one job that ended without a result, got %+v", jobs)
+		}
+
+		gt.jobStarted(7, 42, "r1") // Late
+		gt.want("r1", StateIdle, true)
+		event := types.JobEvent{Provider: "gitea", RequestID: 7, RunnerID: 42, RunnerName: "r1", Repository: "o/r", RunID: 9, Result: "succeeded"}
+		gt.must(gt.m.JobStarted(event))
+		gt.want("r1", StateBusy, true)
+		for range 2 {
+			gt.must(gt.m.JobCompleted(t.Context(), event))
+		}
+		gt.m.wg.Wait()
+		if jobs := gt.jobs(); len(jobs) != 2 || jobs[0].Result.Valid || jobs[1].Result.String != "succeeded" {
+			t.Errorf("Expected another job with a result, got %+v", jobs)
+		}
+	})
 	t.Run("runner is gone", func(t *testing.T) {
 		gt := newGiteaTest(t)
 		gt.both("r1", 42, StateIdle, "offline", time.Hour)
