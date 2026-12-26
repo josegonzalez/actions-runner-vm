@@ -33,6 +33,7 @@ type Client struct {
 	scaleSets      scaleSetCalls
 	cfg            config.GitHubConfig
 	log            *logging.Logger
+	metrics        *metrics.Metrics
 	installationID int64
 	removeTimeout  time.Duration // Limits RemoveUnlessBusy, including retries
 	runnerRequests *rateLimit    // For requests about runners with scaleSets
@@ -134,6 +135,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		scaleSets:      scaleSetCalls{scaleSets},
 		cfg:            cfg,
 		log:            log,
+		metrics:        m,
 		installationID: cfg.InstallationID,
 		removeTimeout:  10 * time.Second,
 		runnerRequests: newRateLimit("existing runners", log),

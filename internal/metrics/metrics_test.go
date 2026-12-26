@@ -26,6 +26,7 @@ func recordAll(m *metrics.Metrics) {
 	m.APIRequest(http.MethodGet, "/health", http.StatusOK)
 	m.APIRequestDuration(http.MethodGet, "/health", time.Second)
 	m.GitHubRequest("messages", http.MethodGet, http.StatusOK, nil)
+	m.RateLimit("o", "core", 5000, 4990)
 	m.GiteaRequest("jobs", http.MethodGet, http.StatusOK, nil)
 	m.BackendOperation("b", "create", nil)
 }
@@ -54,6 +55,8 @@ func TestHandler(t *testing.T) {
 		`arvm_api_request_duration_seconds_count{method="GET",path="/health"}`:           1,
 		`arvm_api_request_duration_seconds_sum{method="GET",path="/health"}`:             1,
 		`arvm_github_requests_total{code="200",endpoint="messages",method="GET"}`:        1,
+		`arvm_github_rate_limit{resource="core",scope="o"}`:                              5000,
+		`arvm_github_rate_limit_remaining{resource="core",scope="o"}`:                    4990,
 		`arvm_gitea_requests_total{code="200",endpoint="jobs",method="GET"}`:             1,
 		`arvm_backend_operations_total{backend="b",operation="create",result="success"}`: 1,
 	})

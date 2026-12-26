@@ -41,6 +41,7 @@ func endpointName(r *http.Request) string {
 		{"/actions/runner-registration", "runner_registration"},
 		{"/acquirejobs", "acquire_jobs"},
 		{"/generatejitconfig", "jit_config"},
+		{"/rate_limit", "rate_limit"},
 	} {
 		if strings.HasSuffix(path, e.suffix) {
 			return e.name

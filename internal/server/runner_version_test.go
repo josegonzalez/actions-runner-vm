@@ -24,8 +24,10 @@ func versionServer(t *testing.T, version string, tokens bool) (srv *Server, aske
 			_, _ = io.WriteString(w, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`)
 			return
 		}
-		_, version, _ := strings.Cut(r.URL.Path, "/deprecations/")
-		asked <- version
+		if !strings.HasSuffix(r.URL.Path, "/rate_limit") {
+			_, version, _ := strings.Cut(r.URL.Path, "/deprecations/")
+			asked <- version
+		}
 		<-r.Context().Done()
 	}))
 	t.Cleanup(gh.Close)
@@ -100,7 +102,7 @@ func TestRunnerVersionIsWatched(t *testing.T) {
 // Without a github section, there is nothing to watch.
 func TestRun_NoRunnerVersion(t *testing.T) {
 	srv := newTestServer(t, "127.0.0.1:0")
-	srv.watchRunnerVersion = nil
+	srv.watchRunnerVersion, srv.watchRateLimits = nil, nil
 	parts := &recorder{}
 	parts.use(srv)
 	ctx, cancel := context.WithCancel(context.Background())

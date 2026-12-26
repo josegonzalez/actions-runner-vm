@@ -121,6 +121,9 @@ func TestNew_Gitea(t *testing.T) {
 			if hasGitHub := cfg.GitHub.Configured(); (srv.watchRunnerVersion != nil) != hasGitHub {
 				t.Errorf("Expected the runner version to be checked: %v", hasGitHub)
 			}
+			if hasGitHub := cfg.GitHub.Configured(); (srv.watchRateLimits != nil) != hasGitHub {
+				t.Errorf("Expected the rate limits to be read: %v", hasGitHub)
+			}
 			w := httptest.NewRecorder()
 			srv.apiServer.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ready", nil))
 			if w.Code != tt.ready {

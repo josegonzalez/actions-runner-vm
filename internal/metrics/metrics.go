@@ -49,6 +49,8 @@ type Metrics struct {
 	apiRequestDuration   *prometheus.HistogramVec
 	githubRequests       *prometheus.CounterVec
 	giteaRequests        *prometheus.CounterVec
+	rateLimit            *prometheus.GaugeVec
+	rateLimitRemaining   *prometheus.GaugeVec
 	backendOperations    *prometheus.CounterVec
 }
 
@@ -111,6 +113,14 @@ func New() *Metrics {
 			Name: "arvm_gitea_requests_total",
 			Help: "HTTP requests sent to Gitea.",
 		}, []string{"endpoint", "method", "code"}),
+		rateLimit: factory.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "arvm_github_rate_limit",
+			Help: "Requests that GitHub allows per hour.",
+		}, []string{"scope", "resource"}),
+		rateLimitRemaining: factory.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "arvm_github_rate_limit_remaining",
+			Help: "Requests that are left until GitHub's limit is reset.",
+		}, []string{"scope", "resource"}),
 		backendOperations: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "arvm_backend_operations_total",
 			Help: "Operations on backends.",
@@ -203,6 +213,19 @@ func (m *Metrics) APIRequestDuration(method, path string, d time.Duration) {
 // path of the request. code is ignored if there is an error.
 func (m *Metrics) GitHubRequest(endpoint, method string, code int, err error) {
 	countRequest(m.githubRequests, endpoint, method, code, err)
+}
+
+// RateLimit sets how many requests GitHub allows, and how many are left. scope is a name
+// from the configuration, and resource is a fixed name.
+func (m *Metrics) RateLimit(scope, resource string, limit, remaining int) {
+	m.rateLimit.WithLabelValues(scope, resource).Set(float64(limit))
+	m.rateLimitRemaining.WithLabelValues(scope, resource).Set(float64(remaining))
+}
+
+// RemoveRateLimit removes a limit that is not known any more.
+func (m *Metrics) RemoveRateLimit(scope, resource string) {
+	m.rateLimit.DeleteLabelValues(scope, resource)
+	m.rateLimitRemaining.DeleteLabelValues(scope, resource)
 }
 
 // GiteaRequest is like GitHubRequest, but for a request to Gitea.

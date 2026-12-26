@@ -38,6 +38,8 @@ func TestEndpointName(t *testing.T) {
 		{"https://actions/x/_apis/runtime/runnerScaleSets/1/messages/3?sessionId=8c1f", "messages"},
 		{"https://actions/x/_apis/runtime/runnerscalesets/1/acquirejobs", "acquire_jobs"},
 		{"https://actions/x/_apis/runtime/runnerscalesets/1/generatejitconfig", "jit_config"},
+		{"https://api.github.com/rate_limit", "rate_limit"},
+		{"https://ghes/api/v3/rate_limit", "rate_limit"},
 		{"https://actions/something/else/8c1f", "other"},
 	}
 	for _, tt := range tests {
