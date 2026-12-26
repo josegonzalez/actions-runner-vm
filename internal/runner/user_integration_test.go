@@ -88,7 +88,8 @@ cat >run.sh <<'EOF'
 echo a line
 mv /tmp/report.new /tmp/report
 EOF
-printf '#!/bin/sh\necho 9.9.9\n' >bin/Runner.Listener
+# The real one also writes a log for this
+printf '#!/bin/sh\nmkdir -p _diag && touch _diag/version.log\necho 9.9.9\n' >bin/Runner.Listener
 printf '#!/bin/sh\n' >bin/installdependencies.sh
 printf '#!/bin/sh\n' >bin/Runner.Worker
 printf '#!/bin/sh\n' >externals/node24/bin/node
@@ -204,6 +205,19 @@ chmod 0755 /usr/local/bin/apt-get
 		},
 		{name: "tool cache deleted after the preparation", setup: "#!/bin/bash\nrm -rf /opt/hostedtoolcache\n", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
 		{name: "variables", before: "printf 'HOME=/x\\nUSER=x\\nLOGNAME=x\\nSHELL=/x\\nX=1\\n' >/etc/environment", report: itReport("runner", "/home/runner", "runner", "1")},
+		{name: "folder that the user cannot enter", before: "mkdir -m 0766 /opt/hostedtoolcache; chown 1234 /opt/hostedtoolcache", fails: "runner cannot write to /opt/hostedtoolcache, which belongs to UNKNOWN (ID 1234). " + give},
+		{name: "another tool cache", before: "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; echo RUNNER_TOOL_CACHE=/x >/etc/environment", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
+		{name: "the same tool cache in the file", before: "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache/ >/etc/environment", fails: "runner cannot write to /opt/hostedtoolcache, a link to /srv/other, which"},
+		{name: "another tool cache of the runner", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; cp -a /srv/new /home/runner/actions-runner; echo AGENT_TOOLSDIRECTORY=/x >/home/runner/actions-runner/.env", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
+		{name: "tool cache in the work directory", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; cp -a /srv/new /home/runner/actions-runner; mkdir -p /home/runner/actions-runner/_work/_tool", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
+		{name: "image with a USER line and nested", nested: true, container: []string{"--user", "ubuntu"}, fails: "docker install script failed with exit code 1: commands in the instance run as ubuntu and not as root"},
+		{
+			name:   "files in the target of the runner directory",
+			before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner/actions-runner; cd /srv/target; chown runner: .; touch /srv/hard old; ln /srv/hard hard; ln -s /etc soft; mkdir -p dir; touch dir/old; sleep 0.1",
+			setup:  "#!/bin/bash\nln -s /etc/passwd /srv/target/new-link\n",
+			check:  "cd /srv/target; stat -c '%n %U' /srv/hard old soft dir/old /etc /etc/passwd new-link bin/Runner.Listener _diag",
+			want:   "/srv/hard root\nold root\nsoft root\ndir/old root\n/etc root\n/etc/passwd root\nnew-link runner\nbin/Runner.Listener runner\n_diag runner",
+		},
 		{name: "home of another ID", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0755 /home/runner; chown 1234 /home/runner", fails: "runner cannot write to /home/runner, which belongs to UNKNOWN (ID 1234). " + give},
 		{name: "closed home of another ID", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0750 /home/runner; chown 1234 /home/runner", fails: "runner cannot write to /home/runner, which belongs to UNKNOWN (ID 1234). " + give},
 		{name: "link instead of the home", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner", fails: "runner cannot write to /home/runner, a link to /srv/target, which belongs to root (ID 0). " + give},

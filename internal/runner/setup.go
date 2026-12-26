@@ -73,6 +73,14 @@ if [ -n "$ARVM_USER" ]; then
 fi
 `
 
+// ownToolCacheScript is a part of other scripts, for GitHub's runner. Its function
+// own_tool_cache reports whether the runner in the current directory chooses a tool cache
+// itself.
+const ownToolCacheScript = `own_tool_cache() {
+  [ -e _work/_tool ] || grep -qE '^(RUNNER_TOOL_CACHE|RUNNER_TOOLSDIRECTORY|AGENT_TOOLSDIRECTORY)=' .env 2>/dev/null
+}
+`
+
 // errBaseFilesChanged means that a base would have other contents than its hash says.
 var errBaseFilesChanged = errors.New("the user data or the setup script changed while the base was built")
 
