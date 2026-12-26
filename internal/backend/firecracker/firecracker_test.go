@@ -52,6 +52,9 @@ func TestCreatesLocally(t *testing.T) {
 	if b, ok := types.Backend(newTestBackend(t)).(types.LocalCreator); !ok || !b.CreatesLocally() {
 		t.Error("Expected instances to be created locally")
 	}
+	if b, ok := types.Backend(newTestBackend(t)).(types.LocalInstances); !ok || !b.OnThisHost(t.Context()) {
+		t.Error("Expected instances on this host")
+	}
 }
 
 func TestNewDefaults(t *testing.T) {

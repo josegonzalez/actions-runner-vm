@@ -50,17 +50,27 @@ func (b *stubBackend) CopyFile(context.Context, string, io.Reader, string, int) 
 // stubLocal is a stubBackend that creates instances without a server.
 type stubLocal struct{ *stubBackend }
 
-func (stubLocal) CreatesLocally() bool { return true }
+func (stubLocal) CreatesLocally() bool            { return true }
+func (stubLocal) OnThisHost(context.Context) bool { return true }
+
+// stubRemote is a stubBackend that can say that its instances are on another host.
+type stubRemote struct{ *stubBackend }
+
+func (stubRemote) OnThisHost(context.Context) bool { return false }
 
 func TestInstrumentCreatesLocally(t *testing.T) {
 	stub := &stubBackend{}
 	for name, tc := range map[string]struct {
 		b    types.Backend
 		want bool
-	}{"local": {stubLocal{stub}, true}, "server": {stub, false}, "cloner": {stubCloner{stub}, false}} {
+	}{"local": {stubLocal{stub}, true}, "server": {stub, false}, "remote": {stubRemote{stub}, false}, "cloner": {stubCloner{stub}, false}} {
 		local, ok := Instrument(tc.b, metrics.New()).(types.LocalCreator)
 		if !ok || local.CreatesLocally() != tc.want {
 			t.Errorf("%s: expected %v, got %v", name, tc.want, !tc.want)
+		}
+		host, ok := Instrument(tc.b, metrics.New()).(types.LocalInstances)
+		if !ok || host.OnThisHost(t.Context()) != tc.want {
+			t.Errorf("%s: expected instances on this host: %v", name, tc.want)
 		}
 	}
 }

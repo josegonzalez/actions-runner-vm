@@ -52,7 +52,7 @@ GOOS=linux GOARCH=arm64 make build
 ```
 
 - Use `arm64` instead of `x64` in pool labels and in `runs-on`.
-- arvm downloads the runner build that matches each instance's architecture.
+- arvm installs the runner build that matches each instance's architecture.
 - `incus-container` is the lightest backend. `incus-vm` and `lxd` need KVM, which needs a 64-bit kernel.
 
 arvm also runs the jobs of a self-hosted Gitea server. For that, see [Gitea](gitea.md) instead of the next sections.

@@ -76,6 +76,9 @@ func (b *Backend) imageName(image string) string {
 	return image
 }
 
+// OnThisHost reports whether the instances are on the server of this host.
+func (b *Backend) OnThisHost(ctx context.Context) bool { return lxc.IsLocal(ctx, b.lxcCmd, b.remote) }
+
 func (b *Backend) Initialize(ctx context.Context) error {
 	if err := lxc.CheckAccess(ctx, b.lxcCmd, b.remote, b.project); err != nil {
 		return fmt.Errorf("lxd not available: %w", err)

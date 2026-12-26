@@ -262,3 +262,30 @@ func TestOutputLimits(t *testing.T) {
 	backendtest.CheckLimit(t, "docker", "info", 1, b.Initialize)
 	backendtest.CheckLimit(t, "docker", "inspect", 16, func(ctx context.Context) error { _, err := b.Get(ctx, "vm"); return err })
 }
+
+// The client says which server it uses, whether a remote, a context or a variable chose it.
+func TestOnThisHost(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for _, tt := range []struct {
+		remote, script string
+		want           bool
+	}{
+		{"", "echo unix:///var/run/docker.sock", true},
+		{"", "echo ssh://pi@pi1", false},
+		{"", "echo unix:///var/run/docker.sock; exit 1", false},
+		{"ssh://pi@pi1", `[ "$1 $2" = "-H ssh://pi@pi1" ] && echo "$2"`, false},
+		{"unix:///x.sock", `[ "$1 $2 $3 $4" = "-H unix:///x.sock context inspect" ] && echo "$2"`, true},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b, err := New(config.BackendConfig{Name: "test", Remote: tt.remote}, logging.New("error"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := b.OnThisHost(t.Context()); got != tt.want {
+			t.Errorf("Expected %v for %q and %s", tt.want, tt.remote, tt.script)
+		}
+	}
+}
