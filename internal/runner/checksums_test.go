@@ -60,6 +60,9 @@ func TestInstallScript_Checksum(t *testing.T) {
 			if (err != nil) != (tt.stderr != "") || !strings.HasPrefix(stderr, tt.stderr) || tt.stderr == "" && stderr != "" {
 				t.Errorf("Expected %q on stderr, got %q, %v", tt.stderr, stderr, err)
 			}
+			if wanted := strings.Contains(tt.name, "known"); it.unchecked != wanted {
+				t.Errorf("Expected the script to say that nothing was checked: %v", wanted)
+			}
 			if len(downloads) != tt.downloads {
 				t.Errorf("Expected %d downloads, got %v", tt.downloads, downloads)
 			}
@@ -94,6 +97,35 @@ func TestInstallScript_DeletesArchive(t *testing.T) {
 	}
 }
 
+// The image is wrong, which should not take a download to find out.
+func TestInstallScript_NoSHA256Sum(t *testing.T) {
+	it := newInstallTest(t)
+	downloads, _, stderr, err := it.run(t, "", "", "x64:"+strings.Repeat("a", 64))
+	if err == nil || len(downloads) != 0 || !strings.HasPrefix(stderr, "sha256sum is missing in this image") {
+		t.Errorf("Expected an error before the download, got %q, %v after %v", stderr, err, downloads)
+	}
+	// Without a checksum, nothing needs it
+	if _, _, _, err := it.run(t); err != nil || !it.unchecked {
+		t.Errorf("Expected a runner that was not checked, got %v, %v", it.unchecked, err)
+	}
+}
+
+// Something that is already there, such as a link, must not get the download.
+func TestInstallScript_OldArchive(t *testing.T) {
+	it := newInstallTest(t)
+	target := filepath.Join(it.root, "target")
+	if err := os.Mkdir(filepath.Join(it.root, "actions-runner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(it.root, "actions-runner/actions-runner-linux-x64-9.9.9.tar.gz")); err != nil {
+		t.Fatal(err)
+	}
+	it.command(t, "curl", `echo an archive >"$3"`)
+	if _, _, stderr, err := it.run(t); err != nil || exists(t, target) {
+		t.Errorf("Expected a new file for the download, got %q, %v", stderr, err)
+	}
+}
+
 // lookup is a manager whose lookups of checksums get answers in turn.
 type lookup struct {
 	m     *Manager
@@ -122,7 +154,7 @@ func (l *lookup) want(t *testing.T, want string, count, warnings int) {
 	if n := int(l.count.Load()); n != count {
 		t.Errorf("Expected %d lookups, got %d", count, n)
 	}
-	if n := strings.Count(l.logs.String(), "its download is not checked"); n != warnings {
+	if n := strings.Count(l.logs.String(), "a download of it is not checked"); n != warnings {
 		t.Errorf("Expected %d warnings, got:\n%s", warnings, l.logs.String())
 	}
 }
@@ -144,8 +176,57 @@ func TestRunnerChecksums_Retry(t *testing.T) {
 		l.want(t, "arm64:b x64:a", 3, 1)
 		time.Sleep(24 * time.Hour)
 		l.want(t, "arm64:b x64:a", 3, 1)
-		if !strings.Contains(l.logs.String(), "status 403") {
-			t.Errorf("Expected the reason in the log, got:\n%s", l.logs.String())
+		if !strings.Contains(l.logs.String(), "status 403") || strings.Count(l.logs.String(), "is known now") != 1 {
+			t.Errorf("Expected the reason and that it is over in the log, got:\n%s", l.logs.String())
+		}
+	})
+}
+
+// Without its own limit, runners would wait for minutes behind some firewalls.
+func TestRunnerChecksums_Limit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLookup(func(ctx context.Context, _ int32) (map[string]string, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		start := time.Now()
+		l.want(t, "", 1, 1)
+		wantTook(t, start, 10*time.Second)
+	})
+}
+
+// The lookup ends with the server, which says nothing about GitHub.
+func TestRunnerChecksums_Stop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLookup(func(ctx context.Context, _ int32) (map[string]string, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		var stop context.CancelFunc
+		l.m.ctx, stop = context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, stop)
+		l.want(t, "", 1, 0)
+		if l.logs.String() != "" {
+			t.Errorf("Expected no message, got:\n%s", l.logs.String())
+		}
+	})
+}
+
+// An empty answer must not look like checksums, and another reason is said too.
+func TestRunnerChecksums_Empty(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLookup(func(_ context.Context, n int32) (map[string]string, error) {
+			if n == 1 {
+				return map[string]string{}, nil
+			}
+			return map[string]string{"x64": ""}, nil
+		})
+		l.want(t, "", 1, 1)
+		time.Sleep(checksumRetry)
+		l.want(t, "x64:", 2, 2)
+		l.want(t, "x64:", 2, 2)
+		if logs := l.logs.String(); !strings.Contains(logs, "GitHub named no builds") || !strings.Contains(logs, "GitHub does not say it") {
+			t.Errorf("Expected both reasons, got:\n%s", logs)
 		}
 	})
 }
@@ -163,7 +244,7 @@ func TestRunnerChecksums_Shared(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLookup(func(ctx context.Context, _ int32) (map[string]string, error) {
 			select {
-			case <-time.After(time.Minute):
+			case <-time.After(checksumLimit / 2):
 				return map[string]string{"x64": "a"}, nil
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -186,6 +267,9 @@ func TestRunnerChecksums_Shared(t *testing.T) {
 			t.Errorf("Expected the first runner to stop waiting, got %v", err)
 		}
 		others.Wait()
+		if l.logs.String() != "" {
+			t.Errorf("Expected no message without a failure, got:\n%s", l.logs.String())
+		}
 	})
 }
 

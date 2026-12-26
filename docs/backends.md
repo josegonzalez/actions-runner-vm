@@ -24,7 +24,8 @@ arvm installs the runner into each new instance, or into the base that [runners 
 **The download is checked:** arvm asks `api.github.com` for the SHA-256 checksum of the Actions runner once after each start, also if you use GitHub Enterprise Server. Each instance compares its download with it before it unpacks anything. This finds damaged files and those that were changed on the way, but not a release that was replaced on GitHub itself.
 
 - **Another checksum:** the runner fails with `the download of the Actions runner has a wrong checksum`. If all of them do, look for a proxy that changes downloads.
-- **No answer, or no checksum:** arvm installs the runner without the check, and logs one warning. After no answer, it asks again when it needs a runner, at most every 5 minutes. GitHub allows 60 of these requests per hour and IP address.
+- **No answer, or no checksum:** arvm installs the runner without the check, and logs a warning, but not for each runner. After no answer, it asks again when it needs a runner, at most every 5 minutes. GitHub allows 60 of these requests per hour and IP address.
+- **Bases without the check:** a [base](#cloning-runners-from-a-base) that was built without it, or by a version of arvm before it, stays in use for all clones until it is older than `clone.base_max_age`. When arvm builds a base without the check, it logs a warning with the name of the base. To build it again at once, delete it with `orb delete <name>`. The next runner then waits for the new one.
 - **32-bit ARM:** GitHub no longer has builds for it. Runners fail with `GitHub has no build of Actions runner 2.339.1 for armv7l`.
 
 Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them, or [install them with cloud-init](#installing-packages-with-cloud-init). On Orbstack, [cloning](#cloning-runners-from-a-base) installs everything only once.
@@ -43,7 +44,7 @@ arvm looks in the directory that it installs the runner into, which is `actions-
 | One that does not start | Replaces it with the wanted version | `Replacing an Actions runner that does not start with 2.339.1` |
 | The wanted version, but without all of its files, for example since copying it was interrupted | Replaces it with the wanted version | `Replacing an incomplete Actions runner with 2.339.1` |
 
-- **Outdated images:** they only make runners start slower. Each arvm release can pin another version, so rebuild the image after an update, and keep `curl` and `tar` in it. arvm deletes `bin` and `externals` of the old runner, and keeps everything else in its directory.
+- **Outdated images:** they only make runners start slower. Each arvm release can pin another version, so rebuild the image after an update, and keep `curl`, `tar` and `sha256sum` in it. arvm deletes `bin` and `externals` of the old runner, and keeps everything else in its directory.
 - **Same version:** to keep the image and arvm together, set `global.runner_version` to the version in the image. It applies to all GitHub pools. Update both from time to time, since GitHub stops sending jobs to [versions that are too old](configuration.md#old-runner-versions).
 - **Packages:** run the runner's `installdependencies.sh` when you build the image. If the runner starts, arvm does not check whether all of its packages are there.
 - **Architecture:** a runner for another architecture does not start, so arvm replaces it with the right one.

@@ -342,8 +342,17 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 	if err := s.waitForReady(buildCtx, b, instance.ID); err != nil {
 		return err
 	}
-	if err := s.m.installRunner(buildCtx, b, instance.ID, s.m.software(spec.provider), spec.User, spec.Nested, true, logOutput); err != nil {
+	unchecked := false
+	installOutput := func(output string) {
+		unchecked = unchecked || strings.Contains(output, uncheckedLine)
+		logOutput(output)
+	}
+	if err := s.m.installRunner(buildCtx, b, instance.ID, s.m.software(spec.provider), spec.User, spec.Nested, true, installOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", err)
+	}
+	if unchecked {
+		s.m.log.Warn().Str("base", types.BasePrefix+suffix).
+			Msg("The download of the Actions runner in this base was not checked, since its checksum is not known. All clones use it until the base is built again")
 	}
 	if spec.Nested {
 		// All clones would lack a Docker that works

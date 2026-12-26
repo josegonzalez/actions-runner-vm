@@ -35,6 +35,8 @@ func TestRunnerChecksums(t *testing.T) {
 		"digest":                    {200, release("", both...), map[string]string{"x64": a, "arm64": b}},
 		"both":                      {200, release(note("x64", a)+note("arm64", b), both...), map[string]string{"x64": a, "arm64": b}},
 		"upper case":                {200, release(note("x64", strings.ToUpper(a)), asset("x64", "sha256:"+a)), map[string]string{"x64": a}},
+		"upper-case digest":         {200, release("", asset("x64", "sha256:"+strings.ToUpper(a))), map[string]string{"x64": a}},
+		"marks do not match":        {200, release("<!-- BEGIN SHA linux-x64 -->"+b+"<!-- END SHA linux-arm64 -->", both...), map[string]string{"x64": a, "arm64": b}},
 		"only notes":                {200, release(note("x64", a), asset("x64", "null")), map[string]string{"x64": a}},
 		"contradiction":             {200, release(note("x64", b), asset("x64", "sha256:"+a)), map[string]string{"x64": a + "," + b}},
 		"contradiction in notes":    {200, release(note("x64", b)+note("x64", a), asset("x64", "null")), map[string]string{"x64": b + "," + a}},

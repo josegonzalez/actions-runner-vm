@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -13,13 +14,16 @@ import (
 // allows 60 requests per hour and address without a login.
 const checksumRetry = 5 * time.Minute
 
+// checksumLimit limits a lookup, which runners wait for even if they need no download.
+const checksumLimit = 10 * time.Second
+
 // checksums knows the checksums of the Actions runner, for the version that is installed.
 type checksums struct {
 	mu       sync.Mutex
 	known    map[string]string // By architecture, or nil
 	running  chan struct{}     // Closed at the end of a lookup, or nil
 	failedAt time.Time
-	warned   bool
+	warned   bool // That lookups fail
 }
 
 // runnerChecksums returns the checksums as the fourth argument of installScript, which is
@@ -58,24 +62,38 @@ func (m *Manager) runnerChecksums(ctx context.Context) (string, error) {
 }
 
 func (m *Manager) askForChecksums(ctx context.Context) {
-	known, err := m.lookUpChecksums(ctx, m.runnerVersion)
+	limited, cancel := context.WithTimeout(ctx, checksumLimit)
+	defer cancel()
+	known, err := m.lookUpChecksums(limited, m.runnerVersion)
+	if err == nil && len(known) == 0 {
+		err = errors.New("GitHub named no builds") // Would skip the check
+	}
 
 	c := &m.checksums
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	close(c.running)
 	c.running = nil
-	reason := "GitHub does not say it"
-	if err != nil {
-		c.failedAt = m.now()
-		reason = shorten(cleanOutput(err.Error()))
-	} else {
+	if err == nil {
 		c.known = known
+	} else {
+		c.failedAt = m.now()
 	}
-	if ctx.Err() != nil || c.warned || err == nil && !slices.Contains(slices.Collect(maps.Values(known)), "") {
-		return
+	warn := func(reason string) {
+		m.log.Warn().Str("version", m.runnerVersion).Str("reason", reason).
+			Msg("The checksum of the Actions runner is not known, so a download of it is not checked")
 	}
-	c.warned = true
-	m.log.Warn().Str("version", m.runnerVersion).Str("reason", reason).
-		Msg("The checksum of the Actions runner is not known, so its download is not checked")
+	switch {
+	case ctx.Err() != nil: // arvm stops
+	case err != nil:
+		if !c.warned {
+			warn(shorten(cleanOutput(err.Error())))
+		}
+		c.warned = true
+	case slices.Contains(slices.Collect(maps.Values(known)), ""):
+		warn("GitHub does not say it")
+	case c.warned:
+		m.log.Info().Str("version", m.runnerVersion).
+			Msg("The checksum of the Actions runner is known now, so a download of it is checked")
+	}
 }

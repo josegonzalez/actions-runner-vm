@@ -881,6 +881,9 @@ sh "$INSTALLER"
 rm -f "$INSTALLER"
 `
 
+// uncheckedLine is what installScript prints if it installs a download without a check.
+const uncheckedLine = "The download of the Actions runner was not checked, since its checksum is not known"
+
 // installScript downloads the runner build matching the instance architecture.
 // Its first argument is the runner version. It uses a runner that the image or base
 // already has if it is complete and has exactly that version, and replaces any
@@ -932,6 +935,10 @@ if [ -n "$4" ]; then
   WANT_SHA256="${WANT_SHA256#*" $RUNNER_ARCH:"}"
   WANT_SHA256="${WANT_SHA256%% *}"
 fi
+if [ -n "$WANT_SHA256" ] && ! command -v sha256sum >/dev/null; then
+  echo "sha256sum is missing in this image, and arvm checks the download of the Actions runner with it" >&2
+  exit 1
+fi
 RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
 trap 'rm -f "$RUNNER_TARBALL"' EXIT
 rm -f "$RUNNER_TARBALL"
@@ -943,6 +950,8 @@ if [ -n "$WANT_SHA256" ]; then
     echo "the download of the Actions runner has a wrong checksum: expected $WANT_SHA256, got $GOT_SHA256 for $RUNNER_URL" >&2
     exit 1
   fi
+else
+  echo "` + uncheckedLine + `"
 fi
 rm -rf bin externals
 tar xzf "./${RUNNER_TARBALL}" --no-same-owner

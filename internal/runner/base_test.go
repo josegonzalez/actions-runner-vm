@@ -537,6 +537,18 @@ func TestBase_BuildThenClone(t *testing.T) {
 	bt.wantCount("clone ", 2)
 }
 
+// All clones have the runner of the base, so its name has to be in the log.
+func TestBase_Unchecked(t *testing.T) {
+	for output, warnings := range map[string]int{uncheckedLine + "\npackages\n": 1, "packages\n": 0} {
+		bt := newBaseTest(t, baseOptions{})
+		bt.b.onBuild = func(context.Context) (*types.ExecResult, error) { return &types.ExecResult{Stdout: output}, nil }
+		bt.wantState(bt.run("p1").ID, StateIdle, "")
+		if got := strings.Count(bt.log.String(), `"base":"`+types.BasePrefix+bt.hash("p1")+`.202612251134"`); got != warnings {
+			t.Errorf("Expected %d warnings after %q, got:\n%s", warnings, output, bt.log.String())
+		}
+	}
+}
+
 func TestBase_SharedBuild(t *testing.T) {
 	for _, fails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fails=%v", fails), func(t *testing.T) {
@@ -794,6 +806,7 @@ type installTest struct {
 	bin        string // The only directory in PATH
 	env        []string
 	script     string // installScript unless a test changes it
+	unchecked  bool   // Whether the last run printed uncheckedLine
 }
 
 func newInstallTest(t *testing.T) *installTest {
@@ -838,7 +851,7 @@ func writeRunner(t *testing.T, dir, listener string) {
 }
 
 // run runs the script. It returns the downloads, each with the directory in which it
-// ran, and what the script printed to stdout and stderr.
+// ran, and what the script printed to stdout, without uncheckedLine, and stderr.
 func (it *installTest) run(t *testing.T, args ...string) (downloads []string, stdout, stderr string, err error) {
 	t.Helper()
 	script := strings.NewReplacer("/home/runner", it.home, "/root", it.root).Replace(it.script)
@@ -847,11 +860,13 @@ func (it *installTest) run(t *testing.T, args ...string) (downloads []string, st
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
+	stdout = strings.Replace(out.String(), uncheckedLine+"\n", "", 1)
+	it.unchecked = stdout != out.String()
 	recorded, readErr := os.ReadFile(filepath.Join(filepath.Dir(it.bin), "downloads"))
 	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 		t.Fatal(readErr)
 	}
-	return strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")[:strings.Count(string(recorded), "\n")], out.String(), errOut.String(), err
+	return strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")[:strings.Count(string(recorded), "\n")], stdout, errOut.String(), err
 }
 
 func exists(t *testing.T, path string) bool {
