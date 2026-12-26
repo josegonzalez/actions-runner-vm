@@ -19,7 +19,13 @@ The backends on Linux can also be used from another machine through `remote`, ex
 
 ## Image requirements
 
-arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to [contain it](#images-that-contain-the-runner). It must provide `bash`, `curl` and `tar`, and have internet access. [Gitea pools need other tools](gitea.md#images). It should also contain `sudo`, since jobs run as [a normal user](#the-user-that-runs-jobs).
+arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to [contain it](#images-that-contain-the-runner). It must provide `bash`, `curl` and `tar`, and have internet access. [Gitea pools need other tools](gitea.md#images). It also needs `sha256sum`, which nearly all images have, and should contain `sudo`, since jobs run as [a normal user](#the-user-that-runs-jobs).
+
+**The download is checked:** arvm asks `api.github.com` for the SHA-256 checksum of the Actions runner once after each start, also if you use GitHub Enterprise Server. Each instance compares its download with it before it unpacks anything. This finds damaged files and those that were changed on the way, but not a release that was replaced on GitHub itself.
+
+- **Another checksum:** the runner fails with `the download of the Actions runner has a wrong checksum`. If all of them do, look for a proxy that changes downloads.
+- **No answer, or no checksum:** arvm installs the runner without the check, and logs one warning. After no answer, it asks again when it needs a runner, at most every 5 minutes. GitHub allows 60 of these requests per hour and IP address.
+- **32-bit ARM:** GitHub no longer has builds for it. Runners fail with `GitHub has no build of Actions runner 2.339.1 for armv7l`.
 
 Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them, or [install them with cloud-init](#installing-packages-with-cloud-init). On Orbstack, [cloning](#cloning-runners-from-a-base) installs everything only once.
 
@@ -43,7 +49,7 @@ arvm looks in the directory that it installs the runner into, which is `actions-
 - **Architecture:** a runner for another architecture does not start, so arvm replaces it with the right one.
 - **Official image:** `ghcr.io/actions/actions-runner` has its runner in `/home/runner` itself, where arvm does not look. Copy it to the right place, as below.
 - **Fresh runner:** use one that was never registered and never ran a job, and do not run `config.sh` in the image. arvm registers each runner itself. Files such as `.env`, `_work` and `_diag` stay in the runner's directory and affect every job.
-- **Trust:** arvm only checks the version that the runner reports and whether its main files exist, not what they contain. Only use images that you trust.
+- **Trust:** arvm only checks the version that the runner reports and whether its main files exist, not what they contain. The checksum is only for downloads. Only use images that you trust.
 
 Each backend needs an image in its own format:
 

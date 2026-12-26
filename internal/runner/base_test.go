@@ -1031,7 +1031,7 @@ func TestInstallScript_OtherArchitecture(t *testing.T) {
 	if err != nil || stderr != "" || stdout != "Replacing an Actions runner that does not start with 9.9.9\n" {
 		t.Errorf("Unexpected result %q, %q, %v", stdout, stderr, err)
 	}
-	if len(downloads) != 1 || !strings.HasSuffix(downloads[0], "/actions-runner-linux-arm64-9.9.9.tar.gz") {
+	if len(downloads) != 1 || !strings.Contains(downloads[0], "/actions-runner-linux-arm64-9.9.9.tar.gz ") {
 		t.Errorf("Expected a download for arm64, got %v", downloads)
 	}
 	if exists(t, marker) {
@@ -1987,12 +1987,16 @@ func runGiteaInstall(t *testing.T, installed, checksum string, args ...string) (
 	}
 	writeScript(t, filepath.Join(bin, "uname"), "echo x86_64")
 	writeScript(t, filepath.Join(bin, "curl"), `echo "$4" >>"`+home+`/urls"
+[ "$5 $6" = "--proto =https" ] || exit 2
 case "$4" in *.sha256) cp "`+build+`.sha256" "$3" ;; *) cp "`+build+`" "$3" ;; esac`)
 
 	script := strings.ReplaceAll(giteaInstallScript, "/home/runner", home)
 	cmd := exec.Command("bash", append([]string{"-c", script, "install"}, args...)...)
 	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin:/sbin"}
 	err = cmd.Run()
+	if left, globErr := filepath.Glob(filepath.Join(home, "gitea-runner/download*")); globErr != nil || len(left) != 0 {
+		t.Errorf("Expected no downloaded files, got %v, %v", left, globErr)
+	}
 	data, _ := os.ReadFile(filepath.Join(home, "urls"))
 	output, _ := exec.Command(filepath.Join(home, "gitea-runner/gitea-runner"), "--version").Output()
 	return string(data), strings.TrimPrefix(strings.TrimSpace(string(output)), "gitea-runner version v"), err

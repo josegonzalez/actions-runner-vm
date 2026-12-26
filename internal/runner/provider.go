@@ -83,6 +83,8 @@ type software struct {
 	dir     string // In the home of the user that runs the jobs
 	// install is a script like installScript, with the same arguments
 	install string
+	// checked says that arvm gives the script the checksums. The other one gets them itself
+	checked bool
 	// start is a script like startScript. It reads the JIT config from its input
 	start string
 }
@@ -91,5 +93,5 @@ func (m *Manager) software(provider string) software {
 	if provider == config.ProviderGitea {
 		return software{version: m.giteaRunnerVersion, dir: "gitea-runner", install: giteaInstallScript, start: giteaStartScript}
 	}
-	return software{version: m.runnerVersion, dir: "actions-runner", install: installScript, start: startScript}
+	return software{version: m.runnerVersion, dir: "actions-runner", install: installScript, checked: true, start: startScript}
 }
