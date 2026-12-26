@@ -688,7 +688,7 @@ func unknownError(what, statement string, names ...string) error {
 		}
 		quoted[i] = `"` + name + `"`
 	}
-	return fmt.Errorf("%w. If it is not from a newer version, %s: %s", err, statementAdvice, fmt.Sprintf(statement, quoted...))
+	return fmt.Errorf("%w. If it is not from a newer version, %s: %s;", err, statementAdvice, fmt.Sprintf(statement, quoted...))
 }
 
 const (
@@ -698,12 +698,13 @@ const (
 	statementAdvice = "stop the server, open the file or a copy of it with sqlite3, and enter this at its prompt"
 )
 
-// harmless reports whether a text from a database can be in a statement that people
-// copy. It is shown as it is, and does nothing in a shell, even if the quotes around
-// the statement end at those in it.
-func harmless(text string) bool {
-	return text != "" && !strings.ContainsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-. ", r)
+// harmless reports whether a name from a database can be in a statement that people
+// copy. It only has letters, digits and underscores. So it is shown as it is, a shell
+// does not change it, and SQLite reads it as the same name or fails if a shell
+// removed its quotes.
+func harmless(name string) bool {
+	return name != "" && !strings.ContainsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
 	})
 }
 
@@ -770,27 +771,21 @@ func (c *conn) contents(ctx context.Context) (*Contents, error) {
 func (c *conn) validTokens(ctx context.Context) (valid map[string]bool, all int, err error) {
 	valid = map[string]bool{}
 	err = c.each(ctx, `
-		SELECT iif(typeof(id) = 'text', id, ''), quote(id), revoked, expires_at FROM api_tokens
+		SELECT iif(typeof(id) = 'text', id, ''), quote(id), quote(CAST(id AS BLOB)), revoked, expires_at FROM api_tokens
 	`, nil, func(rows *sql.Rows) error {
 		var t Token
-		var literal string
-		if err := rows.Scan(&t.ID, &literal, &t.Revoked, &t.ExpiresAt); err != nil {
+		var literal, bytes string
+		if err := rows.Scan(&t.ID, &literal, &bytes, &t.Revoked, &t.ExpiresAt); err != nil {
 			return err
 		}
 		if id, err := uuid.Parse(t.ID); err != nil || id.String() != t.ID {
-			// A literal of text ends at a NUL character, so it can be that of another token
-			isText := strings.HasPrefix(literal, "'")
-			if isText {
-				literal = strconv.Quote(t.ID)
+			shown := literal
+			if strings.HasPrefix(literal, "'") {
+				// The hexadecimal value has all of the text, also after a NUL character. If
+				// a shell removes its quotes, SQLite finds no such column and fails.
+				shown, literal = strconv.Quote(t.ID), "CAST("+bytes+" AS TEXT)"
 			}
-			err := fmt.Errorf("the ID %s of one of its API tokens is not a UUID", literal)
-			if isText && !harmless(t.ID) {
-				return fmt.Errorf("%w. To delete the token, %s", err, removeAdvice)
-			}
-			if isText {
-				literal = "'" + t.ID + "'"
-			}
-			return fmt.Errorf("%w. To delete the token, %s: DELETE FROM api_tokens WHERE id IS %s", err, statementAdvice, literal)
+			return fmt.Errorf("the ID %s of one of its API tokens is not a UUID. To delete the token, %s: DELETE FROM api_tokens WHERE id IS %s;", shown, statementAdvice, literal)
 		}
 		all++
 		if !t.Revoked && !t.Expired() {

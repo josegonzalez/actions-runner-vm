@@ -61,7 +61,7 @@ arvm database backup --config config.yaml backup.db
 
 The backup is complete and checked once the command succeeds. It prints the path, the size, and the number of runners, jobs and tokens. An existing file is never overwritten, not even an empty one. Only the user that ran the command can read the file.
 
-The command makes the same checks as `restore`, so that you can restore what it wrote. It fails with exit code 1 and writes no file if the database has something that this version of arvm does not know, such as an index that was added by hand, or a token whose ID is not a UUID. The error names it, and has the SQL statement that removes it, unless the name has unusual characters. Stop the server, open the database or a copy of it with `sqlite3`, and enter the statement at its prompt, not in a shell. `DROP TABLE` also deletes what is in the table. If the database is from a newer version of arvm, use that version instead.
+The command makes the same checks as `restore`, so that you can restore what it wrote. It fails with exit code 1 and writes no file if the database has something that this version of arvm does not know, such as an index that was added by hand, or a token whose ID is not a UUID. The error names it, and has the SQL statement that removes it, unless a name has other characters than letters, digits and underscores. Stop the server, open the database or a copy of it with `sqlite3`, and enter the statement at its prompt, not in a shell. `DROP TABLE` also deletes what is in the table. If the database is from a newer version of arvm, use that version instead.
 
 ```bash
 arvm database restore --config config.yaml backup.db

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -728,26 +729,30 @@ func TestBackup_Unknown(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change, want, advice string
 	}{
-		"index":                     {"CREATE INDEX \"my index\" ON jobs(repository)", `the index "my index" of its table "jobs"`, `DROP INDEX "my index"`},
-		"changed index":             {"DROP INDEX idx_jobs_status; CREATE INDEX idx_jobs_status ON jobs(status, id)", `the index "idx_jobs_status"`, `DROP INDEX "idx_jobs_status"`},
-		"table":                     {"CREATE TABLE notes (text TEXT); CREATE INDEX n ON notes(text)", `its table "notes"`, `DROP TABLE "notes"`},
-		"column":                    {"ALTER TABLE jobs ADD COLUMN note TEXT", `the column "note" of its table "jobs"`, `ALTER TABLE "jobs" DROP COLUMN "note"`},
-		"computed":                  {"ALTER TABLE jobs ADD COLUMN note AS (id + 1)", `the computed column "note"`, `ALTER TABLE "jobs" DROP COLUMN "note"`},
-		"trigger":                   {"CREATE TRIGGER jobs AFTER INSERT ON jobs BEGIN DELETE FROM events; END", `its trigger "jobs"`, `DROP TRIGGER "jobs"`},
-		"view":                      {"CREATE VIEW v AS SELECT * FROM jobs", `its view "v"`, `DROP VIEW "v"`},
-		"virtual table":             {"CREATE VIRTUAL TABLE a_search USING rtree(id, a, b)", `its virtual table "a_search"`, `DROP TABLE "a_search"`},
-		"token ID":                  {insertToken("'admin'"), `the ID "admin" of one of its API tokens is not a UUID`, `DELETE FROM api_tokens WHERE id IS 'admin'`},
-		"token ID that is not text": {insertToken("X'61'"), `the ID X'61' of`, `DELETE FROM api_tokens WHERE id IS X'61'`},
+		"index":                     {"CREATE INDEX \"my index\" ON jobs(repository)", `the index "my index" of its table "jobs"`, ""},
+		"table with a space":        {"CREATE TABLE \"my notes\" (text TEXT)", `its table "my notes"`, ""},
+		"name with a dot":           {"CREATE TABLE \"main.jobs\" (text TEXT)", `its table "main.jobs"`, ""},
+		"name with a comment":       {"CREATE TABLE \"jobs--x\" (text TEXT)", `its table "jobs--x"`, ""},
+		"changed index":             {"DROP INDEX idx_jobs_status; CREATE INDEX idx_jobs_status ON jobs(status, id)", `the index "idx_jobs_status"`, `DROP INDEX "idx_jobs_status";`},
+		"table":                     {"CREATE TABLE notes (text TEXT); CREATE INDEX n ON notes(text)", `its table "notes"`, `DROP TABLE "notes";`},
+		"column":                    {"ALTER TABLE jobs ADD COLUMN note TEXT", `the column "note" of its table "jobs"`, `ALTER TABLE "jobs" DROP COLUMN "note";`},
+		"computed":                  {"ALTER TABLE jobs ADD COLUMN note AS (id + 1)", `the computed column "note"`, `ALTER TABLE "jobs" DROP COLUMN "note";`},
+		"trigger":                   {"CREATE TRIGGER jobs AFTER INSERT ON jobs BEGIN DELETE FROM events; END", `its trigger "jobs"`, `DROP TRIGGER "jobs";`},
+		"view":                      {"CREATE VIEW v AS SELECT * FROM jobs", `its view "v"`, `DROP VIEW "v";`},
+		"virtual table":             {"CREATE VIRTUAL TABLE a_search USING rtree(id, a, b)", `its virtual table "a_search"`, `DROP TABLE "a_search";`},
+		"token ID":                  {insertToken("'admin'"), `the ID "admin" of one of its API tokens is not a UUID`, `DELETE FROM api_tokens WHERE id IS CAST(X'61646D696E' AS TEXT);`},
+		"token ID that is not text": {insertToken("X'61'"), `the ID X'61' of`, `DELETE FROM api_tokens WHERE id IS X'61';`},
 		"token ID that starts with that of another token": {
 			insertToken("'"+tokenID+"'") + ";" + strings.Replace(insertToken("'"+tokenID+"' || char(0) || 'x'"), "'hash'", "'other'", 1),
-			`the ID "` + tokenID + `\x00x" of one of its API tokens is not a UUID`, "",
+			`the ID "` + tokenID + `\x00x" of one of its API tokens is not a UUID`,
+			"DELETE FROM api_tokens WHERE id IS CAST(X'" + fmt.Sprintf("%X", tokenID+"\x00x") + "' AS TEXT);",
 		},
-		"token ID with quotes": {insertToken("'it''s'"), `the ID "it's" of`, ""},
+		"token ID with quotes": {insertToken("'it''s'"), `the ID "it's" of`, `DELETE FROM api_tokens WHERE id IS CAST(X'69742773' AS TEXT);`},
 		"column with the name of a computed one": {
 			"ALTER TABLE api_tokens ADD COLUMN \"expires_at (generated)\" TEXT", `the column "expires_at (generated)" of its table "api_tokens"`, "",
 		},
 		"name with quotes": {"CREATE INDEX \"a\"\"; b\" ON jobs(repository)", `the index "a\"; b"`, ""},
-		"no token ID":      {insertToken("NULL"), `the ID NULL`, `DELETE FROM api_tokens WHERE id IS NULL`},
+		"no token ID":      {insertToken("NULL"), `the ID NULL`, `DELETE FROM api_tokens WHERE id IS NULL;`},
 		"hidden name":      {"CREATE TABLE \"a\x1b\" (text TEXT)", `its table "a\x1b"`, ""},
 		"unique columns":   {"DROP TABLE pools; CREATE TABLE pools (name TEXT PRIMARY KEY, enabled INTEGER UNIQUE)", `the index "sqlite_autoindex_pools_2"`, ""},
 	} {
@@ -786,15 +791,91 @@ func TestBackup_Unknown(t *testing.T) {
 	}
 }
 
+// contentsOf returns the entries of the schema and the IDs of the tokens.
+func contentsOf(t *testing.T, path string) (entries []string) {
+	t.Helper()
+	c, err := openConn(t.Context(), path, "mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	err = c.each(t.Context(), "SELECT type || ' ' || name || ' ' || COALESCE(sql, '') FROM sqlite_master UNION ALL SELECT 'token ' || quote(id) FROM api_tokens", nil, func(rows *sql.Rows) error {
+		var entry string
+		err := rows.Scan(&entry)
+		entries = append(entries, entry)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+// The statements work at the prompt of the sqlite3 program. As an argument in a
+// shell, which can change their quotes, they remove the same or nothing.
+func TestBackup_StatementInSQLite(t *testing.T) {
+	program, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 is not installed")
+	}
+	for name, change := range map[string]string{
+		"index":           "CREATE INDEX n ON jobs(repository)",
+		"table":           "CREATE TABLE notes (text TEXT)",
+		"column":          "ALTER TABLE jobs ADD COLUMN note TEXT",
+		"trigger":         "CREATE TRIGGER jobs AFTER INSERT ON jobs BEGIN DELETE FROM events; END",
+		"view":            "CREATE VIEW v AS SELECT * FROM jobs",
+		"token":           insertToken("'id'"),
+		"token of digits": insertToken("'11'"),
+		"token of bytes":  insertToken("X'6964'"),
+		"no token ID":     insertToken("NULL"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.db")
+			newDatabase(t, path, "restored")
+			execDatabase(t, path, strings.Replace(insertToken("'"+tokenID+"'"), "'hash'", "'other'", 1), change)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := contentsOf(t, path)
+			_, _, err = Backup(t.Context(), path, path+".backup")
+			if err == nil {
+				t.Fatal("Expected an error")
+			}
+			_, statement, _ := strings.Cut(err.Error(), "and enter this at its prompt: ")
+
+			// Without the end of a statement, the next line would belong to it
+			prompt := exec.Command(program, "-init", os.DevNull, "-interactive", path)
+			prompt.Stdin = strings.NewReader(statement + "\n.quit\n")
+			if out, err := prompt.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v, %s", statement, err, out)
+			}
+			after := contentsOf(t, path)
+			if _, _, err := Backup(t.Context(), path, path+".backup"); err != nil {
+				t.Errorf("Expected %s to work at the prompt, got %v", statement, err)
+			}
+
+			for _, quote := range []string{"'", `"`} {
+				writeTestFile(t, path, data)
+				// It can fail
+				_ = exec.Command("sh", "-c", program+" -init /dev/null "+`"$0" `+quote+statement+quote, path).Run()
+				if got := contentsOf(t, path); !slices.Equal(got, before) && !slices.Equal(got, after) {
+					t.Errorf("Expected %s in %s to remove the same or nothing, got %q", statement, quote, got)
+				}
+			}
+		})
+	}
+}
+
 func TestHarmless(t *testing.T) {
-	for _, text := range []string{"a", "my index", "a_b-c.1", "é"} {
+	for _, text := range []string{"a", "a_b1", "é"} {
 		if !harmless(text) {
 			t.Errorf("Expected %q to be harmless", text)
 		}
 	}
-	// Quotes in a statement can end those around it, so other characters of a shell
-	// matter too
-	for _, c := range "$`\\!'\";&|<>()*?~#{}[]\n\x00\x1b\u202e\ufffd" {
+	// Quotes in a statement can end those around it, so characters of a shell and of
+	// SQL matter too
+	for _, c := range " -.$`\\!'\";&|<>()*?~#{}[]\n\x00\x1b\u202e\ufffd" {
 		if text := "a" + string(c) + "b"; harmless(text) {
 			t.Errorf("Expected %q not to be harmless", text)
 		}

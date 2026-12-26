@@ -369,7 +369,7 @@ func TestDatabaseBackup_UnknownIndex(t *testing.T) {
 	})
 	_, err := dt.run(nil, "backup", dt.backup)
 	if err == nil || !strings.Contains(err.Error(), `failed to back up the database: a backup of `) ||
-		!strings.Contains(err.Error(), `the index "my_index" of its table "jobs"`) || !strings.Contains(err.Error(), `DROP INDEX "my_index"`) {
+		!strings.Contains(err.Error(), `the index "my_index" of its table "jobs"`) || !strings.Contains(err.Error(), `DROP INDEX "my_index";`) {
 		t.Errorf("Expected an error with the index, got %v", err)
 	}
 	if entries, err := os.ReadDir(filepath.Dir(dt.backup)); err != nil || len(entries) != 0 {
@@ -460,7 +460,7 @@ func TestDatabaseRestore(t *testing.T) {
 		}
 	})
 	out = dt.mustRun("restore", "--yes", kept[1])
-	if !regexp.MustCompile(`copied to \S+\nIt cannot be restored as it is: .*"my_index".*DROP INDEX "my_index"\n`).MatchString(out) {
+	if !regexp.MustCompile(`copied to \S+\nIt cannot be restored as it is: .*"my_index".*DROP INDEX "my_index";\n`).MatchString(out) {
 		t.Errorf("Expected a note about the unknown index in the copy, got %s", out)
 	}
 	if names := dt.runnerNames(); len(names) != 2 {
