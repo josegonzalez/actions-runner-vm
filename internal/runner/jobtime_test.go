@@ -411,25 +411,31 @@ func TestJobTime_DeletionRepeated(t *testing.T) {
 	})
 }
 
+// stopScript looks at all processes of the machine, so the names must be ones that only
+// this test has. Those of real runners would stop the runner that runs the test.
 func TestStopScript(t *testing.T) {
+	const waiting = "ARVM_TEST_WAITING"
+	if os.Getenv(waiting) != "" {
+		time.Sleep(time.Minute)
+		return
+	}
 	if runtime.GOOS != "linux" {
 		t.Skip("Needs /proc")
 	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// The name of a process is that of the link that it was started with
 	start := func(name string) *exec.Cmd {
 		t.Helper()
-		sleep, err := exec.LookPath("sleep")
-		if err != nil {
+		path := filepath.Join(dir, name)
+		if err := os.Symlink(self, path); err != nil && !errors.Is(err, os.ErrExist) {
 			t.Fatal(err)
 		}
-		data, err := os.ReadFile(sleep)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(t.TempDir(), name)
-		if err := os.WriteFile(path, data, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(path, "60")
+		cmd := exec.Command(path, "-test.run=^TestStopScript$")
+		cmd.Env = append(os.Environ(), waiting+"=1")
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -440,26 +446,181 @@ func TestStopScript(t *testing.T) {
 		_ = cmd.Wait()
 		return cmd.ProcessState.String() == "signal: terminated"
 	}
-
-	for provider, worker := range map[string]string{config.ProviderGitHub: "Runner.Worker", config.ProviderGitea: "gitea-runner2"} {
-		name := runnerProcess(provider)
-		stop := func() (string, error) {
-			output, err := exec.Command("sh", "-c", stopScript, "stop", name).CombinedOutput()
-			return string(output), err
-		}
+	name := fmt.Sprintf("arvmt-%d", os.Getpid())
+	stop := func() (string, error) {
+		output, err := exec.Command("sh", "-c", stopScript, "stop", name).CombinedOutput()
+		return string(output), err
+	}
+	wantNone := func() {
+		t.Helper()
 		if output, err := stop(); err == nil || output != "no process "+name+" got the signal\n" {
 			t.Errorf("Expected an error without a process, got %q, %v", output, err)
 		}
-		first, second, other := start(name), start(name), start(worker)
-		if output, err := stop(); err != nil || output != "" {
-			t.Errorf("Unexpected answer %q, %v", output, err)
+	}
+
+	wantNone()
+	first, second, other := start(name), start(name), start(name+"x")
+	if output, err := stop(); err != nil || output != "" {
+		t.Errorf("Unexpected answer %q, %v", output, err)
+	}
+	// Both have ended, but nothing has waited for them yet
+	for _, cmd := range []*exec.Cmd{first, second} {
+		stat := fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid)
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if data, err := os.ReadFile(stat); err != nil || strings.Contains(string(data), ") Z ") || time.Now().After(end) {
+				break
+			}
 		}
-		if !signaled(first) || !signaled(second) {
-			t.Errorf("Expected both processes %s to get the signal", name)
+	}
+	wantNone()
+	if !signaled(first) || !signaled(second) {
+		t.Errorf("Expected both processes %s to get the signal", name)
+	}
+	if err := other.Process.Kill(); err != nil || signaled(other) {
+		t.Errorf("Expected %sx not to get the signal, got %v", name, err)
+	}
+}
+
+// setLimit changes max_job_time, as a restart with another configuration does.
+func (jt *jobTimeTest) setLimit(limit string) {
+	jt.m.poolMgr = pool.NewManager([]config.PoolConfig{
+		{Name: "test-pool", Backend: "test-backend", MaxRunners: 10, MaxJobTime: limit},
+	}, jt.s, jt.m.log)
+}
+
+// arvm is restarted with a higher limit while the runner is asked to stop, and it goes on.
+func TestJobTime_HigherLimit(t *testing.T) {
+	testJobTime(t, func(t *testing.T, jt *jobTimeTest) {
+		jt.busy("r1", "test-pool", 2*time.Hour)
+		jt.start()
+		jt.after(90 * time.Second)
+		jt.stop()
+		jt.wantRecords("r1", 1)
+
+		jt.restart(jt.gh)
+		jt.setLimit("4h")
+		jt.start()
+		defer jt.stop()
+		jt.after(5 * time.Minute)
+		jt.want("r1", StateBusy, true)
+		jt.wantSignals(1)
+		jt.wantStopped("r1", "")
+		jt.after(2 * time.Hour)
+		jt.wantGone("r1")
+		jt.wantSignals(2)
+
+		var entries, events int
+		if err := jt.s.DB().QueryRow("SELECT COUNT(*) FROM runner_logs WHERE level = 'limit' AND message LIKE '%(4h)%'").Scan(&entries); err != nil {
+			t.Fatal(err)
 		}
-		if err := other.Process.Kill(); err != nil || signaled(other) {
-			t.Errorf("Expected %s not to get the signal, got %v", worker, err)
+		if err := jt.s.DB().QueryRow(`SELECT COUNT(*) FROM events WHERE event_type = 'job_time_limit' AND data LIKE '%"limit":"4h"%'`).Scan(&events); err != nil {
+			t.Fatal(err)
 		}
+		if lines := strings.Count(jt.log.String(), `"limit":"4h"`); entries != 1 || events != 1 || lines != 1 {
+			t.Errorf("Expected one of each for the new limit, got %d log entries, %d events and %d lines", entries, events, lines)
+		}
+	})
+}
+
+// The new limit is over too before arvm has forgotten the first stop.
+func TestJobTime_SlightlyHigherLimit(t *testing.T) {
+	testJobTime(t, func(t *testing.T, jt *jobTimeTest) {
+		jt.busy("r1", "test-pool", 2*time.Hour)
+		jt.start()
+		jt.after(90 * time.Second)
+		jt.wantStopped("r1", "1h")
+		jt.stop()
+		jt.restart(jt.gh)
+		jt.setLimit("2h1m")
+		jt.start()
+		defer jt.stop()
+		jt.after(61 * time.Second)
+		jt.wantStopped("r1", "2h1m")
+	})
+}
+
+// Without the limit, a runner that disappears later is lost like any other. The time at
+// which the runner was asked to stop counts, since it can still end the job because of that.
+func TestJobTime_LimitRemoved(t *testing.T) {
+	for _, tt := range []struct {
+		wait time.Duration
+		lost bool
+	}{{90 * time.Second, false}, {10 * time.Minute, true}} {
+		testJobTime(t, func(t *testing.T, jt *jobTimeTest) {
+			jt.busy("r1", "test-pool", 2*time.Hour)
+			jt.start()
+			jt.after(61 * time.Second)
+			jt.stop()
+
+			jt.restart(jt.gh)
+			jt.setLimit("")
+			jt.start()
+			defer jt.stop()
+			lost := jt.lostRunners()
+			jt.after(tt.wait)
+			if err := jt.m.deleteUnknown("r1"); err != nil {
+				t.Fatal(err)
+			}
+			jt.after(time.Minute)
+			jt.wantGone("r1")
+			if got := len(*lost) == 1; got != tt.lost {
+				t.Errorf("Expected lost to be %t after %s, got %t", tt.lost, tt.wait, got)
+			}
+		})
+	}
+}
+
+// The logs of a runner can be deleted before the runner.
+func TestJobTime_WithoutLogs(t *testing.T) {
+	testJobTime(t, func(t *testing.T, jt *jobTimeTest) {
+		jt.b.onDelete = func(context.Context, string) error { return errors.New("host is down") }
+		jt.gh.onRemove = func(context.Context, string) (types.Removal, error) { return types.RemovalHasJob, nil }
+		jt.busy("r1", "test-pool", 2*time.Hour)
+		jt.start()
+		jt.after(4 * time.Minute)
+		jt.stop()
+		jt.exec("DELETE FROM runner_logs")
+		// Only a runner that arvm was deleting is deleted without asking
+		jt.add("failed", StateFailed, true, time.Hour)
+		if err := jt.s.SetJobStopped("failed", "1h", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		jt.b.onDelete = nil
+		time.Sleep(retryDelay)
+		jt.check()
+		jt.wantGone("r1")
+		jt.want("failed", StateFailed, true)
+	})
+}
+
+// A runner that is being asked to stop does not delay the end of arvm.
+func TestJobTime_StopManager(t *testing.T) {
+	testJobTime(t, func(t *testing.T, jt *jobTimeTest) {
+		jt.busy("r1", "test-pool", 2*time.Hour)
+		jt.m.mu.Lock()
+		jt.m.running = true
+		jt.m.mu.Unlock()
+		jt.start()
+		jt.after(61 * time.Second)
+		jt.wantSignals(1)
+		begin := time.Now()
+		jt.m.Stop()
+		if took := time.Since(begin); took > 0 {
+			t.Errorf("Expected no waiting, took %s", took)
+		}
+		jt.want("r1", StateBusy, true)
+		jt.cancel()
+	})
+}
+
+func (jt *jobTimeTest) wantStopped(id, limit string) {
+	jt.Helper()
+	r, err := jt.s.GetRunner(id)
+	if err != nil {
+		jt.Fatal(err)
+	}
+	if r.JobStoppedAt.Valid != (limit != "") || r.JobStopLimit.String != limit {
+		jt.Errorf("Expected the limit %q, got %+v and %+v", limit, r.JobStoppedAt, r.JobStopLimit)
 	}
 }
 

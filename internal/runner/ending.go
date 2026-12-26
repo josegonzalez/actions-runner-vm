@@ -38,7 +38,10 @@ type ending struct {
 // lose notes that a runner is lost, unless arvm has stopped its job. The caller holds
 // the mutex.
 func (m *Manager) lose(id string) {
-	if m.jobWasStopped(id) {
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		m.log.Error().Err(err).Str("runner", id).Msg("Failed to load runner")
+	} else if r != nil && r.JobStoppedAt.Valid {
 		return
 	}
 	e := m.endings[id]
@@ -179,7 +182,7 @@ func (m *Manager) addLogOnce(id, level, text string) {
 	if text == "" {
 		return
 	}
-	if _, err := m.store.AddRunnerLogOnce(id, level, text); err != nil {
+	if err := m.store.AddRunnerLogOnce(id, level, text); err != nil {
 		m.log.Error().Err(err).Str("runner", id).Msg("Failed to store runner log")
 	}
 }

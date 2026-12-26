@@ -20,11 +20,14 @@ const (
 
 // stopScript asks a runner to stop. Its argument is the name of the runner's process,
 // which needs no other tool to be found. A job can start others with that name, and they
-// get the signal too.
+// get the signal too. One that has ended, but was not waited for, does not count.
+//
+// The runners end their job at SIGTERM. Check that again with a new major version of .NET
+// in the Actions runner, since .NET 10 may not handle the signal by itself.
 const stopScript = `found=
 for dir in /proc/[0-9]*; do
   read -r name 2>/dev/null <"$dir/comm" || continue
-  if [ "$name" = "$1" ] && kill -TERM "${dir#/proc/}"; then found=1; fi
+  if [ "$name" = "$1" ] && read -r _ _ state _ 2>/dev/null <"$dir/stat" && [ "$state" != Z ] && kill -TERM "${dir#/proc/}"; then found=1; fi
 done
 if [ -z "$found" ]; then
   echo "no process $1 got the signal" >&2
@@ -70,6 +73,10 @@ func (m *Manager) stopLongJobs(ctx context.Context) {
 		return
 	}
 	for _, r := range runners {
+		if _, ok := m.tooLong(r); !ok {
+			m.letJobGoOn(r)
+			continue
+		}
 		if !m.markLongJob(r) {
 			continue
 		}
@@ -109,19 +116,33 @@ func (m *Manager) markLongJob(r *store.Runner) bool {
 		return false
 	}
 	m.stopping[r.ID] = true
-	m.recordLongJob(r)
+	m.recordLongJob(current)
 	return true
 }
 
-// recordLongJob records that a job is stopped, unless that was done before arvm was
-// restarted. The entry in the runner's logs says so. The caller holds the mutex.
+// letJobGoOn forgets that the job of a runner was stopped, if arvm was restarted with a
+// higher limit or without one, and the runner did not end the job although it was asked to.
+func (m *Manager) letJobGoOn(r *store.Runner) {
+	if !r.JobStoppedAt.Valid || m.now().Sub(r.JobStoppedAt.Time) <= jobStopTime {
+		return
+	}
+	if err := m.store.SetJobStopped(r.ID, "", time.Time{}); err != nil {
+		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to store that a job may go on")
+	}
+}
+
+// recordLongJob records that a job is stopped, unless that was done for the same limit
+// before arvm was restarted. The caller holds the mutex.
 func (m *Manager) recordLongJob(r *store.Runner) {
 	limit, _ := m.tooLong(r)
-	added, err := m.store.AddRunnerLogOnce(r.ID, logLevelLimit, fmt.Sprintf("The job ran longer than max_job_time (%s), stopping it\n", limit))
-	if err != nil {
-		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to store runner log")
-	} else if !added {
+	if r.JobStoppedAt.Valid && r.JobStopLimit.String == limit {
 		return
+	}
+	if err := m.store.SetJobStopped(r.ID, limit, m.now()); err != nil {
+		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to store that a job is stopped")
+	}
+	if err := m.store.AddRunnerLog(r.ID, logLevelLimit, fmt.Sprintf("The job ran longer than max_job_time (%s), stopping it\n", limit), 0); err != nil {
+		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to store runner log")
 	}
 
 	name := ""
@@ -200,14 +221,4 @@ func (m *Manager) deleteWithJob(stopped *store.Runner) {
 // sameJob reports whether a runner is busy with the same job as before. r can be nil.
 func sameJob(r, before *store.Runner) bool {
 	return r != nil && r.State == string(StateBusy) && r.CurrentJobID == before.CurrentJobID
-}
-
-// jobWasStopped reports whether arvm has stopped the job of a runner, also before a
-// restart. It only logs errors.
-func (m *Manager) jobWasStopped(id string) bool {
-	stopped, err := m.store.HasRunnerLog(id, logLevelLimit)
-	if err != nil {
-		m.log.Error().Err(err).Str("runner", id).Msg("Failed to load runner logs")
-	}
-	return stopped
 }

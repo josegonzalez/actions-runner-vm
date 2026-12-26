@@ -148,7 +148,7 @@ Pools can limit how long a job may run with [`max_job_time`](configuration.md#jo
 2. When arvm hears of that, it deletes the runner as after any other job.
 3. If it does not hear of it within two minutes, also because the runner could not be asked, arvm deletes the instance with the job. It is the only case in which arvm does so by itself.
 
-If arvm restarts in between, it starts again with the first step. It logs a warning with the pool and the job, adds an entry to the [logs of the runner](http-api.md#runner-logs), and stores the event `job_time_limit` in its database, each only once.
+If arvm restarts in between, it starts again with the first step. If the limit is higher or gone by then, and the runner has not ended the job, the job goes on. It logs a warning with the pool and the job, adds an entry to the [logs of the runner](http-api.md#runner-logs), and stores the event `job_time_limit` in its database, each only once, unless the limit has changed.
 
 ### Jobs without an end
 
@@ -187,7 +187,7 @@ An idle runner that is offline is only deleted after the first answer. After any
 
 Gitea also removes a runner that has a job, and does not reliably say whether there is one. arvm therefore looks for the job before it removes a registered Gitea runner: it disables the runner, so that it gets no new job, waits 2 seconds, and reads the running jobs twice. It also asks for each job that it has stored for the runner and that is not completed. This can take up to 2 minutes. If Gitea cannot answer, or a list is incomplete, the runner stays disabled, its instance is kept and arvm asks again. Only if the lists stay unusable for a runner without a known job, and Gitea says for 24 hours that it is not busy, is it removed. See the [job time limit](gitea.md#job-time-limit).
 
-The same question comes before each further attempt to delete an instance, also if you deleted the runner yourself. If the first attempt failed and the runner has a job, arvm only tries again after that job, so repeat the deletion if it cannot wait.
+The same question comes before each further attempt to delete an instance, also if you deleted the runner yourself, but not if arvm [stopped its job](#jobs-that-run-too-long). If the first attempt failed and the runner has a job, arvm only tries again after that job, so repeat the deletion if it cannot wait.
 
 arvm logs a warning for each runner that it keeps because it has a job or GitHub cannot be asked, once a day, with the command that deletes it anyway:
 

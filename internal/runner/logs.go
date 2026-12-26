@@ -30,7 +30,7 @@ const (
 	// logLevelDiag the own logs of a runner that was lost.
 	logLevelInstance = "instance"
 	logLevelDiag     = "diag"
-	// logLevelLimit says that arvm stopped the job. jobWasStopped looks for it.
+	// logLevelLimit says that arvm stopped the job.
 	logLevelLimit = "limit"
 )
 

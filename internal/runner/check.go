@@ -177,7 +177,7 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 		m.retryDeregister(ctx, r, down, due)
 		return
 	}
-	if state == string(StateTerminating) && m.jobWasStopped(r.ID) {
+	if state == string(StateTerminating) && r.JobStoppedAt.Valid {
 		// Its provider can still refuse to remove it because of the job
 		m.cleanupUnregistered(r.ID, due)
 		return
