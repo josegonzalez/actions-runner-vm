@@ -125,13 +125,14 @@ func (d *Dashboard) view(w http.ResponseWriter, r *http.Request, title, nav stri
 }
 
 // problem returns why arvm cannot get jobs, or an empty text. Those who may not read
-// only learn what /ready says, since the footer is also on the sign-in page.
+// only learn what /ready says, since the footer is also on the sign-in page and on the
+// page that refuses a host name.
 func (d *Dashboard) problem(r *http.Request) string {
 	names := d.deps.Disconnected()
 	if len(names) == 0 {
 		return ""
 	}
-	if !d.can(r, store.ScopeRead) {
+	if !d.canRead(r) {
 		return "not ready"
 	}
 	return "no connection to " + strings.Join(names, " and ")

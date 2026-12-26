@@ -93,16 +93,23 @@ func TestReady_Gitea(t *testing.T) {
 func TestReady_FooterWithoutPermission(t *testing.T) {
 	down := func() (time.Time, bool) { return time.Time{}, true }
 	for name, tt := range map[string]struct {
-		mode, path string
-		scopes     []string // Of the session, if it has any
-		gitea      bool
-		want       string
+		mode, path, host string
+		scopes           []string // Of the session, if it has any
+		gitea            bool
+		want             string
 	}{
-		"sign-in page":                {"required", "/signin", nil, true, "not ready"},
-		"sign-in page without Gitea":  {"required", "/signin", nil, false, "not ready"},
-		"signed in":                   {"required", "/", []string{"read"}, true, "no connection to GitHub and Gitea"},
-		"signed in without Gitea":     {"required", "/", []string{"read"}, false, "no connection to GitHub"},
-		"no authentication is needed": {"none", "/", nil, true, "no connection to GitHub and Gitea"},
+		"sign-in page":                         {"required", "/signin", "localhost", nil, true, "not ready"},
+		"sign-in page without Gitea":           {"required", "/signin", "localhost", nil, false, "not ready"},
+		"signed in":                            {"required", "/", "localhost", []string{"read"}, true, "no connection to GitHub and Gitea"},
+		"signed in without Gitea":              {"required", "/", "localhost", []string{"read"}, false, "no connection to GitHub"},
+		"no authentication is needed":          {"none", "/", "localhost", nil, true, "no connection to GitHub and Gitea"},
+		"no token is needed":                   {"optional", "/", "localhost", nil, true, "no connection to GitHub and Gitea"},
+		"sign-in page without need":            {"none", "/signin", "localhost", nil, true, "no connection to GitHub and Gitea"},
+		"refused name, none":                   {"none", "/", "runner-host", nil, true, "not ready"},
+		"refused name, optional":               {"optional", "/", "runner-host", nil, true, "not ready"},
+		"refused name, none, sign-in page":     {"none", "/signin", "runner-host", nil, true, "not ready"},
+		"refused name, optional, sign-in page": {"optional", "/signin", "runner-host", nil, true, "not ready"},
+		"signed in at another name":            {"optional", "/", "runner-host", []string{"read"}, true, "no connection to GitHub and Gitea"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, s := setupDashboard(t, tt.mode)
@@ -118,8 +125,12 @@ func TestReady_FooterWithoutPermission(t *testing.T) {
 				}
 				secret = token
 			}
-			w := visit(srv, http.MethodGet, tt.path, secret, "")
-			checkStatus(t, w, http.StatusOK, "")
+			status := http.StatusOK
+			if tt.host != "localhost" && tt.path == "/" && secret == "" {
+				status = http.StatusForbidden
+			}
+			w := visit(srv, http.MethodGet, tt.path, secret, "", func(r *http.Request) { r.Host = tt.host })
+			checkStatus(t, w, status, "")
 			checkBody(t, w, `tint-danger" data-testid="health">`+tt.want+"<")
 			if tt.want == "not ready" && strings.Contains(w.Body.String(), "no connection") {
 				t.Error("Expected no names of providers")
