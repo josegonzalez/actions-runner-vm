@@ -59,6 +59,8 @@ type Result struct {
 	// a command, so every part of it that is not from arvm must be clean.
 	Fix string
 
+	// more has other lines of the same check
+	more []Result
 	// learned keeps what later checks need. A check that takes too long goes on in
 	// the background, so it must not do that itself.
 	learned func()

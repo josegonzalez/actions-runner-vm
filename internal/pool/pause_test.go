@@ -88,7 +88,11 @@ func TestSavedState_UntilTheConfigurationChanges(t *testing.T) {
 		{true, true, false},
 		{false, false, false},
 	} {
-		m, _ = startWith(t, s, new(step.file))
+		var log *bytes.Buffer
+		m, log = startWith(t, s, new(step.file))
+		if got := strings.Contains(log.String(), "although the configuration disables it"); got != (step.enabled && !step.file) {
+			t.Errorf("Expected a warning only if the saved state enables the pool, got %s", log)
+		}
 		if got := m.Get("a").Enabled; got != step.enabled {
 			t.Errorf("Expected enabled=%v with %v in the file, got %v", step.enabled, step.file, got)
 		}
@@ -109,8 +113,11 @@ func TestUnknownPool(t *testing.T) {
 
 func TestPause(t *testing.T) {
 	s := newStore(t)
-	m, _ := startWith(t, s, nil)
+	m, log := startWith(t, s, nil)
 	change(t, m.Pause)
+	if n := strings.Count(log.String(), "arvm is paused"); n != 1 {
+		t.Errorf("Expected a warning about the change, got %s", log)
+	}
 	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	m.pausedSince = first
 	change(t, m.Pause)
@@ -121,7 +128,7 @@ func TestPause(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m, log := startWith(t, s, nil)
+	m, log = startWith(t, s, nil)
 	if since, paused := m.Paused(); !paused || !since.Equal(first) {
 		t.Errorf("Expected the pause to be saved, got %v, %v", since, paused)
 	}
@@ -140,6 +147,32 @@ func TestPause(t *testing.T) {
 		}
 		m, _ = startWith(t, s, nil)
 	}
+}
+
+// A pause is logged once a day, also if it began before the start.
+func TestRemindOfPause(t *testing.T) {
+	m, log := startWith(t, newStore(t), nil)
+	want := func(want int) {
+		t.Helper()
+		if n := strings.Count(log.String(), "arvm is paused"); n != want {
+			t.Errorf("Expected %d warnings, got %s", want, log)
+		}
+	}
+	m.RemindOfPause()
+	want(0)
+	change(t, m.Pause)
+	m.RemindOfPause()
+	want(1)
+	for i := range 2 {
+		m.pauseLogged = m.pauseLogged.Add(-pauseReminder)
+		m.RemindOfPause()
+		m.RemindOfPause()
+		want(i + 2)
+	}
+	change(t, m.Resume)
+	m.pauseLogged = time.Time{}
+	m.RemindOfPause()
+	want(3)
 }
 
 // Without its time, a pause still applies.

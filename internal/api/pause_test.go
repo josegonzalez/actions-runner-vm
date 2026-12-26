@@ -150,6 +150,18 @@ func TestDashboard_Pause(t *testing.T) {
 	// Everyone can see this page
 	checkNoBody(t, visit(srv, http.MethodGet, "/signin", "", ""), banner)
 
+	for _, mode := range []string{"none", "optional"} {
+		open, _ := setupDashboard(t, mode)
+		if err := open.poolMgr.Pause(); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/", "/signin"} {
+			refused := visit(open, http.MethodGet, path, "", "", func(r *http.Request) { r.Host = "runner-host" })
+			checkNoBody(t, refused, banner)
+		}
+		checkBody(t, visit(open, http.MethodGet, "/", "", "", func(r *http.Request) { r.Host = "localhost" }), banner)
+	}
+
 	checkStatus(t, visit(srv, http.MethodPost, "/resume", write, ""), http.StatusSeeOther, "/")
 	for _, path := range []string{"/", "/pools", "/jobs"} {
 		w := visit(srv, http.MethodGet, path, read, "")

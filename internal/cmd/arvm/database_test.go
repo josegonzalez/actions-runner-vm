@@ -747,16 +747,21 @@ func TestDatabaseRestore_Pause(t *testing.T) {
 	before := dt.backup + "-before"
 	dt.mustRun("backup", before)
 	set(func(m *pool.Manager) error { return errors.Join(m.Pause(), m.Disable("a")) })
+	dt.change(func(s *store.Store) {
+		if err := errors.Join(s.UpsertPoolState(&store.PoolState{Name: "b", Enabled: true}), s.UpsertPoolState(&store.PoolState{Name: "c\n", Enabled: true})); err != nil {
+			t.Fatal(err)
+		}
+	})
 	dt.mustRun("backup", dt.backup)
 
-	if out := dt.mustRun("restore", "--yes", before); !strings.Contains(out, "Paused: no\nDisabled pools: none") {
+	if out := dt.mustRun("restore", "--yes", before); !strings.Contains(out, "Paused: no\nPools disabled by a command: none\nPools enabled by a command, also if the configuration disables them: none\n") {
 		t.Errorf("Expected no pause in the output, got %s", out)
 	}
 	if paused() {
 		t.Error("Expected the backup from before the pause to end it")
 	}
 	out := dt.mustRun("restore", "--yes", dt.backup)
-	if !strings.Contains(out, "Paused: yes") || !strings.Contains(out, "Disabled pools: a\n") {
+	if !strings.Contains(out, "Paused: yes") || !strings.Contains(out, "Pools disabled by a command: a\n") || !strings.Contains(out, "disables them: b, c?\n") {
 		t.Errorf("Expected the pause and the pool in the output, got %s", out)
 	}
 	if !paused() {

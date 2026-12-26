@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
@@ -56,7 +59,7 @@ func runPause(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	out := &cleanWriter{w: cmd.OutOrStdout()}
-	w := drainWait{client: c, out: out, interval: 2 * time.Second, stuckAfter: time.Minute}
+	w := drainWait{client: c, out: out, interval: 2 * time.Second, stuckAfter: time.Minute, giveUpAfter: time.Minute}
 	err := w.run(ctx)
 	if ctx.Err() != nil {
 		err = errors.New("stopped waiting, but arvm stays paused")
@@ -74,25 +77,36 @@ func runResume(cmd *cobra.Command, args []string) error {
 
 // drainWait waits until a paused arvm has no runners.
 type drainWait struct {
-	client     *client.Client
-	out        io.Writer
-	interval   time.Duration
-	stuckAfter time.Duration // Without a change, before it says what may be in the way
+	client      *client.Client
+	out         io.Writer
+	interval    time.Duration
+	stuckAfter  time.Duration // Without a change, before it says what may be in the way
+	giveUpAfter time.Duration // Without an answer of arvm
 }
 
 func (w drainWait) run(ctx context.Context) error {
 	last, since, told := 0, time.Now(), false
+	var failing time.Time // Since when requests fail, or zero
 	for {
-		status, err := w.client.GetPause(ctx)
+		status, runners, err := w.state(ctx)
 		if err != nil {
-			return fmt.Errorf("failed to check whether arvm is paused: %w", err)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if failing.IsZero() {
+				failing = time.Now()
+			}
+			if isRefusal(err) || time.Since(failing) >= w.giveUpAfter {
+				return fmt.Errorf("%w. arvm stays paused, so you can run the command again", err)
+			}
+			if err := w.sleep(ctx); err != nil {
+				return err
+			}
+			continue
 		}
+		failing = time.Time{}
 		if !status.Paused {
 			return errors.New("arvm was resumed meanwhile, so it creates runners again")
-		}
-		runners, err := w.client.ListRunners(ctx, "", "")
-		if err != nil {
-			return fmt.Errorf("failed to list runners: %w", err)
 		}
 		var left []client.Runner
 		for _, r := range runners {
@@ -114,12 +128,45 @@ func (w drainWait) run(ctx context.Context) error {
 			told = true
 		}
 
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(w.interval):
+		if err := w.sleep(ctx); err != nil {
+			return err
 		}
 	}
+}
+
+func (w drainWait) sleep(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(w.interval):
+		return nil
+	}
+}
+
+// state asks whether arvm is paused, and for its runners.
+func (w drainWait) state(ctx context.Context) (*client.PauseStatus, []client.Runner, error) {
+	status, err := w.client.GetPause(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to check whether arvm is paused: %w", err)
+	}
+	runners, err := w.client.ListRunners(ctx, "", "")
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to list runners: %w", err)
+	}
+	if runners == nil {
+		return nil, nil, errors.New("failed to list runners: the server sent no list")
+	}
+	return status, runners, nil
+}
+
+// isRefusal reports whether a request failed so that it would fail again.
+func isRefusal(err error) bool {
+	var status *client.StatusError
+	if !errors.As(err, &status) {
+		return false
+	}
+	code := status.StatusCode
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
 }
 
 // finish prints what is left at the end.
@@ -145,14 +192,33 @@ func (w drainWait) explain(ctx context.Context, runners []client.Runner) {
 		}
 	}
 	for _, r := range runners {
-		switch {
-		case r.State == "busy":
-		case r.InstanceID != "" && unavailable[r.BackendType]:
-			fmt.Fprintf(w.out, "  %s is %s. Its instance cannot be deleted until the backend %s works again\n", r.Name, r.State, r.BackendType)
-		default:
-			fmt.Fprintf(w.out, "  %s is %s\n", r.Name, r.State)
+		if r.State == "busy" {
+			continue
 		}
+		reason := ""
+		switch {
+		case r.State == "idle" || r.State == "registering":
+			provider := "GitHub"
+			if r.Provider == "gitea" {
+				provider = "Gitea"
+			}
+			reason = fmt.Sprintf(". %s has not confirmed that it has no job, see the log of arvm", provider)
+		case r.InstanceID != "" && unavailable[r.BackendType]:
+			reason = fmt.Sprintf(". Its instance cannot be deleted until the backend %s works again", oneLine(r.BackendType))
+		}
+		fmt.Fprintf(w.out, "  %s is %s%s\n", oneLine(r.Name), oneLine(r.State), reason)
 	}
+}
+
+// oneLine returns text of the server without line breaks and characters that control a
+// terminal.
+func oneLine(text string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return '?'
+		}
+		return r
+	}, text)
 }
 
 func plural(n int, one, more string) string {

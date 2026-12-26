@@ -543,12 +543,20 @@ func statusError(resp *http.Response) error {
 }
 
 func newStatusError(resp *http.Response, reason string) error {
-	status := "unexpected status: " + printable(resp.Status)
+	text := "unexpected status: " + printable(resp.Status)
 	if reason != "" {
-		return errors.New(status + ": " + reason)
+		text += ": " + reason
 	}
-	return errors.New(status)
+	return &StatusError{StatusCode: resp.StatusCode, text: text}
 }
+
+// StatusError means that the server answered a request with an unexpected status.
+type StatusError struct {
+	StatusCode int
+	text       string
+}
+
+func (e *StatusError) Error() string { return e.text }
 
 // errorReason returns the reason that the server gave for an error, or nothing
 // if it cannot be read.

@@ -34,6 +34,8 @@ type Manager struct {
 	available func(backend string) bool
 	// pausedSince is zero unless arvm is paused
 	pausedSince time.Time
+	// pauseLogged is when the log last said that arvm is paused
+	pauseLogged time.Time
 	// closed has room for one value, see Closed
 	closed chan struct{}
 }
@@ -43,6 +45,9 @@ const (
 	minBackoff = 10 * time.Second
 	maxBackoff = 5 * time.Minute
 )
+
+// pauseReminder is how often the log says that arvm is paused.
+const pauseReminder = 24 * time.Hour
 
 // retry tracks provisioning failures of a pool.
 type retry struct {
@@ -152,9 +157,25 @@ func (m *Manager) loadPause() error {
 		since = pauseTime()
 	}
 	m.pausedSince = since
-	m.log.Warn().Time("since", since).Str("command", "arvmctl resume").
-		Msg("arvm is paused, so it creates no runners. The command ends the pause")
+	m.logPaused()
 	return nil
+}
+
+// logPaused logs that arvm is paused, which is easy to forget. The caller holds the
+// mutex.
+func (m *Manager) logPaused() {
+	m.pauseLogged = time.Now()
+	m.log.Warn().Time("since", m.pausedSince).Str("command", "arvmctl resume").
+		Msg("arvm is paused, so it creates no runners. The command ends the pause")
+}
+
+// RemindOfPause logs that arvm is paused, unless that was logged in the last day.
+func (m *Manager) RemindOfPause() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.pausedSince.IsZero() && time.Since(m.pauseLogged) >= pauseReminder {
+		m.logPaused()
+	}
 }
 
 // loadStates loads the saved states of the pools. One that is the same as the
@@ -178,6 +199,9 @@ func (m *Manager) loadStates() error {
 		if !p.Enabled {
 			m.log.Warn().Str("pool", name).Str("command", "arvmctl pool enable "+name).
 				Msg("The pool is disabled, so it gets no runners. The command enables it")
+		} else if !p.Config.IsEnabled() {
+			m.log.Warn().Str("pool", name).Str("command", "arvmctl pool disable "+name).
+				Msg("The pool gets runners although the configuration disables it, since a command enabled it. The command disables it")
 		}
 	}
 	return nil
@@ -293,7 +317,7 @@ func (m *Manager) Pause() error {
 		return fmt.Errorf("failed to save the pause: %w", err)
 	}
 	m.pausedSince = since
-	m.log.Info().Msg("arvm paused")
+	m.logPaused()
 	m.noteClosed()
 	return nil
 }

@@ -16,7 +16,7 @@ import (
 )
 
 func TestConfigCheck_OneAtATime(t *testing.T) {
-	d, err := New(Deps{PoolMgr: pool.NewManager(nil, nil, logging.New("error")), TLS: func() bool { return false }, Mode: func() string { return "none" }, Disconnected: func() []string { return nil }})
+	d, err := New(Deps{PoolMgr: pool.NewManager(nil, nil, logging.New("error")), TLS: func() bool { return false }, Mode: func() string { return "none" }, Disconnected: func() []string { return nil }, CheckHost: func(*http.Request) string { return "" }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func fillChecks(c *configChecks) (results chan error, leave []context.CancelFunc
 }
 
 func TestConfigCheck_TooManyWaiting(t *testing.T) {
-	d, err := New(Deps{PoolMgr: pool.NewManager(nil, nil, logging.New("error")), TLS: func() bool { return false }, Mode: func() string { return "none" }, Disconnected: func() []string { return nil }})
+	d, err := New(Deps{PoolMgr: pool.NewManager(nil, nil, logging.New("error")), TLS: func() bool { return false }, Mode: func() string { return "none" }, Disconnected: func() []string { return nil }, CheckHost: func(*http.Request) string { return "" }})
 	if err != nil {
 		t.Fatal(err)
 	}

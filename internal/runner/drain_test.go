@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -271,9 +272,10 @@ func TestDrain_AfterRestart(t *testing.T) {
 	if _, paused := tt.m.poolMgr.Paused(); !paused || tt.m.poolMgr.Get("a").Enabled {
 		t.Error("Expected arvm to be paused and pool a disabled")
 	}
-	for _, warning := range []string{"arvm is paused, so", "The pool is disabled"} {
-		if n := strings.Count(tt.log.String(), warning); n != 1 {
-			t.Errorf("Expected %q once, got %d", warning, n)
+	// The pause is also logged when it begins
+	for warning, want := range map[string]int{"arvm is paused, so": 2, "The pool is disabled": 1} {
+		if n := strings.Count(tt.log.String(), warning); n != want {
+			t.Errorf("Expected %q %d times, got %d", warning, want, n)
 		}
 	}
 }
@@ -289,5 +291,147 @@ func TestDrain_Gitea(t *testing.T) {
 	disable, unregister, remove := slices.Index(calls, "disable 42"), slices.Index(calls, "unregister 42"), slices.Index(calls, "delete")
 	if disable < 0 || unregister < disable || remove < unregister {
 		t.Errorf("Expected the runner to be disabled, unregistered and deleted, got %v", calls)
+	}
+}
+
+// The loop tries again if the provider did not answer, without another change.
+func TestDrain_TriesAgain(t *testing.T) {
+	tt := newTracked(t)
+	tt.usePools("a")
+	tt.m.drainInterval = 20 * time.Millisecond
+	tt.add("r1", StateIdle, true, 0)
+	tt.setPool("r1", "a")
+	var asked atomic.Int32
+	tt.gh.onRemove = func(context.Context, string) (types.Removal, error) {
+		if asked.Add(1) < 3 {
+			return "", types.ErrProviderUnavailable
+		}
+		return types.RemovalDone, nil
+	}
+	tt.must(tt.m.poolMgr.Pause())
+	tt.must(tt.m.Start(context.Background()))
+	defer tt.m.Stop()
+	waitFor(t, func() bool { return tt.m.Get("r1") == nil })
+	if n := asked.Load(); n != 3 {
+		t.Errorf("Expected 3 requests, got %d", n)
+	}
+}
+
+// Many changes cause a round at once and one after a delay.
+func TestDrain_ManyChanges(t *testing.T) {
+	tt := newTracked(t)
+	tt.m.drainInterval, tt.m.drainDelay = time.Hour, 500*time.Millisecond
+	tt.add("r1", StateIdle, true, 0)
+	var asked atomic.Int32
+	tt.gh.onRemove = func(context.Context, string) (types.Removal, error) {
+		asked.Add(1)
+		return types.RemovalHasJob, nil
+	}
+	tt.must(tt.m.poolMgr.Pause())
+	<-tt.m.poolMgr.Closed() // The first round is not about a change
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { tt.m.drainLoop(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, func() bool { return asked.Load() == 1 })
+	for start := time.Now(); time.Since(start) < 200*time.Millisecond; {
+		tt.must(tt.m.poolMgr.Resume())
+		tt.must(tt.m.poolMgr.Pause())
+	}
+	// The round at once may have come while arvm was not paused
+	if n := asked.Load(); n > 2 {
+		t.Errorf("Expected at most one round at once, got %d", n-1)
+	}
+	before := asked.Load()
+	waitFor(t, func() bool { return asked.Load() == before+1 })
+	time.Sleep(700 * time.Millisecond)
+	if n := asked.Load(); n != before+1 {
+		t.Errorf("Expected one round after the delay, got %d", n-before)
+	}
+}
+
+// Stopping does not wait for the delay between rounds.
+func TestDrain_StopDuringDelay(t *testing.T) {
+	tt := newTracked(t)
+	tt.usePools("a")
+	tt.m.drainDelay = time.Hour
+	tt.must(tt.m.Start(context.Background()))
+	for range 2 {
+		tt.must(tt.m.poolMgr.Pause())
+		waitFor(t, func() bool { return len(tt.m.poolMgr.Closed()) == 0 })
+		tt.must(tt.m.poolMgr.Resume())
+	}
+	stopped := make(chan struct{})
+	go func() { tt.m.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Expected the manager to stop")
+	}
+}
+
+// After arvm resumed, the rest of a round is left out.
+func TestDrain_ResumedDuringRound(t *testing.T) {
+	tt := newTracked(t)
+	for _, name := range []string{"r1", "r2"} {
+		tt.add(name, StateIdle, true, 0)
+	}
+	tt.add("new", StateProvisioning, false, 0)
+	tt.must(tt.m.poolMgr.Pause())
+	tt.must(tt.m.poolMgr.Resume())
+	tt.m.removeUnregistered("new") // It was listed before
+	tt.m.wg.Wait()
+	tt.want("new", StateProvisioning, true)
+
+	tt.must(tt.s.DeleteRunner("new"))
+	tt.must(tt.m.poolMgr.Pause())
+	tt.gh.onRemove = func(context.Context, string) (types.Removal, error) {
+		return types.RemovalDone, tt.m.poolMgr.Resume()
+	}
+	tt.drain()
+	tt.wantCalls("remove", 1)
+	tt.wantCalls("delete", 1)
+}
+
+// The next start deletes the runner.
+func TestCreateRunner_PoolClosedAndStopped(t *testing.T) {
+	tt := newTracked(t)
+	tt.must(tt.m.poolMgr.Pause())
+	tt.m.Stop()
+	tt.m.mu.Lock()
+	tt.m.stopped = true
+	tt.m.mu.Unlock()
+	for range cap(tt.m.provisionSem) {
+		tt.m.provisionSem <- struct{}{} // The setup must see that arvm stops
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	id, err := tt.m.CreateRunner(ctx, "test-pool", nil)
+	tt.must(err)
+	tt.m.wg.Wait()
+	if r := tt.m.Get(id); r == nil || r.State != StatePending {
+		t.Errorf("Expected the runner to be left for the next start, got %+v", r)
+	}
+	tt.wantCalls("delete", 0)
+}
+
+func TestDiscardRegistration_HasJob(t *testing.T) {
+	tt := newTracked(t)
+	tt.add("r1", StateRegistering, true, 0)
+	answer := types.RemovalHasJob
+	tt.gh.onRemove = func(context.Context, string) (types.Removal, error) { return answer, nil }
+	id := func() int64 {
+		r, err := tt.s.GetRunner("r1")
+		tt.must(err)
+		return r.GitHubRunnerID.Int64
+	}
+	tt.m.discardRegistration(context.Background(), "r1", "r1", config.ProviderGitHub, 42)
+	if id() != 42 || !strings.Contains(tt.log.String(), "Failed to deregister a runner") {
+		t.Errorf("Expected the registration to be kept and logged, got %d, %s", id(), tt.log)
+	}
+	answer = types.RemovalDone
+	tt.m.discardRegistration(context.Background(), "r1", "r1", config.ProviderGitHub, 42)
+	if id() != 0 {
+		t.Error("Expected no registration")
 	}
 }

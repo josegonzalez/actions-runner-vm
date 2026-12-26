@@ -137,12 +137,14 @@ type Manager struct {
 	// connectInterval is how often the provider is asked whether a new runner is
 	// connected, and connectionRound limits a round of checks of idle runners.
 	connectInterval time.Duration
-	connectionRound time.Duration
-	now             func() time.Time
-	bases           *bases
-	jitConfigs      sync.Map // func() []string by runner ID, with the secrets to keep out of logs
-	stopCh          chan struct{}
-	wg              sync.WaitGroup
+	// drainInterval and drainDelay are those of drainLoop, except in tests
+	drainInterval, drainDelay time.Duration
+	connectionRound           time.Duration
+	now                       func() time.Time
+	bases                     *bases
+	jitConfigs                sync.Map // func() []string by runner ID, with the secrets to keep out of logs
+	stopCh                    chan struct{}
+	wg                        sync.WaitGroup
 
 	mu      sync.Mutex // serializes updates of runners and jobs in the store
 	running bool
@@ -231,6 +233,8 @@ func NewManager(
 
 		requestTimeout:  10 * time.Second,
 		connectInterval: 5 * time.Second,
+		drainInterval:   drainInterval,
+		drainDelay:      drainDelay,
 		connectionRound: 30 * time.Second,
 		now:             time.Now,
 		stopCh:          make(chan struct{}),

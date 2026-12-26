@@ -112,12 +112,13 @@ func isTrue(values url.Values, name string) bool {
 }
 
 // contents returns why arvm serve would refuse the database: it is damaged, arvm
-// cannot update it, or its runners belong to another GitHub server.
-func (d *doctor) contents(ctx context.Context, file string) *Result {
+// cannot update it, or its runners belong to another GitHub server. Otherwise, it
+// returns warnings about what a command has closed.
+func (d *doctor) contents(ctx context.Context, file string) (refused *Result, closed []Result) {
 	var err error
 	for range 3 {
-		if err = d.readDatabase(file); err == nil {
-			return nil
+		if closed, err = d.readDatabase(file); err == nil {
+			return nil, closed
 		}
 		// A server may have just changed the files
 		select {
@@ -128,7 +129,7 @@ func (d *doctor) contents(ctx context.Context, file string) *Result {
 
 	var changed server.ChangedServerError
 	if errors.As(err, &changed) {
-		return refuse(err.Error(), "Set github.api_url back until the runners are gone. See "+docs+"configuration.md#changing-the-server")
+		return refuse(err.Error(), "Set github.api_url back until the runners are gone. See "+docs+"configuration.md#changing-the-server"), nil
 	}
 	var failed *sqlite.Error
 	if errors.As(err, &failed) && !errors.Is(err, errUpdate) {
@@ -141,10 +142,10 @@ func (d *doctor) contents(ctx context.Context, file string) *Result {
 	}
 	if errors.Is(err, errUnreadable) {
 		r := skipped("cannot tell whether the runners in %s still belong to the configured GitHub server: %v", file, err)
-		return &r
+		return &r, nil
 	}
 	return refuse(fmt.Sprintf("arvm cannot use %s: %v", file, err),
-		"Stop arvm and replace the file by a copy, or move it away with its -wal and -shm files. arvm then starts without its runners and API tokens")
+		"Stop arvm and replace the file by a copy, or move it away with its -wal and -shm files. arvm then starts without its runners and API tokens"), nil
 }
 
 var (
@@ -153,17 +154,18 @@ var (
 )
 
 // readDatabase makes the checks of arvm serve that need the database. It opens it
-// so that SQLite neither writes to any file nor creates one.
-func (d *doctor) readDatabase(file string) error {
+// so that SQLite neither writes to any file nor creates one. It returns warnings
+// about what a command has closed.
+func (d *doctor) readDatabase(file string) (closed []Result, err error) {
 	if info, err := os.Stat(file + "-journal"); err == nil && info.Size() > 0 {
-		return fmt.Errorf("%w, since a change was interrupted", errUnreadable)
+		return nil, fmt.Errorf("%w, since a change was interrupted", errUnreadable)
 	}
 	options := "mode=ro&immutable=1"
 	if info, err := os.Stat(file + "-wal"); err == nil && info.Size() > 0 {
 		// A server is running or was killed, and the file alone is incomplete
 		options = "mode=ro&readonly_shm=1"
 		if d.Euid() == 0 && !sameOwner(file, file+"-wal", file+"-shm") {
-			return fmt.Errorf("%w, since SQLite would change the owner of its files", errUnreadable)
+			return nil, fmt.Errorf("%w, since SQLite would change the owner of its files", errUnreadable)
 		}
 	}
 	// store.New adds a question mark and its own options. The first of them, which
@@ -173,16 +175,45 @@ func (d *doctor) readDatabase(file string) error {
 
 	schema, err := readSchema(address)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := tryUpdate(schema); err != nil {
-		return err
+		return nil, err
 	}
 	s, err := store.New(address)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return errors.Join(server.CheckGitHubServer(d.cfg.GitHub, s), s.Close())
+	defer func() { err = errors.Join(err, s.Close()) }()
+	if err := server.CheckGitHubServer(d.cfg.GitHub, s); err != nil {
+		return nil, err
+	}
+	return d.closedByCommand(s)
+}
+
+// closedByCommand warns if arvm is paused, and about pools that a command disabled.
+func (d *doctor) closedByCommand(s *store.Store) (closed []Result, err error) {
+	since, paused, err := s.GetSetting(store.SettingPausedSince)
+	if err != nil {
+		return nil, err
+	}
+	if paused {
+		closed = append(closed, warning(fmt.Sprintf("arvm is paused since %s, so it creates no runners", since), "Run: arvmctl resume"))
+	}
+	for _, p := range d.cfg.Pools {
+		state, err := s.GetPoolState(p.Name)
+		if err != nil {
+			return nil, err
+		}
+		if state != nil && !state.Enabled {
+			fix := "Enable it with arvmctl pool enable"
+			if command := d.shell("arvmctl", "pool", "enable", p.Name); command != "" {
+				fix = "Run: " + command
+			}
+			closed = append(closed, warning(fmt.Sprintf("the pool %s is disabled by a command, so it gets no runners", p.Name), fix))
+		}
+	}
+	return closed, nil
 }
 
 // readSchema returns the commands that created what is in a database.

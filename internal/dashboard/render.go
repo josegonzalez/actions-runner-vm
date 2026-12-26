@@ -114,7 +114,7 @@ func (rd *renderer) execute(page, tmpl string, data any) (*bytes.Buffer, error) 
 // view returns the layout's data for a request.
 func (d *Dashboard) view(w http.ResponseWriter, r *http.Request, title, nav string, data any) View {
 	var pausedSince time.Time
-	if d.can(r, store.ScopeRead) {
+	if d.canRead(r) {
 		pausedSince, _ = d.deps.PoolMgr.Paused()
 	}
 	return View{

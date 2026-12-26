@@ -16,7 +16,7 @@ Example output:
 
 ## Authentication
 
-Whoever can use the API can delete runners and stop pools. `api.auth.mode` decides when a request needs a token:
+Whoever can use the API can delete runners, stop pools and [pause](command-reference.md#pause) arvm. Pools stay stopped and arvm stays paused after a restart, until someone changes that. `api.auth.mode` decides when a request needs a token:
 
 | Mode | Requests without a token | Requests with a token |
 |------|--------------------------|-----------------------|
@@ -24,7 +24,7 @@ Whoever can use the API can delete runners and stop pools. `api.auth.mode` decid
 | `optional` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. This is the default. | Are limited to the token's scopes, and rejected if it is not valid. |
 | `required` | Are rejected. | Are limited to the token's scopes, and rejected if it is not valid. |
 
-**`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners and stop pools. Set the mode to `required` if other users, machines or jobs can reach the API.
+**`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners, stop pools and pause arvm. Set the mode to `required` if other users, machines or jobs can reach the API.
 
 Managing tokens needs a token with the `admin` scope in every mode, including `none`. `/health`, `/ready` and the same paths under `/api/v1/` never need a token.
 

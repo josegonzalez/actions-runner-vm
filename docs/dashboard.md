@@ -13,7 +13,7 @@ The server can serve a web dashboard on the same address as the [HTTP API](http-
 
 The overview, runner, pool and job tables reload every 5 seconds while the page is visible. Every page shows the server's version at the bottom, and whether arvm [can get jobs](http-api.md#check-the-connection-to-github-and-gitea) as its health: `ok`, or `no connection to GitHub`, `no connection to Gitea` or `no connection to GitHub and Gitea`. Without permission to read, or at a [host name that needs a sign-in](#address), it only says `not ready`. This is from when the page was loaded.
 
-While arvm is [paused](command-reference.md#pause), every page shows since when. The button to pause or resume does not ask for a confirmation, since no job is lost.
+While arvm is [paused](command-reference.md#pause), every page shows since when, but like the health only with permission to read. The button to pause or resume does not ask for a confirmation, since no job is lost.
 
 ![The overview, with each pool's runners by state](images/dashboard/overview.png)
 

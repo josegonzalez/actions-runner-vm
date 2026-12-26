@@ -515,7 +515,7 @@ func TestContents(t *testing.T) {
 		t.Errorf("Expected an empty database, got %+v", c)
 	}
 
-	if c := get(); c.Paused || c.DisabledPools != nil {
+	if c := get(); c.Paused || c.DisabledPools != nil || c.EnabledPools != nil {
 		t.Errorf("Expected neither a pause nor disabled pools, got %+v", c)
 	}
 	if err := s.SetSetting(SettingPausedSince, "2026-01-01T00:00:00Z"); err != nil {
@@ -532,13 +532,13 @@ func TestContents(t *testing.T) {
 	if err := errors.Join(s.DeleteSetting(SettingPausedSince), s.DeletePoolState("a"), s.DeletePoolState("a")); err != nil {
 		t.Fatal(err)
 	}
-	if c := get(); c.Paused || !slices.Equal(c.DisabledPools, []string{"b"}) {
+	if c := get(); c.Paused || !slices.Equal(c.DisabledPools, []string{"b"}) || !slices.Equal(c.EnabledPools, []string{"c"}) {
 		t.Errorf("Expected only pool b, got %+v", c)
 	}
 	// Older versions do not have these
 	exec("DROP TABLE settings")
 	exec("DROP TABLE pools")
-	if c := get(); c.Paused || c.DisabledPools != nil {
+	if c := get(); c.Paused || c.DisabledPools != nil || c.EnabledPools != nil {
 		t.Errorf("Expected neither a pause nor disabled pools, got %+v", c)
 	}
 

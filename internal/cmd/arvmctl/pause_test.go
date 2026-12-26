@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,12 +28,16 @@ type answers struct {
 	pauses   int
 	requests []string
 	onList   func()
+	fail     func(request int, w http.ResponseWriter) bool // Answers a request itself
 }
 
 func (a *answers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.requests = append(a.requests, r.Method+" "+r.URL.Path)
+	if a.fail != nil && a.fail(len(a.requests), w) {
+		return
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/v1/pause":
 		a.pauses++
@@ -57,7 +62,7 @@ func (a *answers) wait(t *testing.T, ctx context.Context, stuckAfter time.Durati
 	server := httptest.NewServer(a)
 	defer server.Close()
 	var out bytes.Buffer
-	err := drainWait{client: client.New(server.URL, ""), out: &out, interval: time.Millisecond, stuckAfter: stuckAfter}.run(ctx)
+	err := drainWait{client: client.New(server.URL, ""), out: &out, interval: time.Millisecond, stuckAfter: stuckAfter, giveUpAfter: 100 * time.Millisecond}.run(ctx)
 	return out.String(), err
 }
 
@@ -67,6 +72,9 @@ func TestPauseWait(t *testing.T) {
 	busy := client.Runner{Name: "r1", State: "busy", InstanceID: "i"}
 	failed := client.Runner{Name: "r2", State: "failed"}
 	terminating := client.Runner{Name: "r3", State: "terminating", InstanceID: "i", BackendType: "down"}
+	broken := client.Runner{Name: "r4", State: "failed", InstanceID: "i"}
+	idle := client.Runner{Name: "r5\n\x1b[2Jr6", State: "idle", InstanceID: "i", BackendType: "down"}
+	gitea := client.Runner{Name: "r7", State: "registering", Provider: "gitea"}
 	none := []client.Runner{}
 	for name, tt := range map[string]struct {
 		a     *answers
@@ -80,6 +88,12 @@ func TestPauseWait(t *testing.T) {
 		"unavailable": {
 			&answers{runners: [][]client.Runner{{terminating}, {terminating}, none}, pools: []client.Pool{{Backend: "down", Available: new(false)}}}, 0,
 			"1 runner left\n  r3 is terminating. Its instance cannot be deleted until the backend down works again\n" + end,
+		},
+		"failed with an instance": {&answers{runners: [][]client.Runner{{broken}, {broken}, {failed}}}, 0, "1 runner left\n  r4 is failed\n" + end + "1 failed runner is kept\n"},
+		"not confirmed": {
+			&answers{runners: [][]client.Runner{{idle, gitea}, {idle, gitea}, none}, pools: []client.Pool{{Backend: "down", Available: new(false)}}}, 0,
+			"2 runners left\n  r5??[2Jr6 is idle. GitHub has not confirmed that it has no job, see the log of arvm\n" +
+				"  r7 is registering. Gitea has not confirmed that it has no job, see the log of arvm\n" + end,
 		},
 		"waiting jobs": {&answers{runners: [][]client.Runner{none}, waiting: 2}, time.Hour, end + "2 jobs wait until arvm resumes\n"},
 	} {
@@ -105,6 +119,92 @@ func TestPauseWait_Canceled(t *testing.T) {
 	}
 	if slices.Contains(a.requests, "POST /api/v1/resume") {
 		t.Errorf("Expected the pause to stay, got %v", a.requests)
+	}
+}
+
+func TestPauseWait_FailedRequests(t *testing.T) {
+	status := func(code int) func(http.ResponseWriter) { return func(w http.ResponseWriter) { w.WriteHeader(code) } }
+	null := func(w http.ResponseWriter) { _, _ = w.Write([]byte("null")) }
+	hangUp := func(http.ResponseWriter) { panic(http.ErrAbortHandler) }
+	for name, tt := range map[string]struct {
+		answer     func(http.ResponseWriter)
+		from, to   int // Requests that fail. Those with even numbers are for the runners
+		wantErr    string
+		wantAtOnce bool
+	}{
+		"away for a moment": {hangUp, 1, 4, "", false},
+		"restarting proxy":  {status(http.StatusBadGateway), 2, 4, "", false},
+		"too many requests": {status(http.StatusTooManyRequests), 1, 2, "", false},
+		"no list once":      {null, 2, 3, "", false},
+		"stays away":        {hangUp, 1, 1 << 30, "arvm stays paused, so you can run the command again", false},
+		"not allowed":       {status(http.StatusForbidden), 1, 1 << 30, "403 Forbidden. arvm stays paused", true},
+		"token not valid":   {status(http.StatusUnauthorized), 2, 1 << 30, "401 Unauthorized", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &answers{runners: [][]client.Runner{{}}}
+			a.fail = func(request int, w http.ResponseWriter) bool {
+				if request < tt.from || request >= tt.to {
+					return false
+				}
+				tt.answer(w)
+				return true
+			}
+			out, err := a.wait(t, t.Context(), time.Hour)
+			if tt.wantErr == "" {
+				if err != nil || out != end {
+					t.Errorf("Expected the end, got %q, %v", out, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || strings.Contains(out, end) {
+				t.Errorf("Expected the error %q, got %q, %v", tt.wantErr, out, err)
+			}
+			if (len(a.requests) == tt.from) != tt.wantAtOnce {
+				t.Errorf("Expected the end at once: %t, got %d requests", tt.wantAtOnce, len(a.requests))
+			}
+		})
+	}
+
+	// Each outage has the whole time
+	a := &answers{runners: [][]client.Runner{{{Name: "r1", State: "busy"}}}}
+	start, again := time.Now(), false
+	a.fail = func(request int, w http.ResponseWriter) bool {
+		if request == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		}
+		if again || time.Since(start) < 200*time.Millisecond {
+			return false
+		}
+		again, a.runners = true, [][]client.Runner{{}}
+		w.WriteHeader(http.StatusBadGateway)
+		return true
+	}
+	if out, err := a.wait(t, t.Context(), time.Hour); err != nil || out != "1 runner left\n"+end {
+		t.Errorf("Expected the end after two short outages, got %q, %v", out, err)
+	}
+
+	// A null list is never taken for an empty one
+	a = &answers{runners: [][]client.Runner{nil}}
+	if out, err := a.wait(t, t.Context(), time.Hour); err == nil || strings.Contains(out, end) {
+		t.Errorf("Expected an error, got %q, %v", out, err)
+	}
+}
+
+// main exits with code 1 for each error. The signal must not end the test itself.
+func TestPauseCommand_Interrupted(t *testing.T) {
+	a := &answers{runners: [][]client.Runner{{{Name: "r1", State: "busy"}}}}
+	a.onList = func() { _ = syscall.Kill(syscall.Getpid(), syscall.SIGINT) }
+	server := httptest.NewServer(a)
+	defer server.Close()
+	oldURL := serverURL
+	serverURL, pauseWait = server.URL, true
+	defer func() { serverURL, pauseWait = oldURL, false }()
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetOut(&bytes.Buffer{})
+	if err := runPause(cmd, nil); err == nil || !strings.Contains(err.Error(), "stopped waiting, but arvm stays paused") {
+		t.Errorf("Expected an error, got %v", err)
 	}
 }
 

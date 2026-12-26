@@ -58,7 +58,8 @@ func (d *doctor) fileChecks() []check {
 			if err != nil {
 				return []Result{problem(err.Error(), correctDatabase)}
 			}
-			return []Result{d.database(ctx, file)}
+			r := d.database(ctx, file)
+			return append([]Result{r}, r.more...)
 		},
 	}
 	if d.inDataDir(file) {
@@ -385,13 +386,16 @@ func (d *doctor) database(ctx context.Context, file string) Result {
 			return *r
 		}
 	}
-	if r := d.contents(ctx, file); r != nil {
-		return *r
+	refused, closed := d.contents(ctx, file)
+	if refused != nil {
+		return *refused
 	}
+	r := ok("%s", file)
 	if limited != nil {
-		return *limited
+		r = *limited
 	}
-	return ok("%s", file)
+	r.more = closed
+	return r
 }
 
 // databaseFiles checks the database and the files that SQLite keeps next to it.

@@ -97,11 +97,12 @@ During a restart, GitHub keeps new jobs queued. Runners that were still being se
 To update arvm or the host without stopping jobs, [pause](command-reference.md#pause) arvm and wait for its runners first:
 
 ```bash
-arvmctl pause --wait
-sudo systemctl stop arvm
+arvmctl pause --wait && sudo systemctl stop arvm
 # update and restart the host
 arvmctl resume
 ```
+
+Keep `&&` between the first two commands, so that arvm is not stopped if waiting fails while jobs still run.
 
 arvm stays paused after the restart until you resume it. If the service starts with the host, `resume` is enough. Otherwise, start it first. Stopping the service does not wait for jobs by itself.
 

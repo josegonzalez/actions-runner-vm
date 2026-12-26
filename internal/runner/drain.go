@@ -8,13 +8,23 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
+// Times between rounds that remove the runners of closed pools.
+const (
+	drainInterval = time.Minute
+	// drainDelay is the least time between rounds that changes start, so that many
+	// changes do not cause many requests to providers.
+	drainDelay = 5 * time.Second
+)
+
 // drainLoop removes the runners of closed pools: now, after each change that closes
 // pools, and regularly, since a provider may not have answered before.
 func (m *Manager) drainLoop(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
+	ticker := time.NewTicker(m.drainInterval)
 	defer ticker.Stop()
+	var changed time.Time // Start of the last round after a change
 	for {
 		m.drain(ctx)
+		m.poolMgr.RemindOfPause()
 		select {
 		case <-ctx.Done():
 			return
@@ -22,6 +32,18 @@ func (m *Manager) drainLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 		case <-m.poolMgr.Closed():
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.stopCh:
+				return
+			case <-time.After(time.Until(changed.Add(m.drainDelay))):
+			}
+			select {
+			case <-m.poolMgr.Closed(): // The next round includes it
+			default:
+			}
+			changed = time.Now()
 		}
 	}
 }
@@ -39,7 +61,7 @@ func (m *Manager) drain(ctx context.Context) {
 		}
 		for _, r := range rs {
 			if !m.poolMgr.IsClosed(r.PoolID) {
-				continue
+				continue // Usually all of them, so do not load each one again
 			}
 			if isUnregistered(r) {
 				m.removeUnregistered(r.ID)
