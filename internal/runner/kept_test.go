@@ -10,6 +10,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -96,7 +97,7 @@ func TestKept_Results(t *testing.T) {
 					t.Errorf("Expected the job that failed, got %d", r.CurrentJobID)
 				}
 				kt.wantJob("completed", "failed", true)
-				for _, want := range []string{`"instance":"r1"`, `"backend":"b"`, `"until":`} {
+				for _, want := range []string{`"instance":"r1"`, `"backend":"b"`, `"until":`, `"command":"arvm shell r1"`} {
 					if !strings.Contains(kt.log.String(), want) {
 						t.Errorf("Expected %s in the log, got %s", want, kt.log)
 					}
@@ -337,6 +338,28 @@ func TestKept_Output(t *testing.T) {
 			}
 			kt.after(31 * time.Minute)
 		}
+		kt.wantGone("r1")
+	})
+}
+
+// arvm shell records its use, which changes neither the time nor the output.
+func TestKept_Shell(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.b.instance.Append("the job failed\n")
+		kt.busy("r1", "test-pool", time.Minute)
+		until := time.Now().Add(30 * time.Minute)
+		kt.end("r1", "failed", time.Now())
+		kt.after(20 * time.Minute)
+		kt.must(kt.s.AddEvent("shell_opened", "runner", "r1", "{}", "bob"))
+		kt.must(kt.s.AddRunnerLog("r1", store.LogLevelShell, "A shell was started\n", 0))
+		kt.restart(kt.gh)
+		kt.check()
+		kt.wantUntil("r1", until)
+		if logs, err := kt.m.GetLogs(kt.Context(), "r1"); err != nil || strings.Count(logs, "the job failed") != 1 || strings.Count(logs, "A shell was started") != 1 {
+			t.Errorf("Expected the output and the entry once, got %q, %v", logs, err)
+		}
+		kt.after(11 * time.Minute)
+		kt.check()
 		kt.wantGone("r1")
 	})
 }

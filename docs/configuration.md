@@ -394,11 +394,11 @@ pools:
 - **Which jobs:** those with the result `failed`. The machines of jobs that were canceled, skipped, abandoned or [stopped by arvm](#job-time-limit) are deleted as usual. So is a machine if arvm missed the message about the end of its job.
 - **One for each pool:** the first machine stays. While a pool keeps one, arvm deletes the machines of other failed jobs.
 - **How long:** the time counts from the end of the job. arvm checks every minute. The machine stays longer while arvm is stopped or cannot reach its host. If arvm is not going to run any more, delete the machine first.
-- **Find it:** the runner has the [state](architecture.md#runner-states) `kept`, and `kept_until` in the [HTTP API](http-api.md) and the [dashboard](dashboard.md) says when it is deleted. `arvmctl runner list --state kept` lists all of them. The log of arvm has the name of the instance and its backend.
-- **Look into it:** use the backend's own tool on its host, such as `docker exec -it`, `incus exec`, `lxc exec` or `orb -m`. The job's files are in `_work` in the runner's directory. The runner does not start again, since GitHub or Gitea has removed it.
+- **Find it:** the runner has the [state](architecture.md#runner-states) `kept`, and `kept_until` in the [HTTP API](http-api.md) and the [dashboard](dashboard.md) says when it is deleted. `arvmctl runner list --state kept` lists all of them. The log of arvm has the name of the instance, its backend and the command for a shell.
+- **Look into it:** [`arvm shell <id>`](command-reference.md#open-a-shell-in-a-runner) on the host of the server opens a shell as root. An open shell does not make arvm keep the machine longer. The job's files are in `_work` in the runner's directory. The runner does not start again, since GitHub or Gitea has removed it.
 - **Delete it early:** `arvmctl runner delete <id>`, or the dashboard. The next failed job is kept then.
 - **Changes:** a new value applies after a [reload](#reload-settings-without-a-restart) or restart, also to a machine that is already kept. If the pool is [disabled](command-reference.md#pools) or no longer in the configuration, or if `keep_failed` is not set any more, arvm deletes the machine at the next check. A [pause](command-reference.md#pause) does not do that.
-- **Restarts:** a restart of arvm does not change how long a machine is kept. If the host restarts or the machine stops, arvm does not start it again.
+- **Restarts:** a restart of arvm does not change how long a machine is kept. If the host restarts or the machine stops, arvm does not start it again. On Orbstack, `arvm shell` does.
 - **After a downgrade** to a version of arvm without this setting, arvm does not delete kept machines by itself. `arvmctl runner delete` still works.
 
 ## API

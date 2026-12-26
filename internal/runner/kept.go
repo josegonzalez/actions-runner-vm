@@ -63,7 +63,7 @@ func (m *Manager) keepFailed(r *store.Runner, jobID int64) (bool, error) {
 	until, _ := m.keptUntil(r)
 	m.log.Info().Str("runner", r.ID).Str("pool", r.PoolID).Int64("job_id", jobID).
 		Str("instance", r.InstanceID.String).Str("backend", r.BackendType).Time("until", until).
-		Msg("Keeping the machine of a failed job")
+		Str("command", "arvm shell "+r.ID).Msg("Keeping the machine of a failed job, this command opens a shell in it")
 	if !m.stopped { // Otherwise the next start does the rest
 		m.saveKept(r)
 		m.forgetRegistration(r)

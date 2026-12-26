@@ -409,6 +409,8 @@ A job can fail although its runner works. If its log does not say why, a pool ca
 curl "http://localhost:8443/api/v1/runners?state=kept"
 ```
 
+Until then, [`arvm shell`](command-reference.md#open-a-shell-in-a-runner) on the host of the server opens a shell in it.
+
 ### Lost runners
 
 A runner is lost if it disappears before arvm has seen its job end:

@@ -85,7 +85,7 @@ The exit code is 1 if there is at least one problem. Otherwise it is 0, also wit
 
 ### Open a shell in a runner
 
-`arvm shell` opens a shell as root in the instance of a runner, for example to find out why a job hangs. It looks up the runner in the database and starts the tool that its backend uses, such as `docker`, `incus`, `orb` or `ssh`.
+`arvm shell` opens a shell as root in the instance of a runner, for example to find out why a job hangs, or why it failed if its pool [keeps the machine](configuration.md#keep-the-machine-of-a-failed-job). It looks up the runner in the database and starts the tool that its backend uses, such as `docker`, `incus`, `orb` or `ssh`.
 
 ```bash
 arvm shell --config config.yaml <runner>                          # by ID or name, see arvmctl runner list
@@ -97,8 +97,8 @@ arvm shell --config config.yaml <runner> --print                  # only print t
 For the [service](systemd.md), run it with `sudo arvm shell <runner>`. As root, a remote that is only set up for the user `arvm` does not work. Use `sudo -H -u arvm arvm shell <runner>` then. `sudo` also removes variables such as `DOCKER_HOST`, so set them after it, as in `sudo DOCKER_HOST=... arvm shell <runner>`.
 
 - **Who can use it:** everyone who can read arvm's configuration, write to its database and use the backend. Such a user could also run the backend's tool directly, so there is no setting that turns the command off. It is not in the API, the [dashboard](dashboard.md) or `arvmctl`, and no [token](http-api.md#scopes) allows it.
-- **Which runners:** those with an instance that are `provisioning`, `registering`, `idle`, `busy` or `failed`. The server can be running or stopped.
-- **The runner's job:** if one is running, the command says so, since what you change affects it. The instance is deleted as usual when the job ends, also with an open shell, which then ends too.
+- **Which runners:** those with an instance that are `provisioning`, `registering`, `idle`, `busy`, [`kept`](configuration.md#keep-the-machine-of-a-failed-job) or `failed`. The server can be running or stopped. If the instance is stopped, the backend's tool fails, for example since the container is not running. Only `orb` starts the machine again instead.
+- **The runner's job:** if one is running, the command says so, since what you change affects it. The instance is deleted as usual when the job ends, also with an open shell, which then ends too. A kept machine is deleted at its `kept_until`, and a shell does not change that.
 - **What a job can do:** jobs can be root in their instance, so they can see and change what you type in it. Don't enter passwords there or connect to other machines from it. For Firecracker, `arvm shell` does not use your own SSH configuration, keys or agent.
 - **On Orbstack:** the shell starts in `/root` of the machine and not in your current directory. A machine with `isolated: "false"` can still read and change the files of your Mac. `orb` passes some of your variables on to the machine, such as `HTTPS_PROXY`. `arvm shell` leaves out all but those for the terminal and the language, but the command that `--print` shows does not.
 - **With Docker:** if you close the terminal without leaving the shell, its programs keep running in the container until that is deleted.
