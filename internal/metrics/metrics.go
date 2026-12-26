@@ -71,7 +71,7 @@ func New() *Metrics {
 		}, []string{"pool", "result"}),
 		jobWait: factory.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "arvm_job_wait_seconds",
-			Help: "Time from when GitHub queued a job until a runner got it.",
+			Help: "Time that a job waited for a runner.",
 			// GitHub ends jobs that wait for more than a day
 			Buckets: []float64{5, 10, 15, 20, 30, 45, 60, 90, 120, 300, 600, 1800, 3600, 21600, 86400},
 		}, []string{"pool"}),
@@ -149,11 +149,6 @@ func (m *Metrics) AddPool(pool, backend string) {
 		m.jobs.WithLabelValues(pool, result)
 	}
 	m.provisioningFailures.WithLabelValues(pool, backend)
-}
-
-// AddGitHubPool makes the histogram of the waiting times of a pool start at 0. Other
-// providers do not say how long a job waited.
-func (m *Metrics) AddGitHubPool(pool string) {
 	m.jobWait.WithLabelValues(pool)
 }
 

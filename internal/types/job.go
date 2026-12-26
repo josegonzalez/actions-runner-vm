@@ -23,6 +23,9 @@ type JobEvent struct {
 	AssignedAt  time.Time
 	StartedAt   time.Time // When a runner got the job
 	FinishedAt  time.Time
+	// Waited is how long the job waited for a runner. GitHub's jobs do not have it, since
+	// their times say so. It is nil if it is not known
+	Waited *time.Duration
 }
 
 // JITConfig is what a single runner needs to connect to its provider. Encoded is

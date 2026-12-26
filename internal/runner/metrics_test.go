@@ -174,7 +174,10 @@ func TestMetrics_JobWait(t *testing.T) {
 		"start was missed, no times": {completed: []types.JobEvent{{RequestID: 5, RunnerName: "r1", QueuedAt: at(0), Result: "failed"}}},
 		"runner before queue":        {started: []types.JobEvent{{RequestID: 5, RunnerName: "r1", QueuedAt: at(3), StartedAt: at(0)}}, count: 1},
 		"canceled before a runner":   {completed: []types.JobEvent{{RequestID: 5, QueuedAt: at(0), Result: "canceled"}}},
-		"Gitea":                      {started: []types.JobEvent{{Provider: "gitea", RequestID: 5, RunnerID: 42, RunnerName: "g1", QueuedAt: at(0), StartedAt: at(42)}}},
+		"Gitea":                      {started: []types.JobEvent{{Provider: "gitea", RequestID: 5, RunnerID: 42, RunnerName: "g1", QueuedAt: at(0), StartedAt: at(42), Waited: new(7 * time.Second)}, {Provider: "gitea", RequestID: 5, RunnerID: 42, RunnerName: "g1", QueuedAt: at(0), StartedAt: at(42), Waited: new(9 * time.Second)}}, count: 1, sum: 7},
+		"Gitea, no wait":             {started: []types.JobEvent{{Provider: "gitea", RequestID: 5, RunnerID: 42, RunnerName: "g1", QueuedAt: at(0), StartedAt: at(42), Waited: new(time.Duration(0))}}, count: 1},
+		"Gitea, only the end":        {completed: []types.JobEvent{{Provider: "gitea", RequestID: 5, RunnerID: 42, RunnerName: "g1", QueuedAt: at(0), StartedAt: at(42), Waited: new(7 * time.Second), Result: "failed"}}, count: 1, sum: 7},
+		"Gitea, not known":           {started: []types.JobEvent{{Provider: "gitea", RequestID: 5, RunnerID: 42, RunnerName: "g1", QueuedAt: at(0), StartedAt: at(42)}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, s, b, gh := setupLifecycle(t)
@@ -226,8 +229,7 @@ func TestMetrics_JobWaitWithoutStart(t *testing.T) {
 	}
 }
 
-// Gitea does not say how long a job waited for a runner.
-func TestMetrics_JobWaitGiteaPool(t *testing.T) {
+func TestMetrics_JobWaitStartsAtZero(t *testing.T) {
 	_, s, b, gh := setupLifecycle(t)
 	log := logging.New("error")
 	pools := pool.NewManager([]config.PoolConfig{
@@ -235,6 +237,8 @@ func TestMetrics_JobWaitGiteaPool(t *testing.T) {
 	}, s, log)
 	m := NewManager(s, b, Providers{GitHub: gh}, pools, Options{}, log)
 	metricstest.Gather(t, m.metrics).Check(t, "arvm_job_wait", metricstest.Series{
+		`arvm_job_wait_seconds_count{pool="on-gitea"}`:  0,
+		`arvm_job_wait_seconds_sum{pool="on-gitea"}`:    0,
 		`arvm_job_wait_seconds_count{pool="on-github"}`: 0,
 		`arvm_job_wait_seconds_sum{pool="on-github"}`:   0,
 	})

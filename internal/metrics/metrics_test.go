@@ -103,15 +103,6 @@ func TestJobWaited_Buckets(t *testing.T) {
 	}
 }
 
-func TestAddGitHubPool(t *testing.T) {
-	m := metrics.New()
-	m.AddGitHubPool("p")
-	metricstest.Gather(t, m).Check(t, "arvm_", metricstest.Series{
-		`arvm_job_wait_seconds_count{pool="p"}`: 0,
-		`arvm_job_wait_seconds_sum{pool="p"}`:   0,
-	})
-}
-
 func TestAddPool(t *testing.T) {
 	m := metrics.New()
 	m.AddPool("p", "b")
@@ -120,6 +111,8 @@ func TestAddPool(t *testing.T) {
 		`arvm_jobs_completed_total{pool="p",result="failed"}`:           0,
 		`arvm_jobs_completed_total{pool="p",result="canceled"}`:         0,
 		`arvm_runner_provisioning_failures_total{backend="b",pool="p"}`: 0,
+		`arvm_job_wait_seconds_count{pool="p"}`:                         0,
+		`arvm_job_wait_seconds_sum{pool="p"}`:                           0,
 	})
 }
 
