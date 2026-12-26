@@ -121,6 +121,10 @@ func TestDockerMirror(t *testing.T) {
 			b:    mirrorBackend{docker: true, running: true, mirrors: []string{slashed}},
 			want: []string{"read", "write", "find", "docker info", "mirrors", "install"},
 		},
+		"Docker uses the mirror without a slash": {
+			b:    mirrorBackend{docker: true, running: true, mirrors: []string{testMirror}},
+			want: []string{"read", "write", "find", "docker info", "mirrors", "install"},
+		},
 		"Docker does not run": {
 			b:    mirrorBackend{docker: true},
 			want: []string{"read", "write", "find", "install"},
@@ -282,6 +286,29 @@ func TestDockerConfigScripts(t *testing.T) {
 	}
 }
 
+// The first line says whether there is Docker, also if there is only its daemon.
+func TestReadDockerConfigScript(t *testing.T) {
+	for command, want := range map[string]string{"docker": "docker\n", "dockerd": "docker\n", "podman": "none\n"} {
+		bin := t.TempDir()
+		writeScript(t, filepath.Join(bin, command), "")
+		cmd := exec.Command("bash", "-c", strings.ReplaceAll(readDockerConfigScript, "/etc/docker", bin))
+		cmd.Env = []string{"PATH=" + bin}
+		if out, err := cmd.Output(); err != nil || string(out) != want {
+			t.Errorf("Expected %q with %s, got %q, %v", want, command, out, err)
+		}
+	}
+}
+
+// A slash at the end of the setting makes no difference, since Docker adds one itself.
+func TestUsesMirror_Slash(t *testing.T) {
+	for _, mirror := range []string{testMirror, testMirror + "/"} {
+		b := mirrorBackend{docker: true, running: true, mirrors: []string{testMirror + "/"}}
+		if !usesMirror(t.Context(), &b, "i", mirror) {
+			t.Errorf("Expected Docker to use %s", mirror)
+		}
+	}
+}
+
 func TestFindDockerdScript(t *testing.T) {
 	proc := t.TempDir()
 	process := func(id, command, namespace string) {
@@ -319,6 +346,7 @@ func TestFindDockerdScript(t *testing.T) {
 		}
 	}
 	process("50", "dockerd", "1")
+	process("60", "dockerd", "1")
 	if got := run(); got != "50\n" {
 		t.Errorf("Expected the daemon and no signal, got %q", got)
 	}

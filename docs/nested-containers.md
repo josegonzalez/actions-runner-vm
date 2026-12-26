@@ -120,7 +120,7 @@ docker run -d --restart always -p 5000:5000 -v mirror:/var/lib/registry \
   -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io registry:3
 ```
 
-This mirror needs no login, so everyone who reaches the port can download from it. Then set its address on the pool:
+`-p 5000:5000` opens the port on all addresses of the machine. To open it only for the runners on that machine, put the address of their bridge in front, such as `-p 10.0.0.1:5000:5000`. This mirror needs no login, so everyone who reaches the port can download from it. Then set its address on the pool:
 
 ```yaml
 pools:
@@ -135,7 +135,15 @@ pools:
     ephemeral: true
 ```
 
-**Do not give the mirror a login for Docker Hub.** Every job could then download the private images of that account.
+### What you trust the mirror with
+
+- **Its images:** the mirror decides what is in an image with a tag, such as `node:24`. Whoever controls it can run code in your jobs. Only images that a job names by their digest are safe from that.
+- **The way to it:** with `http://`, this is also true for everyone who can change the traffic between the runners and the mirror. Use that only in a network you trust, and `https://` otherwise.
+- **Logins of jobs:** if a job logs in to Docker Hub, Docker can send this login to the mirror too, depending on how Docker stores images. So only use a mirror you trust.
+- **Do not give the mirror a login for Docker Hub.** Every job could then download the private images of that account.
+- **Its disk:** jobs can fill it with public images.
+- **Bases:** an image that a `setup_script` pulled from the mirror stays in the [base](backends.md#cloning-runners-from-a-base) until arvm builds a new one.
+- **A blocked network:** if a firewall [keeps jobs out of your network](workflows.md#public-repositories), allow only the address and the port of the mirror.
 
 ### What uses the mirror
 
@@ -181,7 +189,8 @@ If the mirror does not answer, Docker uses Docker Hub, but each download can wai
 - arvm sets `registry-mirrors` in `/etc/docker/daemon.json` of the instance and keeps the other settings in the file, also those from `user_data`. It replaces other mirrors. If the file is not valid JSON, the runner fails.
 - Docker that arvm installs starts with the mirror. If Docker already runs, arvm waits until it answers and lets it read the file again, without a restart. If Docker does not take over the mirror, the runner's log says so and jobs use Docker Hub. The build of a [base](backends.md#cloning-runners-from-a-base) fails instead.
 - The [setup script](backends.md#preparing-images-and-tools) runs later, so images that it pulls come from the mirror too. If it is the script that installs Docker, the mirror has no effect.
-- Do not start `dockerd` with `--registry-mirror` in the image. Docker does not start if the file has mirrors too.
+- Do not start `dockerd` with `--registry-mirror` in the image. Docker does not start if the file has mirrors too. If it already ran before arvm wrote the file, a job that restarts Docker fails for the same reason.
+- Do not set a mirror for an image whose Docker runs in rootless mode or only on another socket. arvm cannot reach that Docker, so the runner fails after two minutes.
 
 ## Raspberry Pi
 

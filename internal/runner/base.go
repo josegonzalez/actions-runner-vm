@@ -89,7 +89,9 @@ func newBases(m *Manager, maxAges map[string]time.Duration) *bases {
 			clone:  5 * time.Minute,
 			remove: 30 * time.Second,
 			docker: 2 * time.Minute,
-			reload: 10 * time.Second,
+			// On a busy host, Docker needed up to 12 seconds. A base that misses the mirror is
+			// only built again after an hour
+			reload: 30 * time.Second,
 			poll:   time.Second,
 		},
 		now:    time.Now,
