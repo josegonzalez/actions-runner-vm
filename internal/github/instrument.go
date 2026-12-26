@@ -13,6 +13,7 @@ type instrumentedTransport struct {
 	next    http.RoundTripper
 	metrics *metrics.Metrics
 	waits   *askedWait // Can be nil
+	rest    bool       // The answers are for the REST client, see limitTimes
 }
 
 func (t *instrumentedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -22,6 +23,9 @@ func (t *instrumentedTransport) RoundTrip(r *http.Request) (*http.Response, erro
 	code := 0
 	if resp != nil {
 		code = resp.StatusCode
+		if t.rest {
+			limitTimes(resp.Header)
+		}
 		t.waits.note(resp)
 	}
 	t.metrics.GitHubRequest(endpoint, method, code, err)

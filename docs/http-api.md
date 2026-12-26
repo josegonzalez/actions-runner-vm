@@ -621,7 +621,7 @@ GitHub limits how many requests to its REST API the installation of the app may 
 
 - `scope` is `github.scope.name` from the configuration.
 - `resource` is `core` for most requests, or `actions_runner_registration` for those that register runners. One that is not in GitHub's answer has no metrics.
-- If GitHub does not answer or refuses the request, the metrics are missing until it answers. arvm logs a warning, at most one per hour, and waits longer after each failure, up to an hour. While GitHub asks arvm to wait, it does not send this request, and the metrics are missing too. They are also missing without a [`github`](configuration.md#github) section, and with a GitHub Enterprise Server that has no rate limits.
+- If GitHub does not answer or refuses the request, the metrics are missing until it answers. arvm logs a warning, at most one per hour, and waits longer after each failure, up to an hour. While GitHub asks arvm to wait, it does not send this request, and the metrics are missing too. The log says so if that takes longer than a minute, at most once per hour. They are also missing without a [`github`](configuration.md#github) section, and with a GitHub Enterprise Server that has no rate limits.
 - The requests for jobs go to another service of GitHub, which these numbers are not about.
 
 ### Events

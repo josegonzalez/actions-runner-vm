@@ -23,7 +23,7 @@ func Use(t *testing.T, addresses map[string][]string) {
 	}
 	old := net.DefaultResolver
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
+		d := net.Dialer{Resolver: old} // Otherwise a late lookup reads DefaultResolver during the cleanup
 		return d.DialContext(ctx, "udp", server.LocalAddr().String())
 	}}
 	t.Cleanup(func() {
