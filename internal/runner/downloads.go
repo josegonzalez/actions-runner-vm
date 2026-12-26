@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -28,7 +30,8 @@ const (
 	// runner themselves.
 	downloadRetry = 5 * time.Minute
 	// downloadLimit limits a download, and downloadStall the time in which nothing arrives.
-	downloadLimit = 10 * time.Minute
+	// A download goes on for the next runner if it takes longer than a runner may wait.
+	downloadLimit = 45 * time.Minute
 	downloadStall = time.Minute
 	// maxDownload is far more than any runner has.
 	maxDownload = 1 << 30
@@ -39,11 +42,12 @@ const (
 
 	// These are the last argument of an install script. With askStep, it prints
 	// downloadAnswer and the architecture instead of downloading the runner. With
-	// inputStep, it reads the runner from its input. If that did not arrive in full, it
-	// exits with notReceived.
+	// inputStep, it reads the runner from its input. It exits with notStored if it could not
+	// write that to its disk, and with notReceived if the checksum is wrong.
 	askStep        = "ask"
 	inputStep      = "input"
 	downloadAnswer = "download "
+	notStored      = 74
 	notReceived    = 75
 )
 
@@ -164,7 +168,8 @@ func (m *Manager) installFromHost(ctx context.Context, b types.Backend, instance
 	if err != nil || sum == "" {
 		return false, err
 	}
-	file, err := os.Open(filepath.Join(m.downloads.dir, sw.file(arch)))
+	path := filepath.Join(m.downloads.dir, sw.file(arch))
+	file, err := openDownload(path)
 	if err != nil {
 		m.dropDownload(sw.file(arch), err)
 		return false, nil
@@ -173,18 +178,29 @@ func (m *Manager) installFromHost(ctx context.Context, b types.Backend, instance
 	args[3] = arch + ":" + sum
 	result, err = m.runScript(ctx, b, instanceID, "install script", installCommand(sw, args, inputStep), file, logOutput)
 	if err != nil {
-		if result != nil && result.ExitCode == notReceived {
-			m.dropDownload(sw.file(arch), errors.New(shorten(cleanOutput(result.Stderr))))
-			return false, nil
+		if result == nil || result.ExitCode != notReceived && result.ExitCode != notStored {
+			return false, err
 		}
-		return false, err
+		if result.ExitCode == notReceived {
+			got, err := hashFile(path)
+			if err == nil && got != sum {
+				err = fmt.Errorf("it has a wrong checksum: expected %s, got %s", sum, got)
+			}
+			if err != nil {
+				m.dropDownload(sw.file(arch), err)
+				return false, nil
+			}
+		}
+		m.log.Warn().Str("file", sw.file(arch)).Str("instance", instanceID).Str("reason", shorten(cleanOutput(err.Error()))).
+			Msg("The runner did not arrive in an instance as it is on this host, so that instance downloads it")
+		return false, nil
 	}
 	logOutput(joinOutput(result.Stdout, result.Stderr))
 	return true, nil
 }
 
-// dropDownload is for a file that did not reach an instance as it should be. Its checksum
-// is compared again before it is used the next time.
+// dropDownload is for a file on this host that is not as it should be. Its checksum is
+// compared again before it is used the next time.
 func (m *Manager) dropDownload(name string, reason error) {
 	d := m.downloads
 	d.mu.Lock()
@@ -193,7 +209,7 @@ func (m *Manager) dropDownload(name string, reason error) {
 		f.sum, f.failedAt = "", m.now()
 	}
 	m.log.Warn().Str("file", name).Err(reason).
-		Msg("An instance did not get the runner from this host, so instances download it for some minutes")
+		Msg("The downloaded runner on this host cannot be used, so instances download it for some minutes")
 }
 
 // hostFile returns the checksum of a build that is on this host, and downloads the build
@@ -277,8 +293,14 @@ func (d *downloads) get(ctx context.Context, url, name, want string) (sum string
 	return want, true, nil
 }
 
+// openDownload opens a file, but nothing else that someone put there, such as a link or a
+// pipe.
+func openDownload(path string) (*os.File, error) {
+	return openRegular(path, syscall.O_NOFOLLOW)
+}
+
 func hashFile(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := openDownload(path)
 	if err != nil {
 		return "", err
 	}
@@ -367,9 +389,11 @@ func (d *downloads) request(ctx context.Context, url string) (io.ReadCloser, int
 		body.cancel()
 		return nil, 0, err
 	}
-	resp, err := d.client.Do(req)
+	client := *d.client
+	client.Transport = checkedRedirects{client.Transport}
+	resp, err := client.Do(req)
 	if err != nil {
-		err = body.reason(err)
+		err = body.reason(withoutAddress(err))
 		body.cancel()
 		return nil, 0, err
 	}
@@ -379,6 +403,35 @@ func (d *downloads) request(ctx context.Context, url string) (io.ReadCloser, int
 		return nil, 0, fmt.Errorf("%s answered with status %d", req.URL.Host, resp.StatusCode)
 	}
 	return body, resp.ContentLength, nil
+}
+
+// withoutAddress leaves only the host of the address in an error of http.Client. A
+// redirect can lead to an address with a signature or a password.
+func withoutAddress(err error) error {
+	failed, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return err
+	}
+	host := "the server"
+	if at, parseErr := url.Parse(failed.URL); parseErr == nil {
+		host = at.Host
+	}
+	return fmt.Errorf("the request to %s failed: %w", host, failed.Err)
+}
+
+// checkedRedirects refuses redirects to an invalid address, which http.Client would print.
+type checkedRedirects struct{ next http.RoundTripper }
+
+func (t checkedRedirects) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil {
+		return resp, err
+	}
+	if _, err := r.URL.Parse(resp.Header.Get("Location")); err != nil {
+		_ = resp.Body.Close()
+		return nil, errors.New("unexpected redirect to an invalid address")
+	}
+	return resp, nil
 }
 
 type stallReader struct {

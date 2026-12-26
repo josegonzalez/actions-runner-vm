@@ -39,7 +39,7 @@ if [ "$(./gitea-runner --version 2>/dev/null)" = "gitea-runner version v$RUNNER_
 if [ "$5" = ask ]; then echo "download $RUNNER_ARCH"; exit 0; fi
 trap 'rm -f download download.sha256' EXIT
 if [ "$5" = input ]; then
-  cat <&3 >download || exit 75
+  cat <&3 >download || exit 74
   WANT_SHA256="${4#"$RUNNER_ARCH:"}"
 else
   curl -fsSL -o download "$RUNNER_URL" --proto "=https"

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -212,15 +213,15 @@ func TestInstallFromHost(t *testing.T) {
 			}, askStep + " download", 1, "no route"},
 			{"damaged on the way", func(_ *testing.T, _ *hostTest, b *hostBackend) {
 				b.input = func(r io.Reader) io.Reader { return io.MultiReader(r, strings.NewReader("x")) }
-			}, all + " download", requests, "An instance did not get the runner"},
+			}, all + " download", requests, "The runner did not arrive in an instance"},
 			{"cut off", func(_ *testing.T, _ *hostTest, b *hostBackend) {
 				b.input = func(r io.Reader) io.Reader { return io.LimitReader(r, 3) }
-			}, all + " download", requests, "An instance did not get the runner"},
+			}, all + " download", requests, "The runner did not arrive in an instance"},
 			{"not saved", func(t *testing.T, _ *hostTest, b *hostBackend) {
 				if err := os.Remove(filepath.Join(b.it.bin, "cat")); err != nil {
 					t.Fatal(err)
 				}
-			}, all + " download", requests, "An instance did not get the runner"},
+			}, all + " download", requests, "The runner did not arrive in an instance"},
 			{"old runner that reads its input", func(t *testing.T, _ *hostTest, b *hostBackend) {
 				writeRunner(t, filepath.Join(b.it.home, "actions-runner"), "cat >/dev/null; echo 9.9.8")
 				writeScript(t, filepath.Join(b.it.home, "gitea-runner/gitea-runner"), "cat >/dev/null; echo gitea-runner version v6.6.5")
@@ -250,8 +251,12 @@ func TestInstallFromHost(t *testing.T) {
 
 				// The runner is there now, so nothing is downloaded or sent
 				b.steps, h.requests = nil, nil
-				if _, err := h.install(t, b, provider); err != nil || len(b.steps) != 1 || h.count() != 0 {
+				output, err = h.install(t, b, provider)
+				if err != nil || len(b.steps) != 1 || h.count() != 0 {
 					t.Errorf("Expected only one step, got %v, %v and %v", b.steps, h.requests, err)
+				}
+				if provider == config.ProviderGitHub && !strings.Contains(output, "is already installed") {
+					t.Errorf("Expected the output of the script, got %q", output)
 				}
 			})
 		}
@@ -287,6 +292,9 @@ func TestInstallFromHost_Again(t *testing.T) {
 		t.Fatal(err)
 	}
 	install("ask input download", 1) // Each instance checks the file
+	if !strings.Contains(h.logs.String(), "it has a wrong checksum: expected "+sumOf("an archive\n")+", got "+sumOf("changed")) {
+		t.Errorf("Expected the reason, got:\n%s", h.logs.String())
+	}
 	install("ask download", 1)
 	start := time.Now()
 	h.m.now = func() time.Time { return start.Add(2 * downloadRetry) }
@@ -423,7 +431,183 @@ func TestHostFile_Retry(t *testing.T) {
 		h.answer = serve
 		time.Sleep(downloadRetry)
 		want(sumOf("an archive\n"), 3, 1)
+
+		// A failure after that is a new one
+		name := h.m.software(config.ProviderGitHub).file("x64")
+		h.m.dropDownload(name, errors.New("test"))
+		if err := os.Remove(filepath.Join(h.dir, name)); err != nil {
+			t.Fatal(err)
+		}
+		h.answer = func(r *http.Request) (*http.Response, error) { return reply(http.StatusBadGateway, ""), nil }
+		time.Sleep(downloadRetry)
+		want("", 4, 2)
 	})
+}
+
+// steadyBody sends a byte per interval until its end.
+type steadyBody struct {
+	ctx      context.Context
+	left     int
+	interval time.Duration
+}
+
+func (b *steadyBody) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		return 0, io.EOF
+	}
+	n, err := (&slowBody{b.ctx, 1, b.interval}).Read(p)
+	b.left -= n
+	return n, err
+}
+
+func (b *steadyBody) Close() error { return nil }
+
+// On a slow connection, a download can take longer than a runner may wait. The next runner
+// finds it nevertheless.
+func TestHostFile_SlowConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHostTest(t)
+		h.answer = func(r *http.Request) (*http.Response, error) {
+			resp := reply(http.StatusOK, "")
+			resp.Body, resp.ContentLength = &steadyBody{r.Context(), 48, 50 * time.Second}, 48 // 40 minutes
+			return resp, nil
+		}
+		sw, sum := h.m.software(config.ProviderGitHub), sumOf(strings.Repeat("x", 48))
+		start := time.Now()
+		first, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+		defer cancel()
+		if got, err := h.m.hostFile(first, sw, "x64", sum); got != "" || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Expected the first runner to reach its limit, got %q, %v", got, err)
+		}
+		second, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+		defer cancel()
+		if got, err := h.m.hostFile(second, sw, "x64", sum); got != sum || err != nil {
+			t.Errorf("Expected the file, got %q, %v", got, err)
+		}
+		if took := time.Since(start); took != 40*time.Minute || h.count() != 1 || strings.Contains(h.logs.String(), `"warn"`) {
+			t.Errorf("Expected one download of 40 minutes, took %s with %v and:\n%s", took, h.requests, h.logs.String())
+		}
+	})
+}
+
+// A manager that stops ends a download, waits for that, and does not warn about it.
+func TestHostFile_Shutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHostTest(t)
+		ctx, stop := context.WithCancel(t.Context())
+		h.m.ctx = ctx
+		h.answer = func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			time.Sleep(time.Second)
+			return nil, r.Context().Err()
+		}
+		runner, cancel := context.WithCancel(t.Context())
+		go func() { _, _ = h.hostFile(runner) }()
+		synctest.Wait()
+		cancel()
+		stop()
+		start := time.Now()
+		h.m.wg.Wait()
+		if took := time.Since(start); took != time.Second {
+			t.Errorf("Expected to wait for the end of the download, took %s", took)
+		}
+		if strings.Contains(h.logs.String(), `"warn"`) {
+			t.Errorf("Expected no warning, got:\n%s", h.logs.String())
+		}
+	})
+}
+
+// Something else in place of the file counts as missing. Opening a pipe would wait for a
+// writer.
+func TestInstallFromHost_NoRegularFile(t *testing.T) {
+	const content = "an archive\n"
+	for name, put := range map[string]func(path string) error{
+		"pipe": func(path string) error { return syscall.Mkfifo(path, 0o600) },
+		"link": func(path string) error {
+			return errors.Join(os.WriteFile(path+".other", []byte(content), 0o600), os.Symlink(path+".other", path))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, b := newHostTest(t), newHostBackend(t)
+			path := filepath.Join(h.dir, h.m.software(config.ProviderGitHub).file("x64"))
+			if err := errors.Join(os.Mkdir(h.dir, 0o700), put(path)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.install(t, b, config.ProviderGitHub); err != nil || !slices.Equal(b.steps, []string{askStep, inputStep}) || h.count() != 1 {
+				t.Errorf("Expected a new download, got %v, %v and %v", b.steps, h.requests, err)
+			}
+			// It appears after the check of the file
+			if err := errors.Join(os.Remove(path), os.RemoveAll(path+".other"), put(path)); err != nil {
+				t.Fatal(err)
+			}
+			b = newHostBackend(t)
+			if _, err := h.install(t, b, config.ProviderGitHub); err != nil || !slices.Equal(b.steps, []string{askStep, "download"}) {
+				t.Errorf("Expected the instance to download the runner, got %v and %v", b.steps, err)
+			}
+			if !strings.Contains(h.logs.String(), "cannot be used") {
+				t.Errorf("Expected a warning, got:\n%s", h.logs.String())
+			}
+		})
+	}
+}
+
+// A problem of one instance changes nothing for the others.
+func TestInstallFromHost_OnlyOneInstance(t *testing.T) {
+	for _, provider := range []string{config.ProviderGitHub, config.ProviderGitea} {
+		for name, damage := range map[string]func(b *hostBackend){
+			"damaged on the way": func(b *hostBackend) {
+				b.input = func(r io.Reader) io.Reader { return io.MultiReader(r, strings.NewReader("x")) }
+			},
+			"full disk": func(b *hostBackend) { b.it.command(t, "cat", "echo 'No space left on device' >&2; exit 1") },
+		} {
+			h, b := newHostTest(t), newHostBackend(t)
+			if name == "full disk" {
+				if err := os.Remove(filepath.Join(b.it.bin, "cat")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			damage(b)
+			if _, err := h.install(t, b, provider); err != nil || !slices.Equal(b.steps, []string{askStep, inputStep, "download"}) {
+				t.Errorf("%s: expected the instance to download the runner, got %v and %v", name, b.steps, err)
+			}
+			requests := h.count()
+			other := newHostBackend(t)
+			if _, err := h.install(t, other, provider); err != nil || !slices.Equal(other.steps, []string{askStep, inputStep}) || h.count() != requests {
+				t.Errorf("%s: expected the next one to get the file, got %v, %v and %v", name, other.steps, h.requests, err)
+			}
+			log := h.logs.String()
+			if strings.Count(log, `"warn"`) != 1 || !strings.Contains(log, `"instance":"i"`) || name == "full disk" && !strings.Contains(log, "No space left") {
+				t.Errorf("%s: expected one warning about the instance, got:\n%s", name, log)
+			}
+		}
+	}
+}
+
+// A redirect can lead to an address that has a signature or a password.
+func TestDownloads_NoAddressInErrors(t *testing.T) {
+	for name, tc := range map[string]struct{ to, want string }{
+		"no answer":       {"https://bob:s3cret@files.example.com/x?sig=s3cret", "files.example.com"},
+		"HTTP":            {"http://bob:s3cret@files.example.com/x?sig=s3cret", "unexpected redirect"},
+		"invalid address": {"https://files.example.com:s3cret/x?sig=s3cret", "invalid address"},
+		"many":            {"https://example.com/file?sig=s3cret", "unexpected redirect"},
+	} {
+		h := newHostTest(t)
+		h.answer = func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "example.com" {
+				return nil, errors.New("no route")
+			}
+			resp := reply(http.StatusFound, "")
+			resp.Header.Set("Location", tc.to)
+			return resp, nil
+		}
+		_, _, err := h.m.downloads.get(t.Context(), "https://example.com/file", "file", sumOf("x"))
+		if err == nil || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "bob") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: expected an error with %q and without the address, got %v", name, tc.want, err)
+		}
+		if name == "many" && h.count() != 10 {
+			t.Errorf("Expected 10 requests, got %d", h.count())
+		}
+	}
 }
 
 // slowBody sends a byte per interval, and then nothing more.
@@ -585,7 +769,7 @@ func TestSoftware_URL(t *testing.T) {
 		}
 	}
 	for want, constant := range map[string]string{
-		`"$5" = ` + askStep: askStep, `"$5" = ` + inputStep: inputStep, `echo "` + downloadAnswer: "answer", fmt.Sprintf("exit %d", notReceived): "exit code",
+		`"$5" = ` + askStep: askStep, `"$5" = ` + inputStep: inputStep, `echo "` + downloadAnswer: "answer", fmt.Sprintf("exit %d", notReceived): "exit code", fmt.Sprintf("|| exit %d", notStored): "other exit code",
 	} {
 		if !strings.Contains(installScript, want) || !strings.Contains(giteaInstallScript, want) {
 			t.Errorf("Expected both scripts to know the %s", constant)

@@ -968,7 +968,7 @@ RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSIO
 trap 'rm -f "$RUNNER_TARBALL"' EXIT
 rm -f "$RUNNER_TARBALL"
 if [ "$5" = input ]; then
-  cat <&3 >"$RUNNER_TARBALL" || exit 75
+  cat <&3 >"$RUNNER_TARBALL" || exit 74
 else
   curl -fsSL -o "${RUNNER_TARBALL}" "$RUNNER_URL" --proto "=https"
 fi
