@@ -837,26 +837,28 @@ func TestLookupsEndWithOutage(t *testing.T) {
 		name   string
 		exists func(ctx context.Context, name string) (bool, error)
 		want   int
+		took   time.Duration
 	}{
-		{"never answers", func(ctx context.Context, _ string) (bool, error) { <-ctx.Done(); return false, ctx.Err() }, 1},
-		{"unreachable", func(context.Context, string) (bool, error) { return false, errUnreachable }, 1},
-		{"500", func(context.Context, string) (bool, error) { return false, errGitHub }, 2},
+		{"never answers", func(ctx context.Context, _ string) (bool, error) { <-ctx.Done(); return false, ctx.Err() }, 1, 10 * time.Second},
+		{"unreachable", func(context.Context, string) (bool, error) { return false, errUnreachable }, 1, 0},
+		{"500", func(context.Context, string) (bool, error) { return false, errGitHub }, 2, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tt := newTracked(t)
-			if tt.m.requestTimeout != 10*time.Second {
-				t.Errorf("Expected a limit of 10 seconds, got %s", tt.m.requestTimeout)
-			}
-			tt.m.requestTimeout = 20 * time.Millisecond
-			tt.gh.onExists = tc.exists
-			tt.add("r1", StateIdle, true, time.Hour)
-			tt.add("r2", StateIdle, true, time.Hour)
-			tt.check()
-			if got := tt.b.calls.count("exists r1") + tt.b.calls.count("exists r2"); got != tc.want {
-				t.Errorf("Expected %d requests, got %d", tc.want, got)
-			}
-			tt.want("r1", StateIdle, true)
-			tt.want("r2", StateIdle, true)
+			testConnection(t, func(t *testing.T, ct *connectionTest) {
+				ct.gh.onExists = tc.exists
+				ct.add("r1", StateIdle, true, time.Hour)
+				ct.add("r2", StateIdle, true, time.Hour)
+				start := time.Now()
+				ct.check()
+				if took := time.Since(start); took != tc.took {
+					t.Errorf("Expected the check to take %s, took %s", tc.took, took)
+				}
+				if got := ct.b.calls.count("exists r1") + ct.b.calls.count("exists r2"); got != tc.want {
+					t.Errorf("Expected %d requests, got %d", tc.want, got)
+				}
+				ct.want("r1", StateIdle, true)
+				ct.want("r2", StateIdle, true)
+			})
 		})
 	}
 }
