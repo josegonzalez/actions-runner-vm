@@ -79,7 +79,7 @@ Without it, send the signal with `kill -HUP` and the process ID of arvm. These s
 - **The file** must be a regular one, or a link to one. If arvm was started with a pipe, it refuses to reload. If reading takes longer than 10 seconds, for example since a network folder does not answer, the log says so, and no other reload starts before that ends.
 - **Lower limits** stop no job and delete no runner. Runners above them stay until they have had a job, or until you delete them.
 - **Pools that a command disabled** stay disabled, and a [pause](command-reference.md#pause) goes on.
-- **Other files** that the configuration names, such as the private key, certificates or the Gitea token, are not read again and need a restart. `user_data` and `setup_script` need neither, since arvm reads them for each runner or base.
+- **Other files** that the configuration names, such as the private key, certificates or the Gitea token, are not read again and need a restart. `user_data`, `setup_script` and the [hooks](#variables-and-hooks) need neither, since arvm reads them for each runner or base.
 - **In a terminal,** this signal means that the terminal was closed, so arvm shuts down instead. With `nohup`, it ignores the signal.
 
 ## Editor support
@@ -349,10 +349,50 @@ pools:
 | `instance.user_data` | None | Path of a cloud-init file that sets up each runner, or the base it is cloned from. The image must contain cloud-init. Docker ignores it. See [Installing packages with cloud-init](backends.md#installing-packages-with-cloud-init). |
 | `instance.setup_script` | None | Path of a script that prepares container images and tools. arvm runs it as root in each runner, or in the base it is cloned from, after Docker and the runner are installed. Every job can read what it writes. See [Preparing images and tools](backends.md#preparing-images-and-tools). |
 | `instance.user` | `runner` | User that runs jobs, with `sudo` and access to Docker. arvm creates it if needed. With `root`, jobs run as root. At most 32 lowercase letters, digits, `_` and `-`, starting with a letter or `_`. See [The user that runs jobs](backends.md#the-user-that-runs-jobs). |
+| `instance.env` | None | Environment variables for all jobs of the pool. Not for secrets. See [Variables and hooks](#variables-and-hooks). |
+| `instance.job_started_hook` | None | Path of a bash script that runs before each job. Only for GitHub. See [Variables and hooks](#variables-and-hooks). |
+| `instance.job_completed_hook` | None | Path of a bash script that runs after each job. Only for GitHub. |
 | `instance.nested` | `false` | Install Docker in the instance. See [Nested containers](nested-containers.md). |
 | `instance.docker_mirror` | None | Address of a registry mirror for Docker Hub, such as `http://192.168.1.20:5000`, which Docker in the instance uses. It must start with `http://` or `https://`, and have no credentials, query or fragment. See [Registry mirror](nested-containers.md#registry-mirror). |
 
 arvm logs a warning at startup for each pool that sets an instance setting its backend ignores.
+
+### Variables and hooks
+
+**Every job of the pool can read all variables and both scripts**, including the jobs of pull requests, and GitHub does not hide the values in logs. Do not put secrets there. Use the secrets of GitHub or Gitea for them.
+
+```yaml
+pools:
+  - name: linux-x64
+    backend: incus-vms
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: images:ubuntu/24.04
+      env:
+        NPM_CONFIG_REGISTRY: http://192.168.1.20:4873
+        TZ: Europe/Berlin
+      job_started_hook: /etc/arvm/job-started.sh
+      job_completed_hook: /etc/arvm/job-completed.sh
+    max_runners: 4
+    ephemeral: true
+```
+
+`env` sets variables for the runner and the steps that it runs, including actions and hooks:
+
+- **Order:** a variable in `env` replaces one of the instance and of [`/etc/environment`](backends.md#variables-and-the-tool-cache). A file `.env` in the directory of GitHub's runner wins over `env`, and the `env` of a workflow wins over all of them.
+- **`PATH`:** arvm only adds the directories that are missing, in front of the others.
+- **Values** reach the jobs as they are written, so nothing such as `$HOME` is expanded. They cannot have line breaks, and can have at most 100 KiB each and 1 MiB together with the names. TOML and JSON need quotes around numbers, `true` and `false`.
+- **Names** have only letters, digits and `_`, and do not start with a digit. arvm refuses those that it, the runner or bash need, such as `HOME`, `UID` or `ACTIONS_RUNNER_INPUT_JITCONFIG`, and names the reason.
+- **Not everywhere:** steps of a job with `container:` do not get the variables, and neither do `setup_script`, `user_data` and arvm's own downloads. If those need variables, for example for a proxy, write them to `/etc/environment` with [`user_data`](backends.md#installing-packages-with-cloud-init).
+
+The hooks are for GitHub's runner. arvm refuses to start if a pool for Gitea has one.
+
+- **How they run:** arvm copies each script to `/opt/arvm` in the instance, and the runner runs it with `bash -e` as the [user that runs jobs](backends.md#the-user-that-runs-jobs), so it needs `sudo` for what only root may do. Its output is in the log of the job, under "Set up runner" or "Complete runner".
+- **Failures:** if a hook ends with an exit code other than 0, the job fails. There is no time limit for hooks other than that of the job.
+- **No protection:** the hook before the job runs before its steps, but later steps can change the other hook and everything else in the instance. Hooks are a convenience, and not a check that jobs of strangers cannot avoid.
+- **The files** must be regular ones of at most 1 MiB with Unix line endings. arvm refuses to start if it cannot use one, and reads them again for each runner. Only root and the user that runs arvm should be able to write to them and their directories.
+
+A change to `env` or to the path of a hook needs a restart, and no new [base](backends.md#cloning-runners-from-a-base). Runners that wait for a job keep the old variables and hooks until they are replaced. To replace one at once, delete it with [`arvmctl runner delete`](command-reference.md#runners), which also stops a job that it got meanwhile.
 
 ### Estimated costs
 
@@ -545,7 +585,7 @@ The backup only has the database. Also save these files, if you use them:
 - The private key of the GitHub app, from `github.private_key_path`
 - The Gitea access token, from `gitea.token_path`
 - If one of them is [encrypted by systemd](systemd.md#encrypt-the-private-key), the original instead of the `.cred` file, which only works on this server
-- The cloud-init files in `instance.user_data`, and the scripts in `instance.setup_script`
+- The cloud-init files in `instance.user_data`, and the scripts in `instance.setup_script`, `instance.job_started_hook` and `instance.job_completed_hook`
 - `id_ed25519` in the [`data_dir` of the Firecracker backend](firecracker.md#configuration)
 
 ### Back up with a timer

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -749,10 +750,19 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	defer cancel()
 	limit := func(err error) error { return m.limitError(ctx, limited, installLimit, id, err) }
 	sw := m.software(p.Provider)
+	variables := jobVariables(p.Instance)
 	if !m.bases.enabled(p.Backend) { // A clone has all of it from its base
 		if err := m.prepareInstance(limited, b, instance.ID, id, sw, p.Instance, limit); err != nil {
 			return err
 		}
+	} else if setsToolCache(p.Instance) { // Its base does not know the variables
+		logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
+		if err := m.giveToUser(limited, b, instance.ID, p.Instance.User, sw, variables, logOutput); err != nil {
+			return limit(err)
+		}
+	}
+	if err := m.copyJobHooks(limited, b, instance.ID, p.Instance); err != nil {
+		return limit(err)
 	}
 
 	// Only GitHub's runner reads the file
@@ -787,7 +797,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return err
 	}
 
-	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded, startArgs...); err != nil {
+	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded, variables, startArgs...); err != nil {
 		// Its output can contain the JIT config, which is forgotten if the runner
 		// has been deleted since
 		err = m.limitError(ctx, limited, installLimit, id, err, secrets...)
@@ -820,7 +830,7 @@ func (m *Manager) prepareInstance(ctx context.Context, b types.Backend, instance
 			return limit(err)
 		}
 	}
-	return limit(m.giveToUser(ctx, b, instanceID, cfg.User, sw, logOutput))
+	return limit(m.giveToUser(ctx, b, instanceID, cfg.User, sw, jobVariables(cfg), logOutput))
 }
 
 // saveRegistration saves the ID that a new runner has at its provider. It returns
@@ -1045,7 +1055,12 @@ func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID
 // runSetup runs a script that prepares an instance and passes its output to
 // logOutput.
 func (m *Manager) runSetup(ctx context.Context, b types.Backend, instanceID, name string, cmd []string, logOutput func(output string)) error {
-	result, err := b.Exec(ctx, instanceID, cmd, nil)
+	return m.runSetupWith(ctx, b, instanceID, name, cmd, nil, logOutput)
+}
+
+// runSetupWith is like runSetup, but the script can read from stdin.
+func (m *Manager) runSetupWith(ctx context.Context, b types.Backend, instanceID, name string, cmd []string, stdin io.Reader, logOutput func(output string)) error {
+	result, err := b.Exec(ctx, instanceID, cmd, stdin)
 	if err != nil {
 		return fmt.Errorf("%s failed: %w", name, err)
 	}
@@ -1068,8 +1083,8 @@ const runnerLogPath = "/var/log/arvm-runner.log"
 // The runner also starts if that file cannot be written. Its second argument is the user
 // that runs the runner, or root without one. Root opens the log first. If the first
 // argument is not empty, it is written to .setup_info, which the runner prints in the log of its
-// job. The runner starts without that too. It gets the variables of /etc/environment last,
-// so that they do not change those of the script, and /opt/hostedtoolcache as its tool
+// job. The runner starts without that too. It gets the variables of /etc/environment and
+// of its pool last, so that they do not change those of the script, and /opt/hostedtoolcache as its tool
 // cache unless something else was chosen, also with the runner's own .env file. It prefers the files of a migrated registration
 // to its new one, so those that an image has are deleted.
 const startScript = `#!/bin/bash
@@ -1095,19 +1110,20 @@ if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
   [ -z "$ARVM_USER" ] || [ ! -e .setup_info ] || chown "$ARVM_OWNER" .setup_info
 fi
-` + environmentScript + ownToolCacheScript + `if [ -z "$ARVM_TOOL_CACHE" ] && ! own_tool_cache && make_tool_cache; then
+` + environmentScript + startProgramScript + ownToolCacheScript + `if [ -z "$ARVM_TOOL_CACHE" ] && ! own_tool_cache && make_tool_cache; then
   ARVM_VARIABLES+=(RUNNER_TOOL_CACHE=/opt/hostedtoolcache)
 fi
-nohup "${ARVM_RUN[@]}" env "${ARVM_VARIABLES[@]}" ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
+(start_program ./run.sh) >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
-// startRunner runs a start script. args are its arguments.
-func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig string, args ...string) error {
+// startRunner runs a start script. variables are the lines of jobVariables, and args the
+// arguments of the script.
+func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig, variables string, args ...string) error {
 	cmd := []string{"bash", "-c", sw.start}
 	if len(args) > 0 {
 		cmd = append(append(cmd, "start"), args...)
 	}
-	result, err := b.Exec(ctx, instanceID, cmd, strings.NewReader(strings.TrimSuffix(jitConfig, "\n")+"\n"))
+	result, err := b.Exec(ctx, instanceID, cmd, startInput(jitConfig, variables))
 	if err != nil {
 		return fmt.Errorf("start script failed: %w", err)
 	}

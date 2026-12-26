@@ -68,7 +68,11 @@ func generate() ([]byte, error) {
 	addBackends(root)
 
 	pools := property(root, "pools").Items
-	property(property(pools, "instance"), "arch").Default = orbstack.DefaultArch
+	instance := property(pools, "instance")
+	property(instance, "arch").Default = orbstack.DefaultArch
+	env := property(instance, "env")
+	env.AdditionalProperties = anyText()
+	env.PropertyNames = &jsonschema.Schema{Pattern: "^[A-Za-z_][A-Za-z0-9_]*$"}
 	logs := property(root, "logging")
 	property(property(logs, "runner_logs"), "retention_days").Default = 7
 	property(property(logs, "job_history"), "retention_days").Default = 30
@@ -240,12 +244,17 @@ func addBackends(root *jsonschema.Schema) {
 		backend.AllOf = append(backend.AllOf, &jsonschema.Schema{If: matching("type", string(b.backendType)), Then: then})
 	}
 
-	anyText := &jsonschema.Schema{}
-	setTypes(anyText, "string", "number", "boolean", "null")
 	backend.AllOf = append(backend.AllOf, &jsonschema.Schema{
 		If:   matching("type", string(types.BackendIncusVM), string(types.BackendIncusContainer), string(types.BackendLXD)),
-		Then: properties("settings", &jsonschema.Schema{AdditionalProperties: anyText}),
+		Then: properties("settings", &jsonschema.Schema{AdditionalProperties: anyText()}),
 	})
+}
+
+// anyText returns the schema of a text that YAML files can have without quotes.
+func anyText() *jsonschema.Schema {
+	s := &jsonschema.Schema{}
+	setTypes(s, "string", "number", "boolean", "null")
+	return s
 }
 
 // backendSetting returns the schema of a setting. All of them are text, but

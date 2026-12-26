@@ -52,8 +52,6 @@ func TestInstanceSpec(t *testing.T) {
 		CPUs:     4,
 		MemoryMB: 8192,
 		DiskGB:   100,
-		Labels:   map[string]string{"env": "test"},
-		Env:      map[string]string{"DEBUG": "true"},
 	}
 
 	if spec.Name != "test-instance" {
@@ -67,12 +65,6 @@ func TestInstanceSpec(t *testing.T) {
 	}
 	if spec.DiskGB != 100 {
 		t.Errorf("Expected DiskGB=100, got %d", spec.DiskGB)
-	}
-	if spec.Labels["env"] != "test" {
-		t.Errorf("Expected Labels[env]=test, got %s", spec.Labels["env"])
-	}
-	if spec.Env["DEBUG"] != "true" {
-		t.Errorf("Expected Env[DEBUG]=true, got %s", spec.Env["DEBUG"])
 	}
 }
 

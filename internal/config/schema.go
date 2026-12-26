@@ -100,12 +100,12 @@ type problem struct {
 
 // check compares the plain values of a file with the schema. Missing and empty
 // settings are left to Validate. If quoted is set, the values of backend
-// settings must be text, since the format does not keep how others are written.
+// settings and of variables must be text, since the format does not keep how others are written.
 // lineOf returns the line of a key, or 0. It is nil if no line is known.
 func check(root map[string]any, quoted bool, lineOf func(path []any) int) error {
-	var problems []problem
+	problems := variableNames(root)
 	if quoted {
-		problems = unquotedSettings(root)
+		problems = append(problems, unquotedSettings(root)...)
 	}
 
 	var invalid *jsonschema.ValidationError
@@ -175,6 +175,8 @@ var (
 	settingName = regexp.MustCompile(`^[a-z]+([_-][a-z]+)*$`)
 	// Backends that pass settings on have names such as limits.cpu
 	backendSettingName = regexp.MustCompile(`^[a-z]+([._-][a-z]+)*$`)
+	// Without digits, since a part of a token rarely has none
+	variableName = regexp.MustCompile(`^[A-Z]+(_[A-Z]+)*$`)
 	// safeKey matches the part of a misspelled name that can be printed
 	safeKey = regexp.MustCompile(`^[A-Za-z0-9_.$/-]*`)
 )
@@ -188,6 +190,9 @@ func canPrint(path []any) bool {
 	pattern := settingName
 	if len(path) == 4 && path[0] == "backends" && path[2] == "settings" {
 		pattern = backendSettingName
+	}
+	if len(path) == 5 && path[0] == "pools" && path[3] == "env" {
+		pattern = variableName
 	}
 	return len(key) <= maxNameLength && pattern.MatchString(key)
 }
@@ -222,34 +227,60 @@ const (
 )
 
 // unquotedSettings returns a problem for each value in the settings of a
-// backend that is not text. Without a known type, only the type is reported.
+// backend and the variables of a pool that is not text. Without a known type of
+// the backend, only the type is reported.
 func unquotedSettings(root map[string]any) []problem {
 	var problems []problem
-	for i, backend := range backendsOf(root) {
-		if !knownType(backend) {
-			continue
-		}
-		settings, _ := backend["settings"].(map[string]any)
-		for name, value := range settings {
+	add := func(values map[string]any, path ...any) {
+		for name, value := range values {
 			switch value.(type) {
 			case bool, int64, float64:
-				path := []any{"backends", i, "settings", name}
+				path := append(slices.Clone(path), name)
 				problems = append(problems, problem{path, wantQuotes, !canPrint(path)})
+			}
+		}
+	}
+	for i, backend := range entriesOf(root, "backends") {
+		if knownType(backend) {
+			settings, _ := backend["settings"].(map[string]any)
+			add(settings, "backends", i, "settings")
+		}
+	}
+	for i, pool := range entriesOf(root, "pools") {
+		add(envOf(pool), "pools", i, "instance", "env")
+	}
+	return problems
+}
+
+// variableNames returns a problem for each wrong name of a variable of a pool.
+func variableNames(root map[string]any) []problem {
+	var problems []problem
+	for i, pool := range entriesOf(root, "pools") {
+		for name := range envOf(pool) {
+			if !envName.MatchString(name) {
+				problems = append(problems, problem{[]any{"pools", i, "instance", "env", name}, envNameRule, true})
 			}
 		}
 	}
 	return problems
 }
 
-// backendsOf returns the backends with the settings that were found. One that
-// is not a section is nil.
-func backendsOf(root map[string]any) []map[string]any {
-	list, _ := root["backends"].([]any)
-	backends := make([]map[string]any, len(list))
+// entriesOf returns the entries of a list, such as backends, with the settings
+// that were found. One that is not a section is nil.
+func entriesOf(root map[string]any, name string) []map[string]any {
+	list, _ := root[name].([]any)
+	entries := make([]map[string]any, len(list))
 	for i, entry := range list {
-		backends[i], _ = entry.(map[string]any)
+		entries[i], _ = entry.(map[string]any)
 	}
-	return backends
+	return entries
+}
+
+// envOf returns the variables of a pool, or nil.
+func envOf(pool map[string]any) map[string]any {
+	instance, _ := pool["instance"].(map[string]any)
+	env, _ := instance["env"].(map[string]any)
+	return env
 }
 
 func knownType(backend map[string]any) bool {
@@ -265,6 +296,10 @@ func knownType(backend map[string]any) bool {
 // schemaProblems translates the errors of the schema library, whose own
 // messages contain values.
 func schemaProblems(root map[string]any, err *jsonschema.ValidationError) []problem {
+	// The library gives these a wrong path, so that variableNames reports them
+	if _, ok := err.ErrorKind.(*kind.PropertyNames); ok {
+		return nil
+	}
 	if len(err.Causes) > 0 {
 		var problems []problem
 		for _, cause := range err.Causes {
@@ -481,7 +516,7 @@ func toConfig(root map[string]any) (*Config, error) {
 		}
 	}
 	// These were not checked, so they may not be text
-	for _, backend := range backendsOf(root) {
+	for _, backend := range entriesOf(root, "backends") {
 		if !knownType(backend) {
 			delete(backend, "settings")
 		}

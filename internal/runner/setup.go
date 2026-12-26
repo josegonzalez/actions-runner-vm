@@ -26,14 +26,38 @@ chmod 0700 "$DIR/setup"
 `
 
 // environmentScript is a part of the start scripts. It sets ARVM_VARIABLES to the
-// variables that the runner gets from /etc/environment, and ARVM_TOOL_CACHE to the tool
-// cache that these or the instance choose. It executes and expands nothing in the file.
-// It skips the names that bash does not allow to change, and that of the JIT config. The
+// variables that the runner gets from /etc/environment and from the lines of jobVariables,
+// which it reads from stdin, and ARVM_TOOL_CACHE to the tool cache that these or the
+// instance choose. It executes and expands nothing in either of them.
+// It skips the names of the file that bash sets itself, as config.BashNames, since bash
+// evaluates the values of some of them, and those that the runner reads as its arguments,
+// whose case it ignores. Config refuses them for a pool. The
 // variables of the user that runs the jobs come last, so that nothing replaces them.
-// The tool cache is looked up with sh, since bash runs the file in BASH_ENV first.
+// export_variables sets the variables of the shell itself, so that they are not in the
+// arguments of a program, which every user of the host can see. They can have names that
+// the scripts use, so only subshells may call it. The arrays would keep such a name from
+// being exported.
 // Directories in PATH are only added, since an image can have more than its file.
-const environmentScript = `find_tool_cache() {
-  ARVM_TOOL_CACHE="$(env "${ARVM_VARIABLES[@]}" sh -c 'printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}"')"
+const environmentScript = `export_variables() {
+  set -- "${ARVM_VARIABLES[@]}"
+  unset ARVM_VARIABLES ARVM_RUN ARVM_CONFIG
+  [ "$#" = 0 ] || export "$@" 2>/dev/null || true
+}
+find_tool_cache() {
+  ARVM_TOOL_CACHE="$(export_variables; printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}")"
+}
+reserved_name() {
+  case "$1" in
+    BASH_ENV) return 1 ;;
+    _ | BASH | BASH_* | BASHOPTS | BASHPID | COMP_WORDBREAKS | DIRSTACK | EPOCHREALTIME | EPOCHSECONDS | EUID | FUNCNAME | \
+      GROUPS | HISTCMD | IFS | LINENO | OLDPWD | OPTERR | OPTIND | PIPESTATUS | PPID | PWD | RANDOM | SECONDS | \
+      SHELLOPTS | SHLVL | SRANDOM | UID) return 0 ;;
+  esac
+  local RESULT=1
+  shopt -s nocasematch
+  case "$1" in ACTIONS_RUNNER_INPUT_*) RESULT=0 ;; esac
+  shopt -u nocasematch
+  return "$RESULT"
 }
 read_environment() {
   local LINE NAME VALUE DIR FILE_PATH MISSING
@@ -47,13 +71,19 @@ read_environment() {
       case "$VALUE" in
         \"*\" | \'*\') VALUE="${VALUE:1:${#VALUE}-2}" ;;
       esac
+      if reserved_name "$NAME"; then continue; fi
       case "$NAME" in
-        UID | EUID | PPID | BASHOPTS | BASH_VERSINFO | SHELLOPTS | ACTIONS_RUNNER_INPUT_JITCONFIG) ;;
         PATH) FILE_PATH="$VALUE" ;;
         *) ARVM_VARIABLES+=("$NAME=$VALUE") ;;
       esac
     done </etc/environment
   fi
+  while IFS= read -r LINE; do
+    case "$LINE" in
+      PATH=*) FILE_PATH="${LINE#PATH=}:$FILE_PATH" ;;
+      *=*) ARVM_VARIABLES+=("$LINE") ;;
+    esac
+  done
   while [ -n "$FILE_PATH" ]; do
     DIR="${FILE_PATH%%:*}"
     FILE_PATH="${FILE_PATH#"$DIR"}"
@@ -76,6 +106,19 @@ if [ -n "$ARVM_USER" ]; then
 fi
 `
 
+// startProgramScript is a part of the start scripts. Its function start_program replaces
+// the subshell that calls it with a program that runs as the user and in the background.
+// Root must not look for programs in the PATH of the pool. Not every version of bash keeps
+// ignoring the signals of a terminal for a program that a background subshell starts.
+const startProgramScript = `start_program() {
+  trap '' INT QUIT
+  if [ "${#ARVM_RUN[@]}" -gt 0 ]; then ARVM_RUN[0]="$(type -P setpriv || echo setpriv)"; fi
+  set -- "$(type -P nohup || echo nohup)" "${ARVM_RUN[@]}" "$@"
+  export_variables
+  exec "$@"
+}
+`
+
 // ownToolCacheScript is a part of other scripts, for GitHub's runner. Its function
 // own_tool_cache reports whether the runner in the current directory chooses a tool cache
 // itself.
@@ -87,7 +130,7 @@ const ownToolCacheScript = `own_tool_cache() {
 // errBaseFilesChanged means that a base would have other contents than its hash says.
 var errBaseFilesChanged = errors.New("the user data or the setup script changed while the base was built")
 
-// maxSetupScript limits the size of a setup script.
+// maxSetupScript limits the size of a script of a pool.
 const maxSetupScript = 1 << 20
 
 // openRegular opens a file, but nothing else, such as a pipe, which would wait for a
@@ -123,12 +166,8 @@ func CheckUserData(path string) error {
 	return err
 }
 
-// ReadSetupScript returns the contents of a pool's setup script, which must have a line
-// with its interpreter. They are nil if path is empty.
-func ReadSetupScript(path string) ([]byte, error) {
-	if path == "" {
-		return nil, nil
-	}
+// readScript returns the contents of a script of a pool.
+func readScript(path string) ([]byte, error) {
 	file, err := openRegular(path)
 	if err != nil {
 		return nil, err
@@ -140,6 +179,19 @@ func ReadSetupScript(path string) ([]byte, error) {
 	}
 	if len(script) > maxSetupScript {
 		return nil, fmt.Errorf("%s is larger than 1 MiB", path)
+	}
+	return script, nil
+}
+
+// ReadSetupScript returns the contents of a pool's setup script, which must have a line
+// with its interpreter. They are nil if path is empty.
+func ReadSetupScript(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	script, err := readScript(path)
+	if err != nil {
+		return nil, err
 	}
 	if !bytes.HasPrefix(script, []byte("#!")) {
 		return nil, fmt.Errorf("%s must start with #! and an interpreter, such as #!/bin/bash", path)
