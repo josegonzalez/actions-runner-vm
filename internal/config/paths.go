@@ -178,6 +178,17 @@ func (b BackendConfig) usesDataDir() bool {
 	return b.Type == "firecracker" && b.Settings["data_dir"] == ""
 }
 
+// UsesDataDir reports whether the database or the files of a Firecracker backend
+// are in data_dir because their own settings are not set.
+func (c *Config) UsesDataDir() bool {
+	return c.dataDirUsed
+}
+
+// CreatesDataDir reports whether CreateDataDir creates data_dir if it is missing.
+func (c *Config) CreatesDataDir() bool {
+	return c.createDataDir
+}
+
 // CreateDataDir creates the user's data directory if data_dir defaults to it,
 // something is kept in it and it is missing. Any other data directory must
 // already exist.

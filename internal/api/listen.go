@@ -5,19 +5,29 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 )
 
 // Listen opens the server's address, and reads the certificate if TLS is
 // enabled. Requests wait until Serve is called.
 func (s *Server) Listen() (net.Listener, error) {
 	if s.cfg.TLS.Enabled {
-		cert, err := tls.LoadX509KeyPair(s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)
+		cert, err := loadCertificate(s.cfg.TLS)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load the TLS certificate: %w", err)
+			return nil, err
 		}
 		s.server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
 	}
 	return net.Listen("tcp", s.cfg.Listen)
+}
+
+func loadCertificate(cfg config.TLSConfig) (tls.Certificate, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+	if err != nil {
+		return cert, fmt.Errorf("failed to load the TLS certificate: %w", err)
+	}
+	return cert, nil
 }
 
 // Serve answers requests until the server is shut down. It closes l.

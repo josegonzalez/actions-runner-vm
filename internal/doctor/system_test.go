@@ -1,0 +1,290 @@
+package doctor
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestBackends(t *testing.T) {
+	s := newSetup(t)
+	s.backends = dockerBackend + "  - {name: unused, type: incus-vm, project: p, remote: pi1}\n"
+	o := s.run()
+	o.expect(OK, "backend local")
+	o.expect(Warning, "backend unused", "arvm starts without this backend: ", "incus", "Install incus")
+	o.only("backend unused")
+
+	s.tool("incus", `echo "$*" >>`+filepath.Join(s.home, "args"))
+	s.check().only()
+	want := "--project p list pi1: --format csv -c n\n--project p project show pi1:p\n"
+	if args, err := os.ReadFile(filepath.Join(s.home, "args")); err != nil || string(args) != want {
+		t.Errorf("Expected the commands of the server, got %q, %v", args, err)
+	}
+	s.tool("incus", "exit 1")
+	s.check().expect(Warning, "backend unused", "exit status 1", "Find the reason with: incus --project p info pi1:")
+
+	// arvm does not start if none works
+	s.tool("docker", `echo '{"runc":{}}'`)
+	o = s.check()
+	o.expect(Problem, "backend unused", "exit status 1")
+	o.expect(Problem, "backend local", "docker runtime sysbox-runc is not installed", "sysbox-runc")
+	if o.problems != 2 {
+		t.Errorf("Expected two problems, got %d", o.problems)
+	}
+	s.tool("docker", "echo 'permission denied: /var/run/docker.sock' >&2; exit 1")
+	s.check().expect(Problem, "backend local", "permission denied: /var/run/docker.sock", "Find the reason with: docker info")
+}
+
+func TestBackends_Unreachable(t *testing.T) {
+	for _, tt := range []struct{ kind, tool, more, list, reason string }{
+		{"incus-vm", "incus", ", project: p, remote: pi1", "--project p list pi1: --format csv -c n", "incus --project p info pi1:"},
+		{"incus-container", "incus", "", "list --format csv -c n", "incus info"},
+		{"lxd", "lxc", "", "list --format csv -c n", "lxc info"},
+		{"lxd", "lxc", ", project: p, remote: pi1", "--project p list pi1: --format csv -c n", "lxc --project p info pi1:"},
+	} {
+		for _, other := range []bool{false, true} {
+			s := newSetup(t)
+			s.backends = "  - {name: local, type: " + tt.kind + tt.more + "}\n"
+			status, start := Problem, ""
+			if other {
+				s.backends += "  - {name: other, type: docker}\n"
+				status, start = Warning, "arvm starts without this backend: "
+			}
+			args := filepath.Join(s.home, "args")
+			s.tool(tt.tool, `echo "$*" >>`+args+`; echo "Error: The daemon is not started" >&2; exit 1`)
+			o := s.run()
+			found := o.expect(status, "backend local", "Find the reason with: "+tt.reason+". ")
+			if !strings.HasPrefix(found.text, start) || strings.Count(found.text, "The daemon is not started") != 1 {
+				t.Errorf("Expected %q and the reason once, got %s", start, found.text)
+			}
+			o.only("backend local")
+			if got, err := os.ReadFile(args); err != nil || string(got) != tt.list+"\n" {
+				t.Errorf("Expected %q, got %q, %v", tt.list, got, err)
+			}
+		}
+	}
+}
+
+// The version of an Orbstack that does not work is not looked up.
+func TestBackends_OrbstackUnavailable(t *testing.T) {
+	s := newSetup(t)
+	s.backends = dockerBackend + "  - {name: orb, type: orbstack}\n"
+	o := s.run()
+	o.expect(Warning, "backend orb", "Install orb")
+	o.expect(Skipped, "Orbstack version", `"backend orb"`)
+}
+
+// The client of Incus creates its configuration and cache if they are missing.
+func TestBackends_IncusConfiguration(t *testing.T) {
+	s := newSetup(t)
+	t.Setenv("INCUS_CONF", "")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	s.backends = "  - {name: local, type: incus-vm}\n"
+	s.tool("incus", `echo "$HOME ${INCUS_CONF:-none}" >`+filepath.Join(s.bin, "env")+`; /bin/mkdir -p "$HOME/.cache/incus"; echo 6.0`)
+	env := func() string {
+		t.Helper()
+		text, err := os.ReadFile(filepath.Join(s.bin, "env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	s.run().only()
+	if got := env(); !strings.HasPrefix(got, tmp) || strings.Contains(got, "none") {
+		t.Errorf("Expected a temporary directory, got %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.home, ".cache")); !os.IsNotExist(err) {
+		t.Errorf("Expected nothing in the home directory, got %v", err)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("Expected the temporary directory to be deleted, got %v, %v", left, err)
+	}
+
+	// An existing one can have the remote
+	s.write(filepath.Join(s.home, ".config", "incus", "config.yml"), "", 0o600)
+	s.check().only()
+	if got, want := env(), s.home+" none\n"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+func TestBackends_Runtime(t *testing.T) {
+	s := newSetup(t)
+	s.backends = "  - {name: local, type: docker, settings: {runtime: 'my secret: abc'}}\n"
+	o := s.run()
+	o.expect(Problem, "backend local", "settings.runtime is not the name of a runtime")
+	if strings.Contains(o.text, "secret") {
+		t.Errorf("Expected the value not to be printed, got:\n%s", o.text)
+	}
+}
+
+func TestFirecracker(t *testing.T) {
+	s := newSetup(t)
+	kernel := s.write(filepath.Join(s.home, "vmlinux"), "", 0o600)
+	s.backends = "  - {name: local, type: firecracker, settings: {kernel: " + kernel + "}}\n"
+	called := filepath.Join(s.home, "called")
+	s.tool("firecracker", "echo Firecracker v1.13.0")
+	for _, name := range []string{"sysctl", "iptables", "ssh-keygen"} {
+		s.tool(name, "echo "+name+" >>"+called)
+	}
+	if err := os.MkdirAll(filepath.Join(s.home, ".local/share/arvm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.run()
+	before := snapshot(t, s.home)
+	o := s.check()
+	expectSame(t, before, snapshot(t, s.home))
+	o.expect(OK, "Firecracker files", ".local/share/arvm/firecracker, which arvm creates")
+	o.only("backend local")
+	if os.Geteuid() != 0 {
+		o.expect(Problem, "backend local", "firecracker.md#host-requirements")
+	}
+
+	s.tool("firecracker", "exit 1")
+	s.check().expect(Problem, "backend local", "firecracker not available: exit status 1")
+
+	// The server creates another directory with its parents
+	dir := filepath.Join(s.home, "a/b")
+	s.backends = "  - {name: local, type: firecracker, settings: {kernel: " + kernel + ", data_dir: " + dir + "}}\n"
+	s.run().expect(OK, "Firecracker files", dir)
+	if os.Geteuid() != 0 {
+		s.write(filepath.Join(dir, "images", "x"), "", 0o600)
+		s.chmod(filepath.Join(dir, "images"), 0o500)
+		s.check().expect(Problem, "Firecracker files", filepath.Join(dir, "images"))
+	}
+}
+
+func TestOrbstackVersion(t *testing.T) {
+	const limits = ", memory_mb: 4096"
+	for _, tt := range []struct {
+		version, settings, limits string
+		want                      Status
+		parts                     []string
+	}{
+		{"Version: 2.1.1 (2010100)", "", "", Problem, []string{"2.1.1", "2.1.2 or later", "orb update"}},
+		{"Version: 2.1.1 (2010100)", ", settings: {isolated: 'false'}", "", OK, nil},
+		{"Version: 2.1.2 (2010200)", "", "", OK, nil},
+		{"Version: 2.1.2 (2010200)", "", limits, Problem, []string{"memory_mb", "2.2.0 or later"}},
+		{"Version: 2.1.2 (2010200)", ", settings: {isolated: 'false'}", limits, Problem, []string{"2.2.0 or later"}},
+		{"Version: 2.2.0 (2020000)", "", limits, OK, []string{"2.2.0"}},
+		{"Version: 10.0.0 (2020000)", "", limits, OK, []string{"10.0.0"}},
+		{"unknown", "", limits, Skipped, nil},
+	} {
+		s := newSetup(t)
+		s.backends = "  - {name: local, type: orbstack" + tt.settings + "}\n"
+		s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x" + tt.limits + "}}\n"
+		s.tool("orb", "echo '"+tt.version+"'")
+		o := s.run()
+		o.expect(tt.want, "Orbstack version", tt.parts...)
+		o.only("Orbstack version")
+	}
+
+	// The limits of pools on another backend do not count
+	s := newSetup(t)
+	s.backends = "  - {name: local, type: orbstack}\n  - {name: other, type: docker}\n"
+	s.pools = "  - {name: p1, backend: other, labels: [linux], instance: {image: x, memory_mb: 4096}}\n"
+	s.tool("orb", "echo 'Version: 2.1.2 (2010200)'")
+	s.run().only()
+
+	s = newSetup(t)
+	s.backends = "  - {name: local, type: orbstack}\n"
+	o := s.run()
+	o.expect(Problem, "backend local", "Install orb")
+	o.expect(Skipped, "Orbstack version", `"backend local"`)
+}
+
+// assertions returns what pmset -g assertions prints while caffeinate runs a
+// program.
+func assertions(kind, program string, pid int) string {
+	return "Assertion status system-wide:\n   PreventUserIdleSystemSleep     1\nListed by owning process:\n" +
+		"   pid 1265(Amphetamine): [0x00000b2600018c91] 573:54:04 PreventUserIdleSystemSleep named: \"x\"  \n" +
+		"   pid 39458(caffeinate): [0x001f919b0001a5f6] 00:00:01 " + kind + " named: \"caffeinate command-line tool\"  \n" +
+		"\tDetails: caffeinate asserting on behalf of '" + program + "' (pid " + strconv.Itoa(pid) + ")\n" +
+		"\tLocalized=THE CAFFEINATE TOOL IS PREVENTING SLEEP.\n"
+}
+
+func TestSleep(t *testing.T) {
+	const system = "PreventUserIdleSystemSleep"
+	for _, tt := range []struct {
+		name, settings, assertions string
+		want                       Status
+		part                       string
+	}{
+		{"sleeps", " sleep                1", "", Warning, "after 1 minute"},
+		{"prevented by others", " sleep                10 (sleep prevented by powerd)", "", Warning, "after 10 minutes"},
+		{"disabled", " SleepDisabled\t\t1\nCurrently in use:\n sleep                1", "", OK, ""},
+		{"not disabled", " SleepDisabled\t\t0\nCurrently in use:\n sleep                1", "", Warning, "caffeinate -i arvm serve"},
+		{"never", " sleep                0", "", OK, ""},
+		{"other settings", " Sleep On Power Button 1\n disksleep            10\n displaysleep         5\n sleep                0", "", OK, ""},
+		{"caffeinate for arvm", " sleep 1", assertions(system, "/opt/homebrew/opt/actions-runner-vm/bin/arvm", 7), OK, "caffeinate"},
+		{"caffeinate for arvm in PATH", " sleep 1", assertions(system, "arvm", 7), OK, "caffeinate"},
+		{"caffeinate for another program", " sleep 1", assertions(system, "make", 7), Warning, ""},
+		{"caffeinate for the display", " sleep 1", assertions("PreventUserIdleDisplaySleep", "arvm", 7), Warning, ""},
+		{"caffeinate for these checks", " sleep 1", assertions(system, "arvm", os.Getpid()), Warning, ""},
+		{"details of another program", " sleep 1", strings.ReplaceAll(assertions(system, "arvm", 7), "(caffeinate)", "(other)"), Warning, ""},
+		{"unknown", "nothing", "", Skipped, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSetup(t)
+			s.opts.GOOS = "darwin"
+			settings := s.write(filepath.Join(s.home, "settings"), tt.settings+"\n", 0o600)
+			listed := s.write(filepath.Join(s.home, "assertions"), tt.assertions, 0o600)
+			s.tool("pmset", `if [ "$*" = "-g" ]; then /bin/cat `+settings+`; else /bin/cat `+listed+`; fi`)
+			o := s.run()
+			o.expect(tt.want, "sleep", tt.part)
+			o.only("sleep")
+		})
+	}
+}
+
+func TestSleep_Linux(t *testing.T) {
+	if o := newSetup(t).run(); len(o.find("sleep")) != 0 {
+		t.Errorf("Expected no line on Linux, got:\n%s", o.text)
+	}
+}
+
+// Nothing stays behind if the checks are stopped or a command keeps running.
+func TestRun_DeletesTemporaryFiles(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		s := newSetup(t)
+		t.Setenv("INCUS_CONF", "")
+		tmp := t.TempDir()
+		t.Setenv("TMPDIR", tmp)
+		started := filepath.Join(s.bin, "started")
+		s.backends = "  - {name: local, type: incus-vm}\n"
+		s.tool("incus", "/bin/sleep 20 &\necho x >"+started+"\nexec /bin/sleep 20")
+		ctx, cancel := context.WithCancel(t.Context())
+		if stopped {
+			go func() {
+				defer cancel()
+				for ctx.Err() == nil {
+					if _, err := os.Stat(started); err == nil {
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+		} else {
+			s.opts.Limit = 2 * time.Second
+		}
+		s.configure()
+		_, err := Run(ctx, s.options(io.Discard))
+		cancel()
+		if stopped != errors.Is(err, errStopped) {
+			t.Errorf("Expected an error only if the checks were stopped, got %v", err)
+		}
+		if _, err := os.Stat(started); err != nil {
+			t.Errorf("Expected incus to run, got %v", err)
+		}
+		if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+			t.Errorf("Expected nothing to be left (stopped: %v), got %v, %v", stopped, left, err)
+		}
+	}
+}

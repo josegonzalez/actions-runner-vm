@@ -32,6 +32,7 @@ const (
 type Coordinator struct {
 	backends        map[string]types.Backend
 	maintainers     []maintainer
+	checkers        map[string]checker
 	log             *logging.Logger
 	initializeLimit time.Duration
 
@@ -54,11 +55,18 @@ type maintainer interface {
 	Maintain(ctx context.Context)
 }
 
+// checker is a backend whose Initialize changes the host or says too little.
+type checker interface {
+	// Check looks for reasons why Initialize would fail, and changes nothing.
+	Check(ctx context.Context) error
+}
+
 // NewCoordinator creates a new backend coordinator. The operations on its
 // backends are counted in m.
 func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *logging.Logger) (*Coordinator, error) {
 	c := &Coordinator{
 		backends:        make(map[string]types.Backend),
+		checkers:        make(map[string]checker),
 		log:             log,
 		initializeLimit: initializeLimit,
 		states:          make(map[string]state),
@@ -81,6 +89,9 @@ func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *log
 		// Instrument hides methods that are not in types.Backend
 		if mt, ok := backend.(maintainer); ok {
 			c.maintainers = append(c.maintainers, mt)
+		}
+		if ck, ok := backend.(checker); ok {
+			c.checkers[cfg.Name] = ck
 		}
 		c.backends[cfg.Name] = Instrument(backend, m)
 	}
@@ -138,6 +149,19 @@ func (c *Coordinator) Initialize(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Check returns an error if a backend cannot be initialized, without changing
+// anything. Only a backend with a check of its own can still fail afterwards.
+func (c *Coordinator) Check(ctx context.Context, name string) error {
+	if ck, ok := c.checkers[name]; ok {
+		return ck.Check(ctx)
+	}
+	backend, err := c.Get(name)
+	if err != nil {
+		return err
+	}
+	return backend.Initialize(ctx)
 }
 
 // initialize makes one attempt to initialize a backend.

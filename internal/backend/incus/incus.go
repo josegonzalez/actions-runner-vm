@@ -4,9 +4,13 @@ package incus
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -95,6 +99,44 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	}
 	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("Incus initialized")
 	return nil
+}
+
+// Check is Initialize, but keeps the client from creating its configuration.
+func (b *Backend) Check(ctx context.Context) error {
+	env, remove := withoutConfig()
+	defer remove()
+	command := func(ctx context.Context, args ...string) *exec.Cmd {
+		cmd := b.incusCmd(ctx, args...)
+		cmd.Env = env
+		return cmd
+	}
+	if err := lxc.CheckAccess(ctx, command, b.remote, b.project); err != nil {
+		return fmt.Errorf("incus not available: %w", err)
+	}
+	return nil
+}
+
+// withoutConfig returns an environment in which the client does not create a
+// configuration for a user that has none, and a function that cleans up.
+func withoutConfig() (env []string, remove func()) {
+	env, remove = os.Environ(), func() {}
+	dir := os.Getenv("INCUS_CONF")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return env, remove
+		}
+		dir = filepath.Join(home, ".config", "incus")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config.yml")); !errors.Is(err, fs.ErrNotExist) {
+		return env, remove
+	}
+	tmp, err := os.MkdirTemp("", "arvm-incus-")
+	if err != nil {
+		return env, remove
+	}
+	// The client keeps its cache in the home directory
+	return append(env, "HOME="+tmp, "INCUS_CONF="+tmp), func() { _ = os.RemoveAll(tmp) }
 }
 
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {

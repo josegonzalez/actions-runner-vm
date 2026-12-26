@@ -250,11 +250,28 @@ func (c *Client) runnerPath(id int64) string {
 // confirmGone finds out what a 404 for a runner or job means. Gitea also sends
 // one if the token may not see the scope or repository, for example because its
 // user was removed from it. The list that the runner or job would be in needs
-// the same access, so only if that works the error is ErrNotFound. field is the
-// name of the list in the answer, of which only the start is read, since its
-// entries can be of any size.
+// the same access, so only if that works the error is ErrNotFound.
 func (c *Client) confirmGone(ctx context.Context, listPath, field string, secrets ...string) error {
-	err := c.api(ctx, http.MethodGet, listPath+"?limit=1", http.StatusOK, func(r *answerReader) error {
+	if err := c.canList(ctx, listPath, field, secrets...); err != nil {
+		return fmt.Errorf("cannot tell whether it exists: %w", err)
+	}
+	return ErrNotFound
+}
+
+// CheckAccess returns an error if the token cannot list the runners of the scope.
+// It changes nothing, so it cannot tell whether the token may create runners.
+func (c *Client) CheckAccess(ctx context.Context) error {
+	if err := c.canList(ctx, c.scopePath+"/runners", "runners"); err != nil {
+		return fmt.Errorf("failed to list the runners of gitea.scope: %w", err)
+	}
+	return nil
+}
+
+// canList returns an error if a list of the API cannot be read. field is its name
+// in the answer, of which only the start is read, since the entries can be of any
+// size.
+func (c *Client) canList(ctx context.Context, path, field string, secrets ...string) error {
+	return c.api(ctx, http.MethodGet, path+"?limit=1", http.StatusOK, func(r *answerReader) error {
 		r.left = maxAnswerSize
 		dec := json.NewDecoder(r)
 		for _, want := range []json.Token{json.Delim('{'), field, json.Delim('[')} {
@@ -264,10 +281,6 @@ func (c *Client) confirmGone(ctx context.Context, listPath, field string, secret
 		}
 		return nil
 	}, secrets...)
-	if err != nil {
-		return fmt.Errorf("cannot tell whether it exists: %w", err)
-	}
-	return ErrNotFound
 }
 
 // api sends a request to Gitea's API with the access token.

@@ -33,6 +33,14 @@ Check that it is running:
 sudo systemctl status arvm
 ```
 
+If it is not, or if jobs stay queued, [check the setup](command-reference.md#check-the-setup) as the user of the service:
+
+```bash
+sudo -H -u arvm /usr/local/bin/arvm doctor --config /etc/arvm/config.yaml
+```
+
+With the [Firecracker drop-in](firecracker.md#running-under-systemd), the service runs as root, so leave out `-u arvm`. The command runs outside the service. It does not see the service's restrictions, such as `PrivateDevices`, which hides `/dev/kvm`, or another `PATH` or proxy setting.
+
 ## Give the service access to a backend
 
 The `arvm` user needs permission to use the backend's command line tool, which your own user may already have. Without it, arvm exits at startup with `failed to initialize backends`, and systemd starts it again. If another backend works, arvm [starts without this one](multiple-hosts.md#hosts-that-are-down) and logs an error.

@@ -346,3 +346,45 @@ func TestWarnIgnoredSettings(t *testing.T) {
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
+
+// checkedBackend has a check of its own, since its Initialize changes the host.
+type checkedBackend struct {
+	types.Backend
+	initialized, checked int
+	err                  error
+}
+
+func (b *checkedBackend) Initialize(context.Context) error { b.initialized++; return nil }
+func (b *checkedBackend) Check(context.Context) error      { b.checked++; return b.err }
+
+func TestCheck(t *testing.T) {
+	failed := errors.New("no")
+	own := &checkedBackend{err: failed}
+	plain := &checkedBackend{}
+	c := &Coordinator{
+		backends: map[string]types.Backend{"own": own, "plain": plain},
+		checkers: map[string]checker{"own": own},
+		log:      logging.New("error"),
+	}
+	if err := c.Check(t.Context(), "own"); !errors.Is(err, failed) || own.checked != 1 || own.initialized != 0 {
+		t.Errorf("Expected only the check of the backend, got %v and %+v", err, own)
+	}
+	if err := c.Check(t.Context(), "plain"); err != nil || plain.initialized != 1 {
+		t.Errorf("Expected the backend to be initialized, got %v and %+v", err, plain)
+	}
+	if err := c.Check(t.Context(), "other"); !errors.Is(err, types.ErrBackendNotFound) {
+		t.Errorf("Expected an unknown backend, got %v", err)
+	}
+
+	// These have a check of their own
+	c, err := NewCoordinator([]config.BackendConfig{
+		{Name: "a", Type: "firecracker", Settings: map[string]string{"kernel": "/k", "data_dir": t.TempDir()}},
+		{Name: "b", Type: "incus-vm"}, {Name: "c", Type: "incus-container"},
+	}, metrics.New(), logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.checkers) != 3 {
+		t.Errorf("Expected 3 backends with a check, got %v", c.checkers)
+	}
+}

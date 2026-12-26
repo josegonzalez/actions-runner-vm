@@ -99,7 +99,7 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkInterruptedRestore(path); err != nil {
+	if err := CheckInterruptedRestore(path); err != nil {
 		return nil, errors.Join(err, lock.Release())
 	}
 	s, err := New(path)
@@ -118,7 +118,7 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 // to a server. Like NewLocked, it does not create a database if a restore may not
 // have finished.
 func NewUnlocked(path string) (*Store, error) {
-	if err := checkInterruptedRestore(path); err != nil {
+	if err := CheckInterruptedRestore(path); err != nil {
 		return nil, err
 	}
 	return New(path)
