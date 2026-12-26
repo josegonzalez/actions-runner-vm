@@ -168,6 +168,16 @@ func (p PoolConfig) IsEnabled() bool {
 	return p.Enabled == nil || *p.Enabled
 }
 
+// Users that run jobs.
+const (
+	DefaultUser = "runner"
+	RootUser    = "root"
+)
+
+// userPattern has the names that every distribution accepts for a user. Scripts and
+// /etc/sudoers.d get them.
+var userPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
 // InstanceConfig defines instance specifications.
 type InstanceConfig struct {
 	// Image to create instances from. Its format depends on the backend
@@ -186,6 +196,9 @@ type InstanceConfig struct {
 	// Path of a script that runs as root in each runner, or in the base it is cloned
 	// from, after Docker and the runner are installed. For container images and tools
 	SetupScript string `yaml:"setup_script" toml:"setup_script" json:"setup_script"`
+	// User that runs jobs, with sudo and access to Docker. arvm creates it if needed.
+	// With root, jobs run as root
+	User string `yaml:"user" toml:"user" json:"user" jsonschema:"default=runner,pattern=^[a-z_][a-z0-9_-]*$,maxLength=32,example=runner"`
 	// Install Docker in the instance
 	Nested bool `yaml:"nested" toml:"nested" json:"nested" jsonschema:"default=false"`
 }
@@ -338,6 +351,9 @@ func (c *Config) setDefaults() {
 		if c.Pools[i].MaxRunners == 0 {
 			c.Pools[i].MaxRunners = 10
 		}
+		if c.Pools[i].Instance.User == "" {
+			c.Pools[i].Instance.User = DefaultUser
+		}
 	}
 	for i := range c.Backends {
 		b := &c.Backends[i]
@@ -433,6 +449,9 @@ func (c *Config) Validate() error {
 		}
 		if p.Instance.Image == "" {
 			return fmt.Errorf("pool %q must have an instance.image", p.Name)
+		}
+		if u := p.Instance.User; u != "" && !userPattern.MatchString(u) {
+			return fmt.Errorf("pool %q must have an instance.user of at most 32 lowercase letters, digits, _ and -, which starts with a letter or _", p.Name)
 		}
 		if err := c.validatePoolProvider(p); err != nil {
 			return err

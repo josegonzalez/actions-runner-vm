@@ -970,7 +970,7 @@ func TestGitea_RegistrationAtLimit(t *testing.T) {
 	gt.m.wg.Wait()
 	<-registered
 	gt.want(id, StateFailed, false)
-	if gt.g.has(42) || len(gt.b.execs) != 1 {
+	if gt.g.has(42) || len(gt.b.execs) != 3 {
 		t.Error("Expected the runner to be removed from Gitea without being started")
 	}
 }

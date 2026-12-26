@@ -452,7 +452,7 @@ func (m *Manager) CreateRunner(ctx context.Context, poolName string, jit types.J
 func (m *Manager) setupFailed(ctx context.Context, id string, cause error) bool {
 	message := cleanOutput(cause.Error(), m.secrets(id)...)
 	if ctx.Err() != nil {
-		m.log.Info().Str("error", message).Str("runner", id).Msg("Setting up a runner was interrupted")
+		m.log.Info().Str("error", shorten(message)).Str("runner", id).Msg("Setting up a runner was interrupted")
 		return false
 	}
 
@@ -489,7 +489,7 @@ func (m *Manager) setupFailed(ctx context.Context, id string, cause error) bool 
 	works := idle || m.settingUp[id]
 	m.mu.Unlock()
 	if works {
-		m.log.Warn().Str("error", message).Str("runner", id).Msg("Setting up a runner failed after it was started")
+		m.log.Warn().Str("error", shorten(message)).Str("runner", id).Msg("Setting up a runner failed after it was started")
 	}
 	return works
 }
@@ -621,7 +621,7 @@ func (m *Manager) limitError(ctx, limited context.Context, limit time.Duration, 
 	if err == nil || ctx.Err() != nil || !errors.Is(limited.Err(), context.DeadlineExceeded) {
 		return err
 	}
-	m.log.Warn().Str("error", cleanOutput(err.Error(), append(m.secrets(id), secrets...)...)).Str("runner", id).Stringer("limit", limit).
+	m.log.Warn().Str("error", shorten(cleanOutput(err.Error(), append(m.secrets(id), secrets...)...))).Str("runner", id).Stringer("limit", limit).
 		Msg("Stopped a step at its time limit")
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("took longer than %s", limit)
@@ -640,6 +640,7 @@ func instanceSpec(name string, p config.PoolConfig) types.InstanceSpec {
 		DiskGB:      p.Instance.DiskGB,
 		UserData:    p.Instance.UserData,
 		SetupScript: p.Instance.SetupScript,
+		User:        p.Instance.User,
 		Nested:      p.Instance.Nested,
 	}
 }
@@ -719,10 +720,11 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	}
 
 	// Only GitHub's runner reads the file
-	var startArgs []string
+	var info string
 	if m.jobLogDetails && p.Provider != config.ProviderGitea {
-		startArgs = []string{setupInfo(p.Name, b.Type(), p.Instance.Image)}
+		info = setupInfo(p.Name, b.Type(), p.Instance.Image)
 	}
+	startArgs := withUser(info, p.Instance.User)
 
 	// Register last, since GitHub expects the runner to connect soon after
 	register := func(ctx context.Context) (*types.JITConfig, error) { return jit(ctx, name) }
@@ -763,7 +765,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 // clone, and runs the setup script of its pool. limit adds the time limit to an error.
 func (m *Manager) prepareInstance(ctx context.Context, b types.Backend, instanceID, id string, sw software, cfg config.InstanceConfig, limit func(error) error) error {
 	logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
-	if err := m.installRunner(ctx, b, instanceID, sw, cfg.Nested, false, logOutput); err != nil {
+	if err := m.installRunner(ctx, b, instanceID, sw, cfg.User, cfg.Nested, false, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", limit(err))
 	}
 	// Docker may still be starting. Containers have waited for it already if their
@@ -777,10 +779,12 @@ func (m *Manager) prepareInstance(ctx context.Context, b types.Backend, instance
 	if err != nil {
 		return fmt.Errorf("failed to read setup_script: %w", err)
 	}
-	if script == nil {
-		return nil
+	if script != nil {
+		if err := m.runSetupScript(ctx, b, instanceID, script, logOutput); err != nil {
+			return limit(err)
+		}
 	}
-	return limit(m.runSetupScript(ctx, b, instanceID, script, logOutput))
+	return limit(m.giveToUser(ctx, b, instanceID, cfg.User, sw, logOutput))
 }
 
 // saveRegistration saves the ID that a new runner has at its provider. It returns
@@ -857,11 +861,12 @@ rm -f "$INSTALLER"
 // already has if it is complete and has exactly that version, and replaces any
 // other one. If its second argument is "strict", it fails when the packages that
 // the runner needs cannot be installed. Otherwise the image may have them, so only
-// a runner that does not start is an error. Errors begin with their reason, and only
+// a runner that does not start is an error. Its third argument is the user that runs the
+// jobs, in whose home the runner is. Without one, that is root. Errors begin with their reason, and only
 // the output that belongs to it is on stderr.
 const installScript = `#!/bin/bash
 set -e
-RUNNER_VERSION="$1"
+` + findUserScript + `RUNNER_VERSION="$1"
 case "$(uname -m)" in
   x86_64) RUNNER_ARCH=x64 ;;
   aarch64|arm64) RUNNER_ARCH=arm64 ;;
@@ -869,8 +874,7 @@ case "$(uname -m)" in
   *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 RUNNER_TARBALL="actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
-cd /home/runner 2>/dev/null || cd /root
-if ! OUTPUT="$({ mkdir -p actions-runner && cd actions-runner; } 2>&1)"; then
+` + installDirScript + `if ! OUTPUT="$({ mkdir -p actions-runner && cd actions-runner; } 2>&1)"; then
   echo "could not create the directory $PWD/actions-runner: $OUTPUT" >&2
   exit 1
 fi
@@ -893,7 +897,7 @@ if [ -e bin/Runner.Listener ]; then
 fi
 curl -fsSL -o "${RUNNER_TARBALL}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
 rm -rf bin externals
-tar xzf "./${RUNNER_TARBALL}"
+tar xzf "./${RUNNER_TARBALL}" --no-same-owner
 PACKAGES=installed
 PACKAGES_OUTPUT="$(./bin/installdependencies.sh 2>&1)" || PACKAGES=missing
 if [ "$PACKAGES" = missing ] && [ "$2" = strict ]; then
@@ -910,7 +914,7 @@ fi
 // installRunner installs what a runner needs in an instance. logOutput gets the
 // output of each script. strict is for bases, whose clones would all lack the
 // packages that could not be installed.
-func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, sw software, nested, strict bool, logOutput func(output string)) error {
+func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, sw software, user string, nested, strict bool, logOutput func(output string)) error {
 	// Install Docker for nested containers
 	if nested {
 		if err := m.runSetup(ctx, b, instanceID, "docker install script", []string{"bash", "-c", dockerInstallScript}, logOutput); err != nil {
@@ -918,11 +922,22 @@ func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID
 		}
 	}
 
-	// Download and install runner
-	cmd := []string{"bash", "-c", sw.install, "install", sw.version}
-	if strict {
-		cmd = append(cmd, "strict")
+	if user != config.RootUser {
+		cmd := []string{"bash", "-c", userScript, "user", user}
+		if nested {
+			cmd = append(cmd, "nested")
+		}
+		if err := m.runSetup(ctx, b, instanceID, "user script", cmd, logOutput); err != nil {
+			return err
+		}
 	}
+
+	// Download and install runner
+	mode := ""
+	if strict {
+		mode = "strict"
+	}
+	cmd := append([]string{"bash", "-c", sw.install, "install", sw.version}, withUser(mode, user)...)
 	return m.runSetup(ctx, b, instanceID, "install script", cmd, logOutput)
 }
 
@@ -949,8 +964,9 @@ const runnerLogPath = "/var/log/arvm-runner.log"
 // startScript starts the runner in the background. It reads the JIT config from
 // stdin to keep it out of process arguments. The runner's output goes to a file
 // so that exec transports such as SSH return instead of waiting on the runner.
-// The runner also starts if that file cannot be written. If the script has an
-// argument, it is written to .setup_info, which the runner prints in the log of its
+// The runner also starts if that file cannot be written. Its second argument is the user
+// that runs the runner, or root without one. Root opens the log first. If the first
+// argument is not empty, it is written to .setup_info, which the runner prints in the log of its
 // job. The runner starts without that too. It gets the variables of /etc/environment last,
 // so that they do not change those of the script, and /opt/hostedtoolcache as its tool
 // cache unless something else was chosen, also with the runner's own .env file. It prefers the files of a migrated registration
@@ -959,20 +975,31 @@ const startScript = `#!/bin/bash
 set -e
 read -r ACTIONS_RUNNER_INPUT_JITCONFIG
 export ACTIONS_RUNNER_INPUT_JITCONFIG
-export RUNNER_ALLOW_RUNASROOT=1
-RUNNER_LOG=` + runnerLogPath + `
+` + startUserScript + `RUNNER_LOG=` + runnerLogPath + `
 { : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
-cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
+if [ -n "$ARVM_USER" ]; then
+  cd "$ARVM_HOME/actions-runner"
+else
+  export RUNNER_ALLOW_RUNASROOT=1
+  cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
+fi
 rm -rf .runner_migrated .credentials_migrated
+# The runner writes its private key into this file and keeps the mode, so that others
+# cannot read it if they can enter the home. Actions runner 2.339.1 only accepts it for
+# this file. The other files that it writes have to be valid or missing when it starts.
+# If this fails, the runner cannot write the file either, and says so in its log
+{ rm -f .credentials_rsaparams && (umask 077; : >.credentials_rsaparams) &&
+  { [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" .credentials_rsaparams; }; } 2>/dev/null || true
 if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
+  [ -z "$ARVM_USER" ] || [ ! -e .setup_info ] || chown "$ARVM_OWNER" .setup_info
 fi
 ` + environmentScript + `if [ -z "$ARVM_TOOL_CACHE" ] && [ ! -e _work/_tool ] &&
   ! grep -qE '^(RUNNER_TOOL_CACHE|RUNNER_TOOLSDIRECTORY|AGENT_TOOLSDIRECTORY)=' .env 2>/dev/null &&
-  mkdir -p /opt/hostedtoolcache 2>/dev/null; then
+  make_tool_cache; then
   ARVM_VARIABLES+=(RUNNER_TOOL_CACHE=/opt/hostedtoolcache)
 fi
-nohup env "${ARVM_VARIABLES[@]}" ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
+nohup "${ARVM_RUN[@]}" env "${ARVM_VARIABLES[@]}" ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
 // startRunner runs a start script. args are its arguments.

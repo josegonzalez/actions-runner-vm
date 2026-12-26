@@ -107,6 +107,7 @@ pools:
       disk_gb: 100
       # user_data: /etc/arvm/user-data.yaml  # cloud-init file, to install packages
       # setup_script: /etc/arvm/setup.sh  # to pull images and install tools, after Docker
+      # user: root  # jobs run as the user runner by default, with sudo
     max_runners: 10
     min_runners: 0
     ephemeral: true

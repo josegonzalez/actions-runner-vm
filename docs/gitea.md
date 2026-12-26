@@ -60,7 +60,7 @@ arvm reads the file at startup, so restart arvm after you replace the token.
 
 ## Who can run jobs
 
-Jobs run as root in their instance, and can reach whatever the instance can reach.
+Jobs can become root in their instance with `sudo`, and can reach whatever the instance can reach.
 
 - **Push access:** everyone who can push to a repository in the scope can run jobs, without approval. With `instance`, that includes everyone who can create a repository on the server. Use it only if you trust all users and nobody can register freely. Prefer the smallest scope.
 - **Pull requests from forks** run the workflow files of the pull request. Gitea asks for approval if the author cannot write to the repository's Actions, but no longer once a pull request of that author was merged there. Restricted users always need it. AGit pull requests count as ones from forks, and anyone who can read a repository can open them. Unlike GitHub, Gitea has no setting that asks for every outside contributor.
@@ -191,7 +191,7 @@ The [image requirements](backends.md#image-requirements) apply, with these diffe
 
 - **Tools:** `bash`, `curl`, `sha256sum` and `git` 2.34.1 or later. Many minimal images have no `git`. Install it in the image, or with [cloud-init](backends.md#installing-packages-with-cloud-init). `tar` is not needed to install the runner.
 - **Runner:** arvm downloads [gitea-runner](https://gitea.com/gitea/runner) from `dl.gitea.com` into each instance and checks its checksum. Set [`gitea.runner_version`](configuration.md#gitea) to use another version than the one that arvm ships with. It exists for amd64, arm64, armv7 and armv6.
-- **Runner in the image:** arvm downloads nothing if `gitea-runner/gitea-runner` in `/home/runner`, or in `/root` without that directory, already has the wanted version.
+- **Runner in the image:** arvm downloads nothing if `/home/runner/gitea-runner/gitea-runner` already has the wanted version. The directory is in the home of the [user that runs jobs](backends.md#the-user-that-runs-jobs). With `instance.user: root`, it is in `/root` if there is no `/home/runner`.
 - **Node.js:** actions written in JavaScript need it. gitea-runner downloads it from `nodejs.org` by default, and uses the `node` on the `PATH` if that fails.
 - **Actions:** jobs download the actions that they use from where Gitea's `[actions] DEFAULT_ACTIONS_URL` points, which is GitHub by default.
 - **Docker:** Docker actions and jobs with `container:` need Docker in the instance, so set [`instance.nested: true`](nested-containers.md).

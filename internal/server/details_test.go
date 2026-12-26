@@ -37,7 +37,7 @@ printf '%s\n' "$arg" >>'` + calls + `'
 		cfg.Global.JobLogDetails = details
 		cfg.Backends = []config.BackendConfig{{Name: "pi1", Type: "docker", Remote: "ssh://pi1.example.com"}}
 		cfg.Pools = []config.PoolConfig{{Name: "p1", Provider: config.ProviderGitHub, Backend: "pi1", MaxRunners: 1, Ephemeral: true,
-			Instance: config.InstanceConfig{Image: "pi1.example.com:5000/team/image:1"}}}
+			Instance: config.InstanceConfig{Image: "pi1.example.com:5000/team/image:1", User: config.RootUser}}}
 		srv, err := New(&cfg, valid.log)
 		if err != nil {
 			t.Fatal(err)

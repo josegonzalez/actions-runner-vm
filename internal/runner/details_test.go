@@ -40,15 +40,15 @@ func TestJobLogDetails(t *testing.T) {
 		details  bool
 		want     []string
 	}{
-		{"off", config.ProviderGitHub, false, []string{"bash", "-c", startScript}},
-		{"on", config.ProviderGitHub, true, []string{"bash", "-c", startScript, "start", `[{"detail":"Pool: test-pool\nImage: ubuntu:22.04","group":"arvm"}]`}},
-		{"on for Gitea", config.ProviderGitea, true, []string{"bash", "-c", giteaStartScript}},
+		{"off", config.ProviderGitHub, false, []string{"bash", "-c", startScript, "start", "", "runner"}},
+		{"on", config.ProviderGitHub, true, []string{"bash", "-c", startScript, "start", `[{"detail":"Pool: test-pool\nImage: ubuntu:22.04","group":"arvm"}]`, "runner"}},
+		{"on for Gitea", config.ProviderGitea, true, []string{"bash", "-c", giteaStartScript, "start", "", "runner"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			gt := newGiteaTest(t)
 			gt.usePool(tt.provider, 10)
 			p := gt.m.poolMgr.Get("test-pool").Config
-			p.Instance.Image = "ubuntu:22.04"
+			p.Instance.Image, p.Instance.User = "ubuntu:22.04", "runner"
 			m := NewManager(gt.s, typedBackends{gt.b, types.BackendDocker}, Providers{GitHub: gt.gh, Gitea: gt.g}, gt.m.poolMgr, Options{JobLogDetails: tt.details}, gt.m.log)
 			gt.add("r1", StatePending, false, 0)
 			if err := m.provisionRunner(context.Background(), "r1", "r1", m.bases.now(), p, fakeJIT); err != nil {

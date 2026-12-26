@@ -27,7 +27,8 @@ chmod 0700 "$DIR/setup"
 // environmentScript is a part of the start scripts. It sets ARVM_VARIABLES to the
 // variables that the runner gets from /etc/environment, and ARVM_TOOL_CACHE to the tool
 // cache that these or the instance choose. It executes and expands nothing in the file.
-// It skips the names that bash does not allow to change, and that of the JIT config.
+// It skips the names that bash does not allow to change, and that of the JIT config. The
+// variables of the user that runs the jobs come last, so that nothing replaces them.
 // The tool cache is looked up with sh, since bash runs the file in BASH_ENV first.
 // Directories in PATH are only added, since an image can have more than its file.
 const environmentScript = `read_environment() {
@@ -59,7 +60,16 @@ const environmentScript = `read_environment() {
   if [ -n "$MISSING" ]; then ARVM_VARIABLES+=("PATH=$MISSING$PATH"); fi
   ARVM_TOOL_CACHE="$(env "${ARVM_VARIABLES[@]}" sh -c 'printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}"')"
 }
+# The runner's user gets the tool cache if it does not exist yet
+make_tool_cache() {
+  [ ! -d /opt/hostedtoolcache ] || return 0
+  mkdir -p /opt/hostedtoolcache 2>/dev/null || return 1
+  [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" /opt/hostedtoolcache
+}
 read_environment
+if [ -n "$ARVM_USER" ]; then
+  ARVM_VARIABLES+=("HOME=$ARVM_HOME" "USER=$ARVM_USER" "LOGNAME=$ARVM_USER" "SHELL=${ARVM_SHELL:-/bin/sh}")
+fi
 `
 
 // errBaseFilesChanged means that a base would have other contents than its hash says.
@@ -121,7 +131,11 @@ func (m *Manager) runSetupScript(ctx context.Context, b types.Backend, instanceI
 		if ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("setup script took longer than %s%s", m.limits.setup, output)
 		}
-		return fmt.Errorf("setup script failed: %w%s", err, output)
+		if output != "" {
+			// limitError would replace the output together with the error that it wraps
+			return fmt.Errorf("setup script failed: %v%s", err, output)
+		}
+		return fmt.Errorf("setup script failed: %w", err)
 	}
 	if result.ExitCode != 0 {
 		// Many programs print their errors to stdout

@@ -287,14 +287,14 @@ func TestCreateRunnerPassesJITConfigOverStdin(t *testing.T) {
 	if r.State != StateIdle || r.GitHubRunnerID != 42 || r.InstanceID != r.Name {
 		t.Errorf("Unexpected runner: %+v", r)
 	}
-	if len(b.execs) != 2 {
-		t.Fatalf("Expected an install and a start command, got %d", len(b.execs))
+	if len(b.execs) != 4 {
+		t.Fatalf("Expected commands for the user, the runner, its owner and the start, got %d", len(b.execs))
 	}
-	if !slices.Contains(b.execs[0].cmd, "9.9.9") {
-		t.Errorf("Expected the runner version in %q", b.execs[0].cmd)
+	if !slices.Contains(b.execs[1].cmd, "9.9.9") {
+		t.Errorf("Expected the runner version in %q", b.execs[1].cmd)
 	}
-	if b.execs[1].stdin != "secret\n" {
-		t.Errorf("Expected the JIT config on stdin, got %q", b.execs[1].stdin)
+	if b.execs[3].stdin != "secret\n" {
+		t.Errorf("Expected the JIT config on stdin, got %q", b.execs[3].stdin)
 	}
 	for _, call := range b.execs {
 		if strings.Contains(strings.Join(call.cmd, " "), "secret") {

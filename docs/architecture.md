@@ -61,7 +61,7 @@ New scale sets always have the setting. If the warning also appears after a rest
 
 1. GitHub tells arvm how many jobs are assigned to a scale set.
 2. The dispatcher compares that number, plus the pools' `min_runners`, with the runners that exist. It creates the missing ones in the pool with the most free capacity, within `max_runners` and `max_concurrent_runners`.
-3. The runner manager creates an instance, waits until it is ready, and installs the Actions runner. Then it runs the pool's [setup script](backends.md#preparing-images-and-tools), if there is one. With [cloning](backends.md#cloning-runners-from-a-base), the instance is a clone of a base in which all of that was done once.
+3. The runner manager creates an instance, waits until it is ready, and installs the Actions runner for the [user that runs jobs](backends.md#the-user-that-runs-jobs). Then it runs the pool's [setup script](backends.md#preparing-images-and-tools), if there is one. With [cloning](backends.md#cloning-runners-from-a-base), the instance is a clone of a base in which all of that was done once.
 4. arvm registers the runner with a just-in-time configuration, which is valid for a single runner.
 5. arvm starts the runner and waits until GitHub says that it is [connected](#runners-that-do-not-connect).
 6. GitHub gives the job to any connected runner in the scale set. This may not be the one created for it.

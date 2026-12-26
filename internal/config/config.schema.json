@@ -794,6 +794,19 @@
                   "null"
                 ]
               },
+              "user": {
+                "maxLength": 32,
+                "pattern": "^$|^[a-z_][a-z0-9_-]*$",
+                "description": "User that runs jobs, with sudo and access to Docker. arvm creates it if needed. With root, jobs run as root.",
+                "default": "runner",
+                "examples": [
+                  "runner"
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "nested": {
                 "description": "Install Docker in the instance.",
                 "default": false,

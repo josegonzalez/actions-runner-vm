@@ -285,3 +285,21 @@ jobs:
 
       - name: Run integration tests
         run: ./it.test -test.v -test.run Integration -test.timeout 20m
+
+  user:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ARVM_IT_USER_IMAGE: arvm-user-test:latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build test image
+        run: docker build -t "$ARVM_IT_USER_IMAGE" internal/runner/testdata/user
+
+      - name: Run integration tests
+        run: go test -tags integration -run Integration -timeout 15m -v ./internal/runner/

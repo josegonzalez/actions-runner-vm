@@ -301,6 +301,7 @@ pools:
 | `instance.disk_gb` | Backend default | Disk size in GB. Docker ignores it. See [Resource limits](backends.md#resource-limits). |
 | `instance.user_data` | None | Path of a cloud-init file that sets up each runner, or the base it is cloned from. The image must contain cloud-init. Docker ignores it. See [Installing packages with cloud-init](backends.md#installing-packages-with-cloud-init). |
 | `instance.setup_script` | None | Path of a script that prepares container images and tools. arvm runs it as root in each runner, or in the base it is cloned from, after Docker and the runner are installed. Every job can read what it writes. See [Preparing images and tools](backends.md#preparing-images-and-tools). |
+| `instance.user` | `runner` | User that runs jobs, with `sudo` and access to Docker. arvm creates it if needed. With `root`, jobs run as root. At most 32 lowercase letters, digits, `_` and `-`, starting with a letter or `_`. See [The user that runs jobs](backends.md#the-user-that-runs-jobs). |
 | `instance.nested` | `false` | Install Docker in the instance. See [Nested containers](nested-containers.md). |
 
 arvm logs a warning at startup for each pool that sets an instance setting its backend ignores.

@@ -43,7 +43,7 @@ ARVM_IT_DOCKER_IMAGE=nestybox/ubuntu-jammy-systemd-docker \
 make test-integration
 ```
 
-`INTEGRATION_BACKENDS` limits which tests are built and run. The name for Gitea is `gitea`.
+`INTEGRATION_BACKENDS` limits which tests are built and run. The name for Gitea is `gitea`, and `user` is for the [user that runs jobs](#the-user-that-runs-jobs).
 
 ### Firecracker
 
@@ -100,6 +100,15 @@ make test-integration INTEGRATION_BACKENDS=gitea
 ```
 
 The test publishes Gitea on a free port of the gateway of Docker's default bridge, so that the instances reach it at the same address as arvm. It removes the containers `arvm-it-server` and `arvm-it-gitea-*` at the start and at the end.
+
+### The user that runs jobs
+
+This test runs the scripts that prepare an instance in containers, since they need root and real users. Some of the containers install packages, so it needs the internet:
+
+```bash
+docker build -t arvm-user-test internal/runner/testdata/user
+ARVM_IT_USER_IMAGE=arvm-user-test make test-integration INTEGRATION_BACKENDS=user
+```
 
 ## Configuration schema
 

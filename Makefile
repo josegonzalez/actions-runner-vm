@@ -43,11 +43,11 @@ test:
 	go test -race -cover ./...
 
 # Creates real instances; tests skip unless their ARVM_FC_* or ARVM_IT_* variables are set
-INTEGRATION_BACKENDS := docker firecracker gitea incus lxd
+INTEGRATION_BACKENDS := docker firecracker gitea incus lxd user
 test-integration:
 	@mkdir -p $(BUILD_DIR)/integration
 	@for pkg in $(INTEGRATION_BACKENDS); do \
-		case $$pkg in gitea) dir=server ;; *) dir=backend/$$pkg ;; esac; \
+		case $$pkg in gitea) dir=server ;; user) dir=runner ;; *) dir=backend/$$pkg ;; esac; \
 		go test -c -tags integration -o $(BUILD_DIR)/integration/$$pkg.test ./internal/$$dir/ || exit 1; \
 		sudo -E env "PATH=$$PATH" $(BUILD_DIR)/integration/$$pkg.test -test.v -test.run Integration -test.timeout 30m || exit 1; \
 	done

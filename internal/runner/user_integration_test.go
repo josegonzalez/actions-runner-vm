@@ -1,0 +1,306 @@
+//go:build integration
+
+package runner
+
+// The scripts that prepare an instance need root and real users, so this test runs them
+// in containers. It needs a Docker daemon, access to the internet and one image:
+//
+//	ARVM_IT_USER_IMAGE  image of most instances, see testdata/user/Dockerfile
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+// Images without sudo. That of Fedora has no setpriv either.
+const (
+	itPlainImage  = "ubuntu:24.04"
+	itFedoraImage = "fedora:43"
+)
+
+// itContainer is a backend with one instance, which is a container.
+type itContainer struct {
+	types.Backend
+	name string
+	exec []string // Options
+}
+
+func (c itContainer) Type() types.BackendType { return types.BackendDocker }
+
+func (c itContainer) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
+	var stdout, stderr strings.Builder
+	command := exec.CommandContext(ctx, "docker", append(append([]string{"exec", "-i"}, c.exec...), append([]string{id}, cmd...)...)...)
+	command.Stdin, command.Stdout, command.Stderr = stdin, &stdout, &stderr
+	err := command.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return nil, err
+	}
+	return &types.ExecResult{ExitCode: command.ProcessState.ExitCode(), Stdout: stdout.String(), Stderr: stderr.String()}, nil
+}
+
+// sh runs a script as root and returns its output.
+func (c itContainer) sh(t *testing.T, script string) string {
+	t.Helper()
+	c.exec = []string{"--user", "0"}
+	result, err := c.Exec(t.Context(), c.name, []string{"bash", "-c", script}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ExitCode != 0 {
+		t.Fatalf("%s failed with exit code %d: %s%s", script, result.ExitCode, result.Stdout, result.Stderr)
+	}
+	return strings.TrimSpace(result.Stdout)
+}
+
+// itPrepare adds a runner that can be downloaded, whose files belong to the ID 1001 as in
+// GitHub's archive. curl stands in for the network. The runner writes down what a job can
+// find out about its user.
+const itPrepare = `set -e
+mkdir -p /srv/new/bin /srv/new/externals/node24/bin /srv/hooks
+cd /srv/new
+cat >run.sh <<'EOF'
+#!/bin/bash
+{
+  id -un
+  id -nG
+  echo "$HOME $USER $LOGNAME $SHELL"
+  echo "session=$XDG_RUNTIME_DIR,$DBUS_SESSION_BUS_ADDRESS"
+  echo "root=$RUNNER_ALLOW_RUNASROOT X=$X jit=$ACTIONS_RUNNER_INPUT_JITCONFIG"
+  sudo -n id -u
+  mkdir -p _diag _work && touch _diag/a _work/a own && echo runner directory
+  mkdir -p /opt/hostedtoolcache/tool && echo tool cache
+  touch "$HOME/new" && echo home
+  echo key >.credentials_rsaparams && echo credentials
+  cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -c 'jit[s]ecret'
+} >/tmp/report.new 2>&1
+echo a line
+mv /tmp/report.new /tmp/report
+EOF
+printf '#!/bin/sh\necho 9.9.9\n' >bin/Runner.Listener
+printf '#!/bin/sh\n' >bin/installdependencies.sh
+printf '#!/bin/sh\n' >bin/Runner.Worker
+printf '#!/bin/sh\n' >externals/node24/bin/node
+touch run-helper.sh.template
+chmod -R 0755 .
+chown -R 1001:1001 .
+tar czf /srv/runner.tar.gz .
+cat >/usr/local/bin/curl <<'EOF'
+#!/bin/bash
+echo download >>/srv/downloads
+cp /srv/runner.tar.gz "$3"
+EOF
+chmod 0755 /usr/local/bin/curl
+touch /srv/downloads
+`
+
+// itGitea adds gitea-runner to the image, which reads and changes its registration.
+const itGitea = `mkdir -p /home/runner/gitea-runner && cd /home/runner/gitea-runner
+{ printf '#!/bin/bash\nif [ "$1" = --version ]; then echo gitea-runner version v9.9.9; exit; fi\n[ "$(cat .runner)" = jitsecret ] && echo >>.runner && export ACTIONS_RUNNER_INPUT_JITCONFIG=jitsecret\n'; tail -n +2 /srv/new/run.sh; } >gitea-runner
+chmod 0755 gitea-runner`
+
+// itOpenHome adds a runner to the image in a home that others can enter, as in Debian 12.
+// itReadKey reads the key of the runner as such a user, and then as root.
+const (
+	itOpenHome = "useradd -m other; useradd -m -s /bin/bash -u 1500 runner; chmod 0755 /home/runner; touch /srv/target; cp -a /srv/new /home/runner/actions-runner; cd /home/runner/actions-runner; "
+	itReadKey  = `cd /home/runner/actions-runner; stat -c '%a %U' .credentials_rsaparams
+as_other() { setpriv --reuid=other --regid=other --clear-groups "$@"; }
+as_other cat run.sh >/dev/null && echo has access
+! as_other cat .credentials_rsaparams 2>/dev/null
+cat .credentials_rsaparams; wc -c </srv/target`
+)
+
+// itReport is what the runner writes down if it works. groups are those of the
+// user, and x is a variable.
+func itReport(user, home, groups, x string) string {
+	return strings.Join([]string{user, groups, home + " " + user + " " + user + " /bin/bash", "session=,", "root= X=" + x + " jit=jitsecret", "0", "runner directory", "tool cache", "home", "credentials", "0"}, "\n")
+}
+
+func TestIntegration_User(t *testing.T) {
+	image := os.Getenv("ARVM_IT_USER_IMAGE")
+	if image == "" {
+		t.Skip("ARVM_IT_USER_IMAGE is not set")
+	}
+	const (
+		cannot  = "the ID must be at least 1000 and the home directly below /home. Change the user in the image, or set instance.user to root"
+		give    = "Give it to runner in the image, or set instance.user to root"
+		noSudo  = "could not install sudo and util-linux. Add them to the image, or set instance.user to root"
+		noGroup = "Docker is installed, but the group docker is missing. Add it to the image, or set instance.user to root"
+		docker  = "printf '#!/bin/sh\\n' >/usr/local/bin/docker; chmod 0755 /usr/local/bin/docker\n"
+		// Files whose owners must stay if there is an error
+		owned = "find / -xdev \\( -path /proc -o -path /srv -o -path /tmp \\) -prune -o -uid 0 -print | grep -v -e /etc -e /var | sort | sha256sum"
+	)
+	works := itReport("runner", "/home/runner", "runner", "")
+	for _, tc := range []struct {
+		name      string
+		image     string // The one with sudo if empty
+		network   string
+		user      string // runner if empty
+		provider  string
+		nested    bool
+		env       []string // Of the instance
+		container []string // More options for the container
+		before    string   // Changes the image, as root
+		setup     string   // The setup script
+		fails     string
+		report    string // Of the runner, works if empty
+		check     string // A script that runs afterwards
+		want      string // Its output
+	}{
+		{name: "new user", check: "id -u runner; cat /etc/sudoers.d/arvm; stat -c '%a %U' /etc/sudoers.d/arvm; wc -l </srv/downloads; cat /var/log/arvm-runner.log; stat -c %U /var/log/arvm-runner.log; cd /home/runner/actions-runner; cat .setup_info; stat -c %U .setup_info",
+			want: "1001\nrunner ALL=(ALL) NOPASSWD:ALL\n440 root\n1\na line\nroot\ndetails\nrunner"},
+		{name: "ID 1001 is taken", before: "useradd -m -u 1001 other", check: "id -u runner; stat -c %u /home/runner/actions-runner/bin/Runner.Listener", want: "1002\n1002"},
+		{name: "existing user", user: "ubuntu", report: itReport("ubuntu", "/home/ubuntu", "ubuntu adm dialout cdrom floppy sudo audio dip video plugdev", ""),
+			check: "id -u ubuntu; ! id runner 2>/dev/null; stat -c %u /home/ubuntu/actions-runner/bin/Runner.Listener", want: "1000\n1000"},
+		{name: "group without a user", before: "groupadd -g 1500 runner", check: "id -u runner; id -g runner", want: "1001\n1500"},
+		{name: "home without a user", before: "mkdir -p /home/runner/dir", check: "stat -c %U /home/runner /home/runner/dir", want: "runner\nrunner"},
+		{name: "user without a home", before: "useradd -s /bin/bash runner", check: "stat -c %U /home/runner", want: "runner"},
+		{name: "root under another name", user: "toor", before: "useradd -o -u 0 -m toor", fails: "cannot run jobs as toor (ID 0, home /home/toor): " + cannot},
+		{name: "daemon", user: "daemon", fails: "cannot run jobs as daemon (ID 1, home /usr/sbin): " + cannot},
+		{name: "nobody", user: "nobody", fails: "cannot run jobs as nobody (ID 65534, home /nonexistent): " + cannot},
+		{name: "system user", before: "useradd -m -u 999 runner", fails: "cannot run jobs as runner (ID 999, home /home/runner): " + cannot},
+		{name: "home elsewhere", before: "useradd -m -d /runner -u 1001 runner", fails: "cannot run jobs as runner (ID 1001, home /runner): " + cannot},
+		{name: "no sudo", image: itPlainImage},
+		{name: "no sudo and no setpriv", image: itFedoraImage},
+		{name: "no sudo and no network", image: itPlainImage, network: "none", fails: noSudo},
+		{name: "no package manager", image: itPlainImage, before: "rm /usr/bin/apt-get", fails: noSudo},
+		{name: "package manager is locked", image: itPlainImage, before: `cat >/usr/local/bin/apt-get <<'EOF'
+#!/bin/bash
+echo try >>/srv/tries
+case "$(wc -l </srv/tries)" in
+  1) echo 'E: Could not get lock /var/lib/apt/lists/lock. It is held by process 1 (apt-get)' >&2; exit 100 ;;
+  2) echo 'E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?' >&2; exit 100 ;;
+esac
+exec /usr/bin/apt-get "$@"
+EOF
+chmod 0755 /usr/local/bin/apt-get
+`, check: "wc -l </srv/tries", want: "4"},
+		{name: "sudoers does not include the directory", before: "sed -i /includedir/d /etc/sudoers", fails: "sudo does not work without a password for runner: "},
+		{name: "group docker", before: "groupadd docker", report: itReport("runner", "/home/runner", "runner docker", "")},
+		{name: "setup script adds the group docker", setup: "#!/bin/bash\ngroupadd docker\n", report: itReport("runner", "/home/runner", "runner docker", "")},
+		{name: "nested", nested: true, before: docker + "groupadd docker", report: itReport("runner", "/home/runner", "runner docker", "")},
+		{name: "nested without the group docker", nested: true, before: docker, fails: noGroup},
+		{name: "Docker without the group, not nested", before: docker},
+		{name: "runner in the image", before: "useradd -m -s /bin/bash -u 1001 runner; cp -a /srv/new /home/runner/actions-runner", check: "wc -l </srv/downloads", want: "0"},
+		{name: "runner in the image of another ID", before: "useradd -m -s /bin/bash -u 1500 runner; cp -a /srv/new /home/runner/actions-runner", check: "wc -l </srv/downloads; stat -c %u /home/runner/actions-runner/bin/Runner.Listener", want: "0\n1500"},
+		{name: "runner of root in the image", before: "cp -a /srv/new /root/actions-runner", check: "wc -l </srv/downloads", want: "1"},
+		{
+			name:   "owners",
+			before: "useradd -m -s /bin/bash -u 1001 runner; touch /home/runner/c /home/runner/d; chown 1234 /home/runner/c; chown runner:users /home/runner/d; mkdir -p /opt/hostedtoolcache/x; chown 1234 /opt/hostedtoolcache/x",
+			setup:  "#!/bin/bash\ntouch /home/runner/a /opt/hostedtoolcache/b\nln -s /etc/passwd /home/runner/l\nln -s /etc /home/runner/m\n",
+			check:  "cd /home/runner; stat -c '%u %g' a /opt/hostedtoolcache /opt/hostedtoolcache/b l m c d /etc/passwd /etc /etc/hostname; stat -c %u /opt/hostedtoolcache/x",
+			want:   "1001 1001\n1001 1001\n1001 1001\n1001 1001\n1001 1001\n1234 0\n1001 100\n0 0\n0 0\n0 0\n1234",
+		},
+		{name: "tool cache deleted after the preparation", setup: "#!/bin/bash\nrm -rf /opt/hostedtoolcache\n", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
+		{name: "variables", before: "printf 'HOME=/x\\nUSER=x\\nLOGNAME=x\\nSHELL=/x\\nX=1\\n' >/etc/environment", report: itReport("runner", "/home/runner", "runner", "1")},
+		{name: "home of another ID", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0755 /home/runner; chown 1234 /home/runner", fails: "runner cannot write to /home/runner, which belongs to UNKNOWN (ID 1234). " + give},
+		{name: "closed home of another ID", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0750 /home/runner; chown 1234 /home/runner", fails: "runner cannot write to /home/runner, which belongs to UNKNOWN (ID 1234). " + give},
+		{name: "link instead of the home", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner", fails: "runner cannot write to /home/runner, a link to /srv/target, which belongs to root (ID 0). " + give},
+		{name: "link instead of the home, to a directory of the user", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner; chown runner:runner /srv/target", check: "ls -d /srv/target/actions-runner", want: "/srv/target/actions-runner"},
+		{name: "link instead of the runner directory", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner/actions-runner", fails: "runner cannot write to /home/runner/actions-runner, a link to /srv/target, which belongs to root (ID 0). " + give},
+		{name: "link instead of the runner directory, to a directory of the user", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner/actions-runner; chown runner:runner /srv/target", check: "ls -d /srv/target/run.sh", want: "/srv/target/run.sh"},
+		{name: "link instead of the tool cache", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /opt/hostedtoolcache", fails: "runner cannot write to /opt/hostedtoolcache, a link to /srv/target, which belongs to root (ID 0). " + give},
+		{name: "link instead of the tool cache, to a directory of the user", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /opt/hostedtoolcache; chown runner:runner /srv/target", check: "ls -d /srv/target/tool", want: "/srv/target/tool"},
+		{name: "image with a USER line", container: []string{"--user", "ubuntu"}, fails: "commands in the instance run as ubuntu and not as root. Remove the USER line of its image"},
+		{name: "credentials in an open home", before: itOpenHome + "touch .credentials_rsaparams; chmod 0644 .credentials_rsaparams", check: itReadKey, want: "600 runner\nhas access\nkey\n0"},
+		{name: "link instead of the credentials", before: itOpenHome + "ln -s /srv/target .credentials_rsaparams", check: itReadKey, want: "600 runner\nhas access\nkey\n0"},
+		// As before there was a choice, also with a user that others could not use
+		{name: "root", user: config.RootUser, before: "useradd -m -u 999 runner", env: []string{"XDG_RUNTIME_DIR=/run/user/0"},
+			report: "root\nroot\n/root   /bin/bash\nsession=/run/user/0,\nroot=1 X= jit=jitsecret\n0\nrunner directory\ntool cache\nhome\ncredentials\n0",
+			check:  "stat -c %U /home/runner /home/runner/actions-runner/bin/Runner.Listener; ls /etc/sudoers.d", want: "runner\nroot\nREADME"},
+		{name: "session of root", env: []string{"XDG_RUNTIME_DIR=/run/user/0", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus"}},
+		{name: "session of root, only the directory", env: []string{"XDG_RUNTIME_DIR=/run/user/0/", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus,guid=1"}},
+		{name: "similar session", env: []string{"XDG_RUNTIME_DIR=/run/user/01000", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/01000/bus"},
+			report: strings.Replace(works, "session=,", "session=/run/user/01000,unix:path=/run/user/01000/bus", 1)},
+		{name: "session in the file", env: []string{"XDG_RUNTIME_DIR=/run/user/0", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus"},
+			before: "printf 'XDG_RUNTIME_DIR=/run/user/0\\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/x\\n' >/etc/environment",
+			report: strings.Replace(works, "session=,", "session=/run/user/0,unix:path=/run/user/0/x", 1)},
+		{name: "Gitea with a session of root", provider: config.ProviderGitea, env: []string{"XDG_RUNTIME_DIR=/run/user/0", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus"}, before: itGitea},
+		{name: "Gitea", provider: config.ProviderGitea, before: itGitea, check: "cd /home/runner/gitea-runner; stat -c '%U %a' .runner; stat -c %U arvm.yaml gitea-runner", want: "runner 600\nrunner\nrunner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := itContainer{name: "arvm-it-user-" + strings.ToLower(rand.Text()[:8])}
+			args := []string{"run", "--rm", "-d", "--name", c.name}
+			if tc.network != "" {
+				args = append(args, "--network", tc.network)
+			}
+			for _, variable := range tc.env {
+				args = append(args, "-e", variable)
+			}
+			args = append(args, tc.container...)
+			from := tc.image
+			if from == "" {
+				from = image
+			}
+			if output, err := exec.CommandContext(t.Context(), "docker", append(args, from, "sleep", "600")...).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, output)
+			}
+			t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", c.name).Run() })
+			c.sh(t, itPrepare+tc.before)
+			before := c.sh(t, owned)
+
+			cfg := config.InstanceConfig{User: tc.user, Nested: tc.nested}
+			if cfg.User == "" {
+				cfg.User = config.DefaultUser
+			}
+			if tc.setup != "" {
+				cfg.SetupScript = setupFile(t, tc.setup)
+			}
+			tt := newTracked(t)
+			tt.m.log = logging.New("error")
+			tt.m.runnerVersion, tt.m.giteaRunnerVersion = "9.9.9", "9.9.9"
+			sw := tt.m.software(tc.provider)
+			err := tt.m.prepareInstance(t.Context(), c, c.name, "r1", sw, cfg, func(err error) error { return err })
+			if tc.fails != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.fails) {
+					t.Fatalf("Expected the error %q, got %v", tc.fails, err)
+				}
+				if strings.HasPrefix(tc.fails, "cannot run jobs") && c.sh(t, owned) != before {
+					t.Error("Expected no file to have another owner")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := ""
+			if tc.provider != config.ProviderGitea {
+				info = "details"
+			}
+			if err := tt.m.startRunner(t.Context(), c, c.name, sw, "jitsecret", withUser(info, cfg.User)...); err != nil {
+				t.Fatal(err)
+			}
+			end := time.Now().Add(20 * time.Second)
+			for c.sh(t, "[ ! -e /tmp/report ] || echo done") == "" {
+				if time.Now().After(end) {
+					t.Fatalf("The runner did not run: %s", c.sh(t, "cat /var/log/arvm-runner.log"))
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			want := tc.report
+			if want == "" {
+				want = works
+			}
+			if got := c.sh(t, "cat /tmp/report"); got != want {
+				t.Errorf("Expected the report\n%s\ngot\n%s", want, got)
+			}
+			if tc.check != "" {
+				if got := c.sh(t, tc.check); got != tc.want {
+					t.Errorf("Expected\n%s\ngot\n%s", tc.want, got)
+				}
+			}
+		})
+	}
+}

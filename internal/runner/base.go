@@ -342,7 +342,7 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 	if err := s.waitForReady(buildCtx, b, instance.ID); err != nil {
 		return err
 	}
-	if err := s.m.installRunner(buildCtx, b, instance.ID, s.m.software(spec.provider), spec.Nested, true, logOutput); err != nil {
+	if err := s.m.installRunner(buildCtx, b, instance.ID, s.m.software(spec.provider), spec.User, spec.Nested, true, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", err)
 	}
 	if spec.Nested {
@@ -364,6 +364,9 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 		if err := s.m.runSetupScript(buildCtx, b, instance.ID, script, logOutput); err != nil {
 			return err
 		}
+	}
+	if err := s.m.giveToUser(buildCtx, b, instance.ID, spec.User, s.m.software(spec.provider), logOutput); err != nil {
+		return err
 	}
 	if err := cloner.SealBase(buildCtx, spec.Name, types.BasePrefix+suffix); err != nil {
 		return fmt.Errorf("failed to seal base: %w", err)
@@ -589,6 +592,10 @@ func (s *bases) hashWith(b types.Backend, spec baseSpec, script []byte) (string,
 	if script != nil {
 		// Not without one either
 		content = append(content, script)
+	}
+	if spec.User != config.RootUser {
+		// Not for root, which ran all jobs before there was a choice
+		content = append(content, map[string]string{"user": spec.User})
 	}
 	data, err := json.Marshal(content)
 	if err != nil {

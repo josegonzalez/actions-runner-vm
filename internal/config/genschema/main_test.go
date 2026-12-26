@@ -111,7 +111,7 @@ func TestDescriptions(t *testing.T) {
 // pattern at a comma.
 func TestFieldTags(t *testing.T) {
 	name := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
-	option := regexp.MustCompile(`^(required|(enum|default|minimum|minItems|pattern|example)=.+)$`)
+	option := regexp.MustCompile(`^(required|(enum|default|minimum|minItems|maxLength|pattern|example)=.+)$`)
 	fields := 0
 	var visit func(reflect.Type)
 	visit = func(typ reflect.Type) {
