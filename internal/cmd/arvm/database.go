@@ -246,6 +246,20 @@ func printRestore(out io.Writer, backup string, c *store.Contents, changes store
 	fmt.Fprintf(out, "Runners: %d\n", c.Runners)
 	fmt.Fprintf(out, "Jobs: %d\n", c.Jobs)
 	fmt.Fprintf(out, "Tokens: %d, %d of them valid\n", c.Tokens, c.ValidTokens)
+	if c.Paused {
+		fmt.Fprintln(out, "Paused: yes, so arvm creates no runners until you run arvmctl resume")
+	} else {
+		fmt.Fprintln(out, "Paused: no")
+	}
+	if len(c.DisabledPools) > 0 {
+		names := make([]string, len(c.DisabledPools))
+		for i, name := range c.DisabledPools {
+			names[i] = printable(name)
+		}
+		fmt.Fprintf(out, "Disabled pools: %s\n", strings.Join(names, ", "))
+	} else {
+		fmt.Fprintln(out, "Disabled pools: none, apart from the configuration")
+	}
 
 	if changes.Unreadable != nil {
 		fmt.Fprintln(out, "\nTokens that were revoked since the backup work again. Their number is unknown")

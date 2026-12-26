@@ -180,6 +180,11 @@ func (s *Server) setupRoutes() {
 	s.handle(http.MethodPost, "/api/v1/pools/{name}/enable", store.ScopeWrite, s.handleEnablePool)
 	s.handle(http.MethodPost, "/api/v1/pools/{name}/disable", store.ScopeWrite, s.handleDisablePool)
 
+	// Pause
+	s.handle(http.MethodGet, "/api/v1/pause", store.ScopeRead, s.handleGetPause)
+	s.handle(http.MethodPost, "/api/v1/pause", store.ScopeWrite, s.handleChange(s.poolMgr.Pause))
+	s.handle(http.MethodPost, "/api/v1/resume", store.ScopeWrite, s.handleChange(s.poolMgr.Resume))
+
 	// Jobs
 	s.handle(http.MethodGet, "/api/v1/jobs", store.ScopeRead, s.handleListJobs)
 
@@ -337,24 +342,40 @@ func (s *Server) handleEnablePool(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	name := vars["name"]
 
-	if err := s.poolMgr.Enable(name); err != nil {
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	s.handleChange(func() error { return s.poolMgr.Enable(name) })(w, r)
 }
 
 func (s *Server) handleDisablePool(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	name := vars["name"]
 
-	if err := s.poolMgr.Disable(name); err != nil {
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	s.handleChange(func() error { return s.poolMgr.Disable(name) })(w, r)
+}
 
-	w.WriteHeader(http.StatusNoContent)
+// handleChange answers a request that changes pools with change. The runners of closed
+// pools are removed in the background.
+func (s *Server) handleChange(change func() error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		err := change()
+		if errors.Is(err, pool.ErrNotFound) {
+			s.writeError(w, http.StatusNotFound, "Pool not found")
+			return
+		}
+		if err != nil {
+			s.writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) handleGetPause(w http.ResponseWriter, r *http.Request) {
+	response := map[string]interface{}{"paused": false, "waiting_jobs": s.dispatcher.GetQueueSize()}
+	if since, paused := s.poolMgr.Paused(); paused {
+		response["paused"] = true
+		response["since"] = since.UTC().Format(time.RFC3339)
+	}
+	s.writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {

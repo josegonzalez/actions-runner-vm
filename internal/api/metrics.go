@@ -22,6 +22,8 @@ var (
 		"Maximum runners in the pool.", []string{"pool"}, nil)
 	poolEnabledDesc = prometheus.NewDesc("arvm_pool_enabled",
 		"Whether the pool creates runners (1) or is disabled (0).", []string{"pool"}, nil)
+	pausedDesc = prometheus.NewDesc("arvm_paused",
+		"Whether arvm is paused (1) or not (0). No pool gets runners meanwhile.", nil, nil)
 	queueSizeDesc = prometheus.NewDesc("arvm_queue_size",
 		"Jobs for arvm that wait for a runner.", nil, nil)
 	activeJobsDesc = prometheus.NewDesc("arvm_active_jobs",
@@ -41,7 +43,7 @@ type stateCollector struct {
 }
 
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{runnersDesc, poolMaxRunnersDesc, poolEnabledDesc, queueSizeDesc, activeJobsDesc, lastResponseDesc} {
+	for _, desc := range []*prometheus.Desc{runnersDesc, poolMaxRunnersDesc, poolEnabledDesc, pausedDesc, queueSizeDesc, activeJobsDesc, lastResponseDesc} {
 		ch <- desc
 	}
 }
@@ -51,6 +53,11 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(value), labels...)
 	}
 	sum, err := dashboard.Overview(c.dispatcher, c.poolMgr, c.store)
+	paused := 0
+	if sum.Paused {
+		paused = 1
+	}
+	gauge(pausedDesc, paused)
 	gauge(queueSizeDesc, sum.QueueSize)
 	gauge(activeJobsDesc, sum.ActiveJobs)
 	if last, ok := c.lastResponse(); ok {

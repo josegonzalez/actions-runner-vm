@@ -574,7 +574,10 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Fail to provision a runner
+	// Fail to provision a runner. No job is left, so the pool gets no others
+	if err := poolMgr.Enable("broken"); err != nil {
+		t.Fatal(err)
+	}
 	failed, err := runnerMgr.CreateRunner(ctx, "broken", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -620,6 +623,20 @@ func TestEndToEnd(t *testing.T) {
 		t.Error(err)
 	}
 
+	if err := admin.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := reader.GetPause(ctx); err != nil || !status.Paused || time.Since(status.Since) > time.Minute || status.WaitingJobs != 0 {
+		t.Errorf("Expected a pause, got %+v, %v", status, err)
+	}
+	paused := scrape()
+	if err := admin.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := reader.GetPause(ctx); err != nil || *status != (client.PauseStatus{}) {
+		t.Errorf("Expected no pause, got %+v, %v", status, err)
+	}
+
 	// Every metric that is defined must really be recorded
 	names := metricstest.Names(m, "arvm_")
 	if len(names) < 10 {
@@ -627,7 +644,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	for _, name := range names {
 		recorded := false
-		for _, series := range []metricstest.Series{during, after} {
+		for _, series := range []metricstest.Series{during, after, paused} {
 			for key := range series {
 				base, _, _ := strings.Cut(key, "{")
 				recorded = recorded || (strings.TrimSuffix(base, "_count") == name && series[key] > 0)

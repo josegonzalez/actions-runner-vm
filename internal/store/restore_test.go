@@ -630,7 +630,7 @@ func newSQLite(t *testing.T, path string) {
 
 func TestRestore_OlderBackup(t *testing.T) {
 	rt := newRestoreTest(t, restoreCases[0])
-	execDatabase(t, rt.backup, "ALTER TABLE runner_logs DROP COLUMN skipped", "ALTER TABLE jobs DROP COLUMN provider", "DROP TABLE settings", "DROP INDEX idx_events_type")
+	execDatabase(t, rt.backup, "ALTER TABLE runner_logs DROP COLUMN skipped", "ALTER TABLE jobs DROP COLUMN provider", "DROP TABLE settings", "DROP TABLE pools", "DROP INDEX idx_events_type")
 	if _, err := rt.restore(t.Context(), RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}

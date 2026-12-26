@@ -57,7 +57,7 @@ api:
 | Scope | Allows |
 |-------|--------|
 | `read` | Every `GET` request. |
-| `write` | Deleting runners, enabling and disabling pools, and everything in `read`. |
+| `write` | Deleting runners, enabling and disabling pools, pausing and resuming arvm, and everything in `read`. |
 | `admin` | Listing, creating and revoking tokens, and everything in `write`. |
 
 ### Create the first token
@@ -148,19 +148,24 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | GET | `/api/v1/pools` | List pools. |
 | GET | `/api/v1/pools/{name}/status` | Count a pool's runners. |
 | POST | `/api/v1/pools/{name}/enable` | Allow new runners in a pool. |
-| POST | `/api/v1/pools/{name}/disable` | Stop creating runners in a pool. |
+| POST | `/api/v1/pools/{name}/disable` | Stop creating runners in a pool, and remove those that have no job. |
+| GET | `/api/v1/pause` | Get whether arvm is [paused](command-reference.md#pause). |
+| POST | `/api/v1/pause` | Pause arvm: create no runners, and remove those that have no job. |
+| POST | `/api/v1/resume` | End a pause. |
 | GET | `/api/v1/jobs` | List jobs. Filter with `pool`, and with `since` as a duration such as `24h`, the default, `7d` or `1d12h`. |
 | GET | `/api/v1/metrics` | Get the [metrics](#metrics) in the Prometheus format. |
 | POST | `/api/v1/tokens` | Create a token from a `name`, a list of `scopes` and, if it should [expire](#use-a-token), `expires_in`. Returns `201 Created` with the token, which is not shown again. |
 | GET | `/api/v1/tokens` | List [tokens](#token-fields), without the tokens themselves. |
 | DELETE | `/api/v1/tokens/{id}` | Revoke a token. |
 
-- Deleting a runner, changing a pool and revoking a token return `204 No Content`.
+- Deleting a runner, changing a pool, pausing, resuming and revoking a token return `204 No Content`.
 - If deleting a runner takes longer than 20 seconds, the answer is `202 Accepted`. The deletion goes on, also if the client disconnects before that, and the runner is `terminating` until it is done. The answer is also `202` if the instance is gone, but the runner's provider could not be reached to remove the runner there.
 - If deleting a runner fails, repeat the request. arvm also tries again by itself, but [not while the runner has a job](architecture.md#runners-that-may-have-a-job).
 - Errors are JSON, such as `{"error":"Runner not found"}`. Unknown paths, unsupported methods and errors while collecting metrics return plain text.
 - `401 Unauthorized` means that the token is missing, unknown, revoked or expired. `403 Forbidden` means that it is valid, but does not have the [scope](#scopes) that the request needs, or that a [request without a token](#requests-without-a-token) is not allowed. The error says which.
-- Enabling or disabling a pool that does not exist also returns `204`.
+- Enabling or disabling a pool that does not exist returns `404`.
+- Pausing and disabling a pool do not wait until runners are removed. Repeating a request changes nothing.
+- `/api/v1/pause` returns `{"paused": true, "since": "2026-01-02T03:04:05Z", "waiting_jobs": 2}`. Without a pause, `since` is missing. `waiting_jobs` is the number of jobs for arvm that wait for a runner, like `arvm_queue_size`.
 - An invalid or negative `since` is ignored, and the default is used.
 
 ## Runner fields
@@ -532,7 +537,8 @@ These are read when Prometheus asks for them:
 | `arvm_runners` | Gauge | `pool`, `state` | Runners that exist. Each pool has all [states](architecture.md#runner-states), also those with 0 runners. |
 | `arvm_github_last_response_timestamp_seconds` | Gauge | None | Unix time of GitHub's last answer for the [scale set](architecture.md#scale-sets) for which that is the longest ago. `0` until GitHub has answered for all of them. Missing if there are no GitHub pools. |
 | `arvm_pool_max_runners` | Gauge | `pool` | The pool's `max_runners`. |
-| `arvm_pool_enabled` | Gauge | `pool` | `1` if the pool creates runners, `0` if it is disabled. `count(arvm_pool_enabled)` is the number of pools. |
+| `arvm_paused` | Gauge | None | `1` while arvm is [paused](command-reference.md#pause), otherwise `0`. |
+| `arvm_pool_enabled` | Gauge | `pool` | `0` if the pool is disabled, otherwise `1`. A pause does not change it. `count(arvm_pool_enabled)` is the number of pools. |
 
 - `arvm_github_last_response_timestamp_seconds` has the same time for GitHub as [`/ready`](#check-the-connection-to-github-and-gitea).
 - The numbers of waiting and running jobs come from GitHub and Gitea. They keep their last value while arvm has no connection to them.

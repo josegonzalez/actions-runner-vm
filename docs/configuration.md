@@ -193,7 +193,7 @@ github:
 A runner belongs to the server that it registered with. arvm remembers that server in its database, and refuses to start with another one while it still has runners of the old one:
 
 ```
-github.api_url changed from github.com to github.example.com, but 2 runners still belong to github.com. Start arvm with the old address and wait until they are gone
+github.api_url changed from github.com to github.example.com, but 2 runners still belong to github.com. Start arvm with the old address, run arvmctl pause --wait until they are gone, and run arvmctl resume after the change
 ```
 
 Nothing is deleted then, and arvm starts again with the old address. Only the host and the port count, so another spelling of the same address is no change. A server with a new host name is another one for arvm, even if it knows the runners.
@@ -202,16 +202,13 @@ Nothing is deleted then, and arvm starts again with the old address. Only the ho
 
 To change the server without losing jobs:
 
-1. With the old address, disable every pool with [`arvmctl pool disable`](command-reference.md#pools), so that arvm creates no more runners.
-2. Wait until `arvmctl runner list` shows only idle runners. The others are still being set up, have a job or are being deleted.
-3. Check in GitHub's list of runners that the idle ones have no job, and delete each with `arvmctl runner delete <runner-id>`. Deleting a runner stops its job.
-4. When `arvmctl runner list` shows no runners, stop arvm. Change `api_url`, the credentials and the scope, and start it again. That also enables the pools, except those with `enabled: false`.
+1. With the old address, run [`arvmctl pause --wait`](command-reference.md#pause). It returns once all jobs are done and their runners are gone.
+2. Stop arvm. Change `api_url`, the credentials and the scope, and start it again.
+3. Run `arvmctl resume`.
 
 Jobs from before the change stay in the job list, but no longer link to their run. Those without an end get the status [`unknown`](architecture.md#jobs-without-an-end). That stays so if you change the address back.
 
-If arvm restarts before the last step, the pools are enabled again. Set `enabled: false` for them to prevent that, and remove it in the last step.
-
-**If the old server is gone,** arvm never learns that a job ended. Start arvm with the old address, disable the pools, and delete the runners with `arvmctl runner delete` once their jobs may end. This also works if the old credentials are gone, since `private_key_path` then only has to name a valid private key. Create one that is used for nothing else:
+**If the old server is gone,** arvm never learns that a job ended. Start arvm with the old address, run `arvmctl pause`, and delete the runners with `arvmctl runner delete` once their jobs may end. This also works if the old credentials are gone, since `private_key_path` then only has to name a valid private key. Create one that is used for nothing else:
 
 ```bash
 openssl genrsa -out unused.pem 2048
@@ -295,7 +292,7 @@ pools:
 | `labels` | Required | Labels that jobs can ask for. Pools with the same provider and labels [share jobs](multiple-hosts.md). Those of Gitea pools cannot contain `:` or `,`. |
 | `max_runners` | `10` | Maximum runners in the pool. |
 | `min_runners` | `0` | Runners kept waiting for a job, so that it starts without delay. They count towards `max_runners`. |
-| `enabled` | `true` | Whether arvm creates runners in the pool. With `false`, the pool starts as after [`arvmctl pool disable`](command-reference.md#pools): it gets no new runners, and keeps those it has. An empty value counts as not set, so the pool is enabled. The rest of its settings must still be valid. |
+| `enabled` | `true` | Whether arvm creates runners in the pool. With `false`, the pool is as after [`arvmctl pool disable`](command-reference.md#pools): it gets no new runners, and those without a job are removed. `arvmctl pool enable` and `disable` win over this setting until you change it. An empty value counts as not set, so the pool is enabled. The rest of its settings must still be valid. |
 | `ephemeral` | `false` | Has no effect other than a warning at startup unless it is `true`. Runners are always deleted after one job. |
 | `instance.image` | Required | Image to create instances from. Its format depends on the backend. |
 | `instance.arch` | `amd64` | Architecture. Only Orbstack uses it. |
@@ -489,6 +486,7 @@ Afterwards, the server has the state of the backup:
 - **Runners that were not set up yet in the backup** are deleted when arvm starts, even if they have a job by now. The command lists them too. If the backup does not have their instance, they are in the list of unknown runners instead.
 - **Runners of the backup that are gone** are deleted from the database after the start.
 - **Jobs** since the backup are missing in the history.
+- **A pause and disabled pools** are those of the backup. With a backup from during a [pause](command-reference.md#pause), arvm starts paused and removes runners without a job until you run `arvmctl resume`. A pool that was disabled after the backup takes jobs again. The command shows whether the backup is paused, and which pools were disabled with `arvmctl`. Disable others again as soon as the server runs, or set `enabled: false` for them before you start it.
 - **The GitHub server** is that of the backup. If `github.api_url` has changed since then and the backup has runners, arvm does not start, see [Changing the server](#changing-the-server).
 
 If the restore is killed or the power fails, the database is either the old or the restored one, and you can run the command again. There is one exception: if the old database was damaged or missing, `state.db` may be missing. arvm then does not start until you restore a backup, as long as it finds the files of the restore next to it. `arvm token create` does not create a new database then either.

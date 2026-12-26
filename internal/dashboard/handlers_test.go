@@ -13,8 +13,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 )
 
-// The pool manager never fails to change a pool today, so no request can cause
-// this.
+// Errors of changing a pool keep their text.
 func TestSetPool_Fails(t *testing.T) {
 	d, err := New(Deps{
 		PoolMgr: pool.NewManager([]config.PoolConfig{{Name: "linux"}}, nil, logging.New("error")),

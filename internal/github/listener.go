@@ -45,6 +45,23 @@ type session interface {
 	Close(ctx context.Context) error
 }
 
+// currentSession is a session whose requests for messages have the capacity of that
+// moment. The listener only learns of a new one with a message or in convergeLoop.
+type currentSession struct {
+	session
+	capacity func() (int, error)
+	log      *logging.Logger
+}
+
+func (s currentSession) GetMessage(ctx context.Context, lastMessageID, maxCapacity int) (*scaleset.RunnerScaleSetMessage, error) {
+	if capacity, err := s.capacity(); err != nil {
+		s.log.Error().Err(err).Msg("Failed to determine capacity, using the last one")
+	} else {
+		maxCapacity = capacity
+	}
+	return s.session.GetMessage(ctx, lastMessageID, maxCapacity)
+}
+
 // scaleSetAPI is the part of the scale set API the listener uses.
 type scaleSetAPI interface {
 	GetRunnerScaleSet(ctx context.Context, runnerGroupID int, name string) (*scaleset.RunnerScaleSet, error)
@@ -295,7 +312,8 @@ func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answers 
 	if err != nil {
 		return err
 	}
-	messages, err := listener.New(sess, listener.Config{ScaleSetID: set.ID, MaxRunners: capacity})
+	current := currentSession{sess, func() (int, error) { return l.dispatcher.Capacity(g) }, l.log}
+	messages, err := listener.New(current, listener.Config{ScaleSetID: set.ID, MaxRunners: capacity})
 	if err != nil {
 		return fmt.Errorf("failed to create message listener: %w", err)
 	}

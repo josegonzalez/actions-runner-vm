@@ -4,7 +4,9 @@ package pool
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -15,6 +17,9 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
+
+// ErrNotFound means that a pool is not in the configuration.
+var ErrNotFound = errors.New("pool not found")
 
 // Manager manages runner pools.
 type Manager struct {
@@ -27,6 +32,10 @@ type Manager struct {
 	retries map[string]retry
 	// available is set by WatchBackends
 	available func(backend string) bool
+	// pausedSince is zero unless arvm is paused
+	pausedSince time.Time
+	// closed has room for one value, see Closed
+	closed chan struct{}
 }
 
 // Delays before a pool is used again after its runners fail to provision.
@@ -76,6 +85,7 @@ func NewManager(pools []config.PoolConfig, s *store.Store, log *logging.Logger) 
 		log:     log,
 		stopCh:  make(chan struct{}),
 		retries: make(map[string]retry),
+		closed:  make(chan struct{}, 1),
 
 		available: func(string) bool { return true },
 	}
@@ -104,7 +114,8 @@ func (m *Manager) copyOf(p *Pool) Pool {
 	return pool
 }
 
-// Start starts the pool manager.
+// Start starts the pool manager. It loads whether arvm is paused, and the states of
+// pools that differ from the configuration.
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -113,8 +124,62 @@ func (m *Manager) Start(ctx context.Context) error {
 		return nil
 	}
 
+	if err := m.loadPause(); err != nil {
+		return err
+	}
+	if err := m.loadStates(); err != nil {
+		return err
+	}
+
 	m.running = true
 	m.log.Info().Msg("Pool manager started")
+	return nil
+}
+
+// loadPause loads whether arvm is paused. The caller holds the mutex.
+func (m *Manager) loadPause() error {
+	value, found, err := m.store.GetSetting(store.SettingPausedSince)
+	if err != nil {
+		return fmt.Errorf("failed to read whether arvm is paused: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	since, err := time.Parse(time.RFC3339, value)
+	if err != nil || since.IsZero() {
+		// Creating runners could be wrong, and staying paused is not
+		m.log.Error().Err(err).Msg("The time of the pause in the database is not valid, so the start counts")
+		since = pauseTime()
+	}
+	m.pausedSince = since
+	m.log.Warn().Time("since", since).Str("command", "arvmctl resume").
+		Msg("arvm is paused, so it creates no runners. The command ends the pause")
+	return nil
+}
+
+// loadStates loads the saved states of the pools. One that is the same as the
+// configuration is deleted, so that a later change there counts. The caller holds the
+// mutex.
+func (m *Manager) loadStates() error {
+	for _, name := range slices.Sorted(maps.Keys(m.pools)) {
+		p := m.pools[name]
+		saved, err := m.store.GetPoolState(name)
+		if err != nil {
+			return fmt.Errorf("failed to read the state of pool %s: %w", name, err)
+		}
+		if saved != nil {
+			if saved.Enabled == p.Config.IsEnabled() {
+				if err := m.store.DeletePoolState(name); err != nil {
+					return fmt.Errorf("failed to delete the state of pool %s: %w", name, err)
+				}
+			}
+			p.Enabled = saved.Enabled
+		}
+		if !p.Enabled {
+			m.log.Warn().Str("pool", name).Str("command", "arvmctl pool enable "+name).
+				Msg("The pool is disabled, so it gets no runners. The command enables it")
+		}
+	}
 	return nil
 }
 
@@ -169,32 +234,111 @@ func (m *Manager) Snapshot() []Pool {
 	return pools
 }
 
-// Enable enables a pool.
+// Enable enables a pool, also after a restart. It returns ErrNotFound if the pool is
+// not in the configuration.
 func (m *Manager) Enable(name string) error {
+	return m.setEnabled(name, true)
+}
+
+// Disable disables a pool, also after a restart, so that it gets no runners and those
+// without a job are removed. It returns ErrNotFound if the pool is not in the
+// configuration.
+func (m *Manager) Disable(name string) error {
+	return m.setEnabled(name, false)
+}
+
+func (m *Manager) setEnabled(name string, enabled bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	pool, ok := m.pools[name]
 	if !ok {
+		return ErrNotFound
+	}
+	if pool.Enabled == enabled {
 		return nil
 	}
-	pool.Enabled = true
-	m.log.Info().Str("pool", name).Msg("Pool enabled")
+	var err error
+	if enabled == pool.Config.IsEnabled() {
+		err = m.store.DeletePoolState(name)
+	} else {
+		err = m.store.UpsertPoolState(&store.PoolState{Name: name, Enabled: enabled})
+	}
+	if err != nil {
+		return fmt.Errorf("failed to save the state of pool %s: %w", name, err)
+	}
+	pool.Enabled = enabled
+	if enabled {
+		m.log.Info().Str("pool", name).Msg("Pool enabled")
+		return nil
+	}
+	m.log.Info().Str("pool", name).Msg("Pool disabled")
+	m.noteClosed()
 	return nil
 }
 
-// Disable disables a pool.
-func (m *Manager) Disable(name string) error {
+// pauseTime returns the current time as it is saved for a pause.
+func pauseTime() time.Time { return time.Now().UTC().Truncate(time.Second) }
+
+// Pause closes all pools until Resume, also after a restart. It does nothing if arvm
+// is paused already.
+func (m *Manager) Pause() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	pool, ok := m.pools[name]
-	if !ok {
+	if !m.pausedSince.IsZero() {
 		return nil
 	}
-	pool.Enabled = false
-	m.log.Info().Str("pool", name).Msg("Pool disabled")
+	since := pauseTime()
+	if err := m.store.SetSetting(store.SettingPausedSince, since.Format(time.RFC3339)); err != nil {
+		return fmt.Errorf("failed to save the pause: %w", err)
+	}
+	m.pausedSince = since
+	m.log.Info().Msg("arvm paused")
+	m.noteClosed()
 	return nil
+}
+
+// Resume ends a pause. Disabled pools stay disabled.
+func (m *Manager) Resume() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pausedSince.IsZero() {
+		return nil
+	}
+	if err := m.store.DeleteSetting(store.SettingPausedSince); err != nil {
+		return fmt.Errorf("failed to save the end of the pause: %w", err)
+	}
+	m.pausedSince = time.Time{}
+	m.log.Info().Msg("arvm resumed")
+	return nil
+}
+
+// Paused reports whether arvm is paused, and since when.
+func (m *Manager) Paused() (since time.Time, paused bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.pausedSince, !m.pausedSince.IsZero()
+}
+
+// IsClosed reports whether a pool must have no runners but those with a job. That is so
+// while it is disabled or arvm is paused, which includes pools that are not in the
+// configuration.
+func (m *Manager) IsClosed(name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	p := m.pools[name]
+	return !m.pausedSince.IsZero() || (p != nil && !p.Enabled)
+}
+
+// Closed returns a channel that gets a value after pools were closed. Only one can
+// receive from it.
+func (m *Manager) Closed() <-chan struct{} { return m.closed }
+
+func (m *Manager) noteClosed() {
+	select {
+	case m.closed <- struct{}{}:
+	default: // The last change was not handled yet
+	}
 }
 
 // Groups returns the pools grouped by their provider and labels, sorted by key.
@@ -228,10 +372,13 @@ func (m *Manager) GroupsOf(provider string) []Group {
 }
 
 // EnabledConfigs returns the configuration of the group's pools that can get runners:
-// those that are enabled and whose backend works.
+// those that are enabled and whose backend works. There are none while arvm is paused.
 func (m *Manager) EnabledConfigs(g Group) []config.PoolConfig {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if !m.pausedSince.IsZero() {
+		return nil
+	}
 
 	var configs []config.PoolConfig
 	for _, name := range g.Pools {

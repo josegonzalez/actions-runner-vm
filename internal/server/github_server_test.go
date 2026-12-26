@@ -119,10 +119,10 @@ func TestNew_GitHubServerChange(t *testing.T) {
 	other.shutdown()
 
 	const changed = "github.api_url changed from github.com to github.example.com, but "
-	const one = changed + "1 runner still belongs to github.com. Start arvm with the old address and wait until it is gone, see " + changingServerDocs
-	const two = changed + "2 runners still belong to github.com. Start arvm with the old address and wait until they are gone, see " + changingServerDocs
+	const one = changed + "1 runner still belongs to github.com. Start arvm with the old address, run arvmctl pause --wait until it is gone, and run arvmctl resume after the change, see " + changingServerDocs
+	const two = changed + "2 runners still belong to github.com. Start arvm with the old address, run arvmctl pause --wait until they are gone, and run arvmctl resume after the change, see " + changingServerDocs
 	const back = "github.api_url changed from github.example.com to github.com, but 1 runner still belongs to github.example.com. " +
-		"Start arvm with the old address and wait until it is gone, see " + changingServerDocs
+		"Start arvm with the old address, run arvmctl pause --wait until it is gone, and run arvmctl resume after the change, see " + changingServerDocs
 
 	failedWithoutInstance := aRunner("r1", "failed")
 	failedWithoutInstance.InstanceID = sql.NullString{}

@@ -50,13 +50,12 @@ arvm tries to turn off the runner's updates once for each existing scale set, an
 
 New scale sets always have the setting. If the warning also appears after a restart, you can let arvm create the scale set again:
 
-1. Disable every pool with its labels with [`arvmctl pool disable`](command-reference.md#pools), so that arvm creates no more runners.
-2. Wait until `arvmctl runner list` shows only idle runners of these pools. Check in GitHub's list of runners that they have no job, and delete each with `arvmctl runner delete <runner-id>`. Deleting a runner stops its job.
+1. Disable every pool with its labels with [`arvmctl pool disable`](command-reference.md#pools), so that arvm creates no more runners and removes those without a job.
+2. Wait until the other runners of these pools have finished their job.
 3. When `arvmctl runner list` shows no runners of these pools, stop arvm.
 4. Check on GitHub that no job waits for the scale set, since new ones can arrive at any time. Then delete the scale set. The log has its name as `scale_set`.
-5. Start arvm. It creates the scale set, and enables the pools again, except those with `enabled: false`.
-
-If arvm restarts before step 3, the pools are enabled again, so start over.
+5. Start arvm. It creates the scale set.
+6. Enable the pools again with `arvmctl pool enable`.
 
 ## From job to runner
 
@@ -71,6 +70,8 @@ If arvm restarts before step 3, the pools are enabled again, so start over.
 Creating an instance until it is ready may take 30 minutes, and installing, registering and starting the runner another 30 minutes. A [setup script](backends.md#preparing-images-and-tools) may take 30 minutes on top of that. A runner that takes longer fails, so that a step that hangs does not keep its job waiting forever. The time in which a runner waits for its turn or for a [base](#bases) does not count. With cloning, building a base may take 30 minutes, or 60 with a setup script, and cloning an instance and waiting until it is ready 5 minutes each.
 
 arvm repeats the comparison every 10 seconds, so a failed runner is replaced even if no new job arrives.
+
+During a [pause](command-reference.md#pause), arvm stays connected to GitHub, but tells it that there is no room for jobs. GitHub learns that with arvm's next request, which can take about a minute. arvm still accepts jobs that GitHub offers until then, and they wait until arvm resumes. Gitea does not assign jobs to arvm. It keeps them in its queue, where arvm only counts them during a pause.
 
 If a job is canceled while its runner starts, the runner stays idle and takes the next job with the same labels.
 
@@ -128,6 +129,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 - Unfinished [bases](#bases), those that no pool uses, and all but the newest of each kind are deleted at startup, before arvm creates runners. This only happens if a backend has cloning enabled. After a build, the older bases that it replaces are deleted too.
 - Idle and busy runners that their provider no longer knows are deleted. A runner unregisters after its job, so these are done.
 - Idle runners that are [not connected](#runners-that-do-not-connect), for example since their host was restarted, are replaced.
+- Runners without a job are removed if their pool is [disabled](command-reference.md#pools) or arvm is [paused](command-reference.md#pause). This also happens right after the command. During a pause, it includes runners of pools that are no longer in the configuration. arvm removes a registered runner from its provider first, and keeps it if it [has a job](#runners-that-may-have-a-job).
 - The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
 - If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart.
 - Idle runners of a pool that now has [another provider](gitea.md#move-a-pool-to-another-provider) are deleted, unless they have a job.

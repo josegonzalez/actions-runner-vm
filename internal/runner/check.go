@@ -83,10 +83,18 @@ func (m *Manager) listToCheck() []*store.Runner {
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	runners = slices.DeleteFunc(runners, func(r *store.Runner) bool {
 		return r.State == string(StateRegistering) && !m.interrupted[r.ID]
 	})
+	m.mu.Unlock()
+	m.sortToAsk(runners)
+	return runners
+}
+
+// sortToAsk sorts runners as listToCheck needs it.
+func (m *Manager) sortToAsk(runners []*store.Runner) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	seen := func(r *store.Runner) int { // 1 for those up to the last one that failed
 		if last, ok := m.lastFailed[r.Provider]; ok && r.ID <= last {
 			return 1
@@ -96,7 +104,6 @@ func (m *Manager) listToCheck() []*store.Runner {
 	slices.SortFunc(runners, func(a, b *store.Runner) int {
 		return cmp.Or(cmp.Compare(seen(a), seen(b)), cmp.Compare(a.ID, b.ID))
 	})
-	return runners
 }
 
 // skipped reports whether a runner has to wait for the next round. If its instance
