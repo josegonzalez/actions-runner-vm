@@ -50,7 +50,7 @@ mv -f download gitea-runner
 `
 
 // giteaStartScript starts gitea-runner in the background. It reads the .runner file
-// from stdin to keep it out of process arguments. gitea-runner replaces a tool cache in
+// from stdin to keep it out of process arguments, up to an empty line. gitea-runner replaces a tool cache in
 // its environment, so it gets that in its configuration, which can refer to variables.
 // The rest is as in startScript.
 const giteaStartScript = `#!/bin/bash
@@ -61,7 +61,7 @@ else
   cd /home/runner/gitea-runner 2>/dev/null || cd /root/gitea-runner
 fi
 rm -f .runner
-(umask 077; cat >.runner)
+(umask 077; while IFS= read -r LINE && [ -n "$LINE" ]; do printf '%s\n' "$LINE"; done >.runner)
 # gitea-runner also writes to it
 [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" .runner
 RUNNER_LOG=` + runnerLogPath + `
@@ -69,15 +69,15 @@ RUNNER_LOG=` + runnerLogPath + `
 ` + environmentScript + `if [ -z "$ARVM_TOOL_CACHE" ] && make_tool_cache; then
   ARVM_TOOL_CACHE=/opt/hostedtoolcache
 fi
-CONFIG=()
+ARVM_CONFIG=()
 if [ -n "$ARVM_TOOL_CACHE" ]; then
   ARVM_VARIABLES+=("RUNNER_TOOL_CACHE=$ARVM_TOOL_CACHE")
   rm -f arvm.yaml
   printf '%s\n' 'runner: {envs: {RUNNER_TOOL_CACHE: "${RUNNER_TOOL_CACHE}"}}' >arvm.yaml
   [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" arvm.yaml
-  CONFIG=(--config arvm.yaml)
+  ARVM_CONFIG=(--config arvm.yaml)
 fi
-nohup "${ARVM_RUN[@]}" env "${ARVM_VARIABLES[@]}" ./gitea-runner "${CONFIG[@]}" daemon >"$RUNNER_LOG" 2>&1 </dev/null &
+(set -- "${ARVM_RUN[@]}" ./gitea-runner "${ARVM_CONFIG[@]}" daemon; export_variables; exec nohup "$@") >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
 const (

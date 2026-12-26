@@ -37,8 +37,6 @@ type InstanceSpec struct {
 	// DockerMirror is the registry mirror for Docker in the instance. It does not concern
 	// backends either
 	DockerMirror string
-	Labels       map[string]string
-	Env          map[string]string
 }
 
 // InstanceSetting is an optional instance setting of a pool, named as in the

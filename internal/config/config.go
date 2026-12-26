@@ -278,6 +278,14 @@ type InstanceConfig struct {
 	// User that runs jobs, with sudo and access to Docker. arvm creates it if needed.
 	// With root, jobs run as root
 	User string `yaml:"user" toml:"user" json:"user" jsonschema:"default=runner,pattern=^[a-z_][a-z0-9_-]*$,maxLength=32,example=runner"`
+	// Environment variables for all jobs, such as TZ. Not for secrets, since every
+	// job can read them
+	Env map[string]string `yaml:"env" toml:"env" json:"env"`
+	// Path of a bash script that runs before each job, as the user that runs jobs.
+	// Every job can read it. Only for GitHub
+	JobStartedHook string `yaml:"job_started_hook" toml:"job_started_hook" json:"job_started_hook"`
+	// Path of a bash script that runs after each job, like job_started_hook
+	JobCompletedHook string `yaml:"job_completed_hook" toml:"job_completed_hook" json:"job_completed_hook"`
 	// Install Docker in the instance
 	Nested bool `yaml:"nested" toml:"nested" json:"nested" jsonschema:"default=false"`
 	// Address of a registry mirror for Docker Hub, which Docker in the instance uses
@@ -575,6 +583,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("pool %q %w", p.Name, err)
 		}
 		if err := c.validatePoolProvider(p); err != nil {
+			return err
+		}
+		if err := p.validateEnv(); err != nil {
 			return err
 		}
 		if p.MinRunners < 0 || p.MinRunners > p.MaxRunners {

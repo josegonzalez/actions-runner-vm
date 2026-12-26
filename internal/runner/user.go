@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -198,12 +199,13 @@ func withUser(arg, user string) []string {
 }
 
 // giveToUser gives a user the files that it needs to run jobs. It must follow
-// everything that can create some, and precede the registration of a runner.
-func (m *Manager) giveToUser(ctx context.Context, b types.Backend, instanceID, user string, sw software, logOutput func(output string)) error {
+// everything that can create some, and precede the registration of a runner. variables are
+// the lines of jobVariables, which can choose the tool cache.
+func (m *Manager) giveToUser(ctx context.Context, b types.Backend, instanceID, user string, sw software, variables string, logOutput func(output string)) error {
 	if user == config.RootUser {
 		return nil
 	}
-	if err := m.runSetup(ctx, b, instanceID, "owner script", []string{"bash", "-c", ownerScript, "owner", user, sw.dir}, logOutput); err != nil {
+	if err := m.runSetupWith(ctx, b, instanceID, "owner script", []string{"bash", "-c", ownerScript, "owner", user, sw.dir}, strings.NewReader(variables), logOutput); err != nil {
 		return fmt.Errorf("failed to prepare the user %s: %w", user, err)
 	}
 	return nil

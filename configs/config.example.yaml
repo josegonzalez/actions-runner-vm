@@ -110,6 +110,11 @@ pools:
       # setup_script: /etc/arvm/setup.sh  # to pull images and install tools, after Docker
       # docker_mirror: http://192.168.1.20:5000  # registry mirror for Docker Hub
       # user: root  # jobs run as the user runner by default, with sudo
+      # Every job can read these variables and scripts, so do not put secrets there
+      # env:
+      #   TZ: Europe/Berlin
+      # job_started_hook: /etc/arvm/job-started.sh  # runs before each job, only for GitHub
+      # job_completed_hook: /etc/arvm/job-completed.sh
     max_runners: 10
     min_runners: 0
     ephemeral: true

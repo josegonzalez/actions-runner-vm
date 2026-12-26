@@ -241,7 +241,9 @@ Only root and the user that runs arvm should be able to write to the script and 
 
 ### Variables and the tool cache
 
-The runner and its jobs get the variables in the instance's `/etc/environment`, in every pool. The script, `user_data` and the image can add some there:
+To set variables for the jobs of a pool, use [`instance.env`](configuration.md#variables-and-hooks). They replace those that are described here.
+
+The runner and its jobs also get the variables in the instance's `/etc/environment`, in every pool. The script, `user_data` and the image can add some there:
 
 - arvm reads lines such as `JAVA_HOME=/opt/java`, also with `export` in front or with quotes around the value. It skips all other lines, and does not expand anything such as `$HOME`.
 - They replace variables that the instance already has. In `PATH`, arvm only adds the directories that are missing, in front of the others.
@@ -250,7 +252,7 @@ The runner and its jobs get the variables in the instance's `/etc/environment`, 
 
 Actions such as `actions/setup-node` look for tools in the tool cache. It is `/opt/hostedtoolcache`, as on GitHub's own runners, and arvm creates it if necessary. A tool has the directory `<tool>/<version>/<architecture>` there, with an empty file `<architecture>.complete` next to it. Three things choose another directory:
 
-- One of the variables `RUNNER_TOOL_CACHE`, `RUNNER_TOOLSDIRECTORY` and `AGENT_TOOLSDIRECTORY`, in this order.
+- One of the variables `RUNNER_TOOL_CACHE`, `RUNNER_TOOLSDIRECTORY` and `AGENT_TOOLSDIRECTORY`, in this order. They can also be in `instance.env`.
 - One of them in the file `.env` in the runner's directory. It replaces the variable of the instance with the same name.
 - An existing `_work/_tool` in the runner's directory, which the runner then uses.
 

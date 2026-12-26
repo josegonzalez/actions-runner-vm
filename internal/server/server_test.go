@@ -427,6 +427,10 @@ func TestCheckFiles(t *testing.T) {
 		{config.InstanceConfig{UserData: dir}, []string{"instance.user_data of pool p2", dir, "not a regular file"}},
 		{config.InstanceConfig{SetupScript: "relative.sh"}, []string{"instance.setup_script of pool p2", "relative.sh", "#!"}},
 		{config.InstanceConfig{SetupScript: largest}, nil},
+		{config.InstanceConfig{JobStartedHook: script, JobCompletedHook: noInterpreter}, nil},
+		{config.InstanceConfig{JobStartedHook: missing, JobCompletedHook: script}, []string{"instance.job_started_hook of pool p2", missing}},
+		{config.InstanceConfig{JobStartedHook: script, JobCompletedHook: windows}, []string{"instance.job_completed_hook of pool p2", windows, "Windows line endings"}},
+		{config.InstanceConfig{JobCompletedHook: pipe}, []string{"instance.job_completed_hook of pool p2", pipe, "not a regular file"}},
 		{config.InstanceConfig{SetupScript: link}, nil},
 	} {
 		// New returns the error
@@ -464,8 +468,9 @@ func TestFileSettings_ValuesAreNotPrinted(t *testing.T) {
 		"api.tls.key_file": func(cfg *config.Config, value string) {
 			cfg.API.TLS = config.TLSConfig{Enabled: true, CertFile: "exists", KeyFile: value}
 		},
-		"instance.user_data of pool p1":    func(cfg *config.Config, value string) { cfg.Pools[0].Instance.UserData = value },
-		"instance.setup_script of pool p1": func(cfg *config.Config, value string) { cfg.Pools[0].Instance.SetupScript = value },
+		"instance.user_data of pool p1":        func(cfg *config.Config, value string) { cfg.Pools[0].Instance.UserData = value },
+		"instance.setup_script of pool p1":     func(cfg *config.Config, value string) { cfg.Pools[0].Instance.SetupScript = value },
+		"instance.job_started_hook of pool p1": func(cfg *config.Config, value string) { cfg.Pools[0].Instance.JobStartedHook = value },
 	}
 	valid := newTestServer(t, "127.0.0.1:0")
 	valid.shutdown()
