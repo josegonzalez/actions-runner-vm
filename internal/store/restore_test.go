@@ -704,6 +704,10 @@ func TestBackup_EarlierVersions(t *testing.T) {
 		}},
 		{"settings", []string{"CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at DATETIME NOT NULL)"}},
 		{"disabled runners", []string{"ALTER TABLE runners ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0"}},
+		{"stopped jobs", []string{
+			"ALTER TABLE runners ADD COLUMN job_stopped_at DATETIME",
+			"ALTER TABLE runners ADD COLUMN job_stop_limit TEXT",
+		}},
 	} {
 		queries = append(queries, version.added...)
 		t.Run(version.name, func(t *testing.T) {

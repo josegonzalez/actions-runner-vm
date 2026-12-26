@@ -292,6 +292,7 @@ pools:
 | `labels` | Required | Labels that jobs can ask for. Pools with the same provider and labels [share jobs](multiple-hosts.md). Those of Gitea pools cannot contain `:` or `,`. |
 | `max_runners` | `10` | Maximum runners in the pool. |
 | `min_runners` | `0` | Runners kept waiting for a job, so that it starts without delay. They count towards `max_runners`. |
+| `max_job_time` | No limit | How long a job may run, such as `8h` or `1d12h`, at least `1m`. arvm then stops the job and deletes its runner. See [Job time limit](#job-time-limit). |
 | `enabled` | `true` | Whether arvm creates runners in the pool. With `false`, the pool is as after [`arvmctl pool disable`](command-reference.md#pools): it gets no new runners, and those without a job are removed. `arvmctl pool enable` and `disable` win over this setting until you change it. An empty value counts as not set, so the pool is enabled. The rest of its settings must still be valid. |
 | `ephemeral` | `false` | Has no effect other than a warning at startup unless it is `true`. Runners are always deleted after one job. |
 | `instance.image` | Required | Image to create instances from. Its format depends on the backend. |
@@ -318,6 +319,26 @@ Each runner is named `arvm-<pool>-<id>`, where `<id>` is 8 characters, and its i
 | `firecracker` | Lowercase letters, digits and `-` | 49 |
 
 A pool name can never contain `/` or be `.` or `..`, since the [HTTP API](http-api.md) takes pool names in its paths. Since runner names start with `arvm-` and end with the id, a pool name may start with a digit or `-` and end with `-`.
+
+### Job time limit
+
+`max_job_time` keeps a job that hangs from occupying a place in the pool for days. A workflow can set `timeout-minutes` as high as it wants, and GitHub only stops a job on a self-hosted runner after five days.
+
+```yaml
+pools:
+  - name: linux-x64
+    backend: incus-vms
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: images:ubuntu/24.04
+    max_job_time: 8h
+```
+
+- **What counts:** the time since arvm heard that the job started. It includes all steps, but not the time in the queue or for creating the runner. A restart of arvm does not reset it, and the time in which the host sleeps counts too.
+- **When:** arvm checks every minute, so a job may run up to a minute longer.
+- **What happens:** arvm [asks the runner to stop](architecture.md#jobs-that-run-too-long). The job then ends on GitHub with `The runner has received a shutdown signal`, or as canceled on Gitea. arvm cannot show its own reason there. The [logs of the runner](http-api.md#runner-logs) in arvm and the log of arvm have it. If the job has not ended two minutes later, arvm deletes the instance.
+- **Other limits:** it is a safety net and does not replace `timeout-minutes`, which stops a job more cleanly and says why in its log. The lower of the two applies. GitHub's default for `timeout-minutes` is 6 hours, so choose more than that unless all workflows are known to be shorter.
+- **Changes:** a new value also applies to jobs that already run, once arvm has restarted with it.
 
 ## API
 

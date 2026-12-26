@@ -35,8 +35,15 @@ type ending struct {
 	untouched bool
 }
 
-// lose notes that a runner is lost. The caller holds the mutex.
+// lose notes that a runner is lost, unless arvm has stopped its job. The caller holds
+// the mutex.
 func (m *Manager) lose(id string) {
+	r, err := m.store.GetRunner(id)
+	if err != nil {
+		m.log.Error().Err(err).Str("runner", id).Msg("Failed to load runner")
+	} else if r != nil && r.JobStoppedAt.Valid {
+		return
+	}
 	e := m.endings[id]
 	e.lost = true
 	m.endings[id] = e

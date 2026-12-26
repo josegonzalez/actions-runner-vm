@@ -185,6 +185,8 @@ Pools do not separate the users of a scope, since everyone in it can ask for the
 
 Keep the time limit of jobs in Gitea, `[actions] ENDLESS_TASK_TIMEOUT`, below 24 hours. Its default is 3 hours. Gitea does not reliably say whether a runner has a job. If arvm also cannot use Gitea's lists of jobs, it removes a runner that it has disabled once Gitea has said for 24 hours that the runner is not busy, which could end a longer job.
 
+A pool can have a limit of its own, [`max_job_time`](configuration.md#job-time-limit). The lower one applies.
+
 ## Images
 
 The [image requirements](backends.md#image-requirements) apply, with these differences for Gitea:

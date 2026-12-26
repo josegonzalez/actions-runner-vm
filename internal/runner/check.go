@@ -225,6 +225,11 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 		m.retryDeregister(ctx, r, down, due)
 		return
 	}
+	if state == string(StateTerminating) && r.JobStoppedAt.Valid {
+		// Its provider can still refuse to remove it because of the job
+		m.cleanupUnregistered(r.ID, due)
+		return
+	}
 	if m.skipped(ctx, r, down, due) {
 		return
 	}
@@ -263,8 +268,9 @@ func (m *Manager) retryDeregister(ctx context.Context, r *store.Runner, down out
 	})
 }
 
-// cleanupUnregistered deletes a runner that was never registered, or one that failed
-// and has no instance, so that it cannot have a job.
+// cleanupUnregistered deletes a runner without asking its provider: one that was never
+// registered, one that failed and has no instance, so that it cannot have a job, or one
+// whose job arvm has stopped.
 func (m *Manager) cleanupUnregistered(id string, due func(r *store.Runner) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

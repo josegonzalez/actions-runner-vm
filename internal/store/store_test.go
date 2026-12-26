@@ -767,6 +767,31 @@ func TestListRunnerLogs_PagesByID(t *testing.T) {
 	}
 }
 
+func TestSetJobStopped(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.CreateRunner(&Runner{ID: "r", Name: "r", State: "busy"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	for _, limit := range []string{"1h", ""} {
+		before, err := s.GetRunner("r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetJobStopped("r", limit, at); err != nil {
+			t.Fatal(err)
+		}
+		// Another update with an older record must not change it
+		if err := s.UpdateRunner(before); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.GetRunner("r")
+		if err != nil || r.JobStopLimit.String != limit || r.JobStoppedAt.Valid != (limit != "") || (limit != "" && !r.JobStoppedAt.Time.Equal(at)) {
+			t.Errorf("Expected the limit %q, got %+v, %v", limit, r, err)
+		}
+	}
+}
+
 func TestAddRunnerLogOnce(t *testing.T) {
 	s := newTestStore(t)
 	for _, add := range []struct{ runner, level, message string }{

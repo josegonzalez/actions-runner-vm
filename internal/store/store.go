@@ -98,7 +98,9 @@ func (s *Store) migrate() error {
 			registered_at DATETIME,
 			busy_at DATETIME,
 			completed_at DATETIME,
-			disabled INTEGER NOT NULL DEFAULT 0
+			disabled INTEGER NOT NULL DEFAULT 0,
+			job_stopped_at DATETIME,
+			job_stop_limit TEXT
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_runners_pool ON runners(pool_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_runners_state ON runners(state)`,
@@ -180,6 +182,8 @@ func (s *Store) migrate() error {
 		{"runners", "provider", "TEXT NOT NULL DEFAULT 'github'"},
 		{"jobs", "provider", "TEXT NOT NULL DEFAULT 'github'"},
 		{"runners", "disabled", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "job_stopped_at", "DATETIME"},
+		{"runners", "job_stop_limit", "TEXT"},
 	} {
 		if err := s.addColumn(c.table, c.name, c.definition); err != nil {
 			return err
@@ -235,12 +239,16 @@ type Runner struct {
 	// Disabled means that the provider was asked to give the runner no more jobs.
 	// Only SetRunnerDisabled changes it.
 	Disabled bool
+	// JobStoppedAt is when arvm began to stop the job since it ran longer than
+	// JobStopLimit. Only SetJobStopped changes them.
+	JobStoppedAt sql.NullTime
+	JobStopLimit sql.NullString
 }
 
 // runnerColumns are the columns that scanRunner reads.
 const runnerColumns = `id, name, pool_id, backend_type, provider, instance_id, github_runner_id, jit_config,
 	state, current_job_id, error_message, created_at, updated_at,
-	started_at, registered_at, busy_at, completed_at, disabled`
+	started_at, registered_at, busy_at, completed_at, disabled, job_stopped_at, job_stop_limit`
 
 // scanRunner reads a runner from a row of runnerColumns.
 func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
@@ -249,7 +257,7 @@ func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
 		&r.ID, &r.Name, &r.PoolID, &r.BackendType, &r.Provider, &r.InstanceID, &r.GitHubRunnerID,
 		&r.JITConfig, &r.State, &r.CurrentJobID, &r.ErrorMessage, &r.CreatedAt,
 		&r.UpdatedAt, &r.StartedAt, &r.RegisteredAt, &r.BusyAt, &r.CompletedAt,
-		&r.Disabled,
+		&r.Disabled, &r.JobStoppedAt, &r.JobStopLimit,
 	)
 	return r, err
 }
@@ -308,6 +316,15 @@ func (s *Store) UpdateRunner(r *Runner) error {
 // not count as an update of the runner.
 func (s *Store) SetRunnerDisabled(id string, disabled bool) error {
 	_, err := s.db.Exec("UPDATE runners SET disabled = ? WHERE id = ?", disabled, id)
+	return err
+}
+
+// SetJobStopped saves when arvm began to stop the job of a runner, and the limit that the
+// job was over. An empty limit means that the job may go on. It does not count as an
+// update of the runner.
+func (s *Store) SetJobStopped(id, limit string, at time.Time) error {
+	_, err := s.db.Exec("UPDATE runners SET job_stopped_at = ?, job_stop_limit = ? WHERE id = ?",
+		sql.NullTime{Time: at, Valid: limit != ""}, sql.NullString{String: limit, Valid: limit != ""}, id)
 	return err
 }
 

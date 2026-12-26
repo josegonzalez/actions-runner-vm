@@ -167,6 +167,7 @@ type Manager struct {
 	returned map[string]time.Time
 	checkNow chan struct{}
 	endings  map[string]ending // Of runners that are being deleted
+	stopping map[string]bool   // Their job is being stopped at its time limit
 	// lastAsked is the runner that checkConnections asked about last.
 	lastAsked string
 	// lastFailed has the runner whose request ended the last round of checks
@@ -256,6 +257,7 @@ func NewManager(
 		returned:        make(map[string]time.Time),
 		checkNow:        make(chan struct{}, 1),
 		endings:         make(map[string]ending),
+		stopping:        make(map[string]bool),
 	}
 	if providers.Gitea != nil {
 		m.gitea = newGiteaProvider(providers.Gitea, s, log)
@@ -297,7 +299,7 @@ func (m *Manager) Start(ctx context.Context) error {
 			m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
 		}
 	}
-	m.wg.Add(2)
+	m.wg.Add(3)
 	go func() {
 		defer m.wg.Done()
 		m.check(ctx)
@@ -306,6 +308,10 @@ func (m *Manager) Start(ctx context.Context) error {
 	go func() {
 		defer m.wg.Done()
 		m.drainLoop(ctx)
+	}()
+	go func() {
+		defer m.wg.Done()
+		m.jobTimeLoop(ctx)
 	}()
 
 	m.log.Info().Msg("Runner manager started")
