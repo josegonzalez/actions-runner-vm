@@ -11,6 +11,7 @@ If you run one server per host in the same repository or organization:
 - Give each its own private key of the GitHub App, so that you can revoke one alone.
 - Use different labels if a job must run on a certain host. With the same labels, GitHub may give a job to a host that is full while another is free.
 - A host that is off may keep jobs that GitHub has already assigned to it. They can wait even if another host is free.
+- For [Gitea](gitea.md), there is no prefix to set. Servers with the same labels in the same scope all create a runner for each job, so use different labels, or one server.
 
 ## Separate Incus servers
 
@@ -53,13 +54,13 @@ pools:
 
 ## How jobs are shared
 
-Pools share jobs when they have the same set of labels. Their order and case do not matter. A job can run in any of them, so all of them should isolate jobs equally well.
+Pools share jobs when they have the same [provider](configuration.md#pools) and the same set of labels. Their order and case do not matter. A job can run in any of them, so all of them should isolate jobs equally well.
 
 - A new runner goes to the pool with the most free capacity, which is `max_runners` minus its current runners.
-- Once a pool is full, its jobs go to the others. When all are full, jobs wait on GitHub.
+- Once a pool is full, its jobs go to the others. When all are full, jobs wait on GitHub or Gitea.
 - Each pool's `max_runners` is the limit for that host. Set it to what the host can handle.
 - A pool whose runners fail to provision is skipped for 10 seconds. The delay doubles with each further failure, up to 5 minutes.
-- Pools with different labels do not share jobs, even if a job matches both. GitHub then picks one of them.
+- Pools with different labels do not share jobs, even if a job matches both. GitHub then picks one of them. For Gitea, arvm [picks one](gitea.md#labels-and-jobs).
 
 To take a host out for maintenance, disable its pool and wait for its busy runners to finish:
 

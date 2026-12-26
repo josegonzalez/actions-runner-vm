@@ -30,6 +30,8 @@ This page explains how arvm turns a queued job into a running one. Read it when 
 +--------------------------------------------------+
 ```
 
+The diagram shows the way of a GitHub job. For Gitea, its own listener takes the place of the first two boxes, see [Gitea](#gitea). The rest is the same.
+
 ## Scale sets
 
 A runner scale set is GitHub's name for a group of runners that grows and shrinks with demand. arvm uses them through GitHub's [scale set client](https://github.com/actions/scaleset), as Actions Runner Controller does.
@@ -81,13 +83,25 @@ On backends with cloning, runners with the same image and setup share a base. It
 - A base that is too old is still used while its successor is built in the background.
 - A base is not deleted while it is being cloned.
 
+## Gitea
+
+A [Gitea](gitea.md) server does not send its jobs, and has no scale sets. After each [`gitea.poll_interval`](configuration.md#gitea), arvm lists the queued and the running jobs of its scope:
+
+1. A queued job counts for one set of Gitea pools with the same labels: of those that have all of the job's labels, the one with the fewest labels that has an enabled pool.
+2. The dispatcher creates missing runners as for GitHub. A free place under [`max_concurrent_runners`](configuration.md#global) goes to the set with the oldest waiting job.
+3. Once an instance is ready and gitea-runner installed, arvm registers an ephemeral runner with Gitea, and passes only that runner's credentials to the instance. Gitea's registration token is shared and can be used again, so a job must never read it.
+4. Gitea gives the job to a runner with its labels. This may not be the one created for it.
+5. When a job is in neither list anymore, arvm asks for it, and deletes the instance once Gitea says that it is completed.
+
+If the lists cannot be read, arvm keeps the last demand, and completes no job.
+
 ## Runner states
 
 | State | Meaning |
 |-------|---------|
 | `pending` | Waiting to be provisioned. |
 | `provisioning` | The instance is being created, or the runner installed. Includes waiting for a [base](#bases). |
-| `registering` | Registered on GitHub, and starting. Lasts until the runner is [connected to GitHub](#runners-that-do-not-connect), or gets a job. |
+| `registering` | Registered at its provider, and starting. For GitHub, lasts until the runner is [connected](#runners-that-do-not-connect), or gets a job. For Gitea, until it was started. |
 | `idle` | Ready for a job. |
 | `busy` | Running a job. |
 | `terminating` | Being deleted. Counts towards the limits until its instance is gone. |
@@ -100,22 +114,23 @@ On backends with cloning, runners with the same image and setup share a base. It
 The [logs of a runner](http-api.md#runner-logs) must outlive its instance, but reading every instance all the time would be wasteful:
 
 - arvm stores the output of the install scripts and provisioning errors in its database as they happen. If provisioning fails, it adds the console log.
-- The Actions runner writes its output to `/var/log/arvm-runner.log` in the instance. arvm reads that file when someone asks for the logs, and every two seconds while someone follows them.
+- The Actions runner, or gitea-runner, writes its output to `/var/log/arvm-runner.log` in the instance. arvm reads that file when someone asks for the logs, and every two seconds while someone follows them.
 - Just before arvm deletes an instance, it saves the end of that file in the database. An instance that does not answer within 10 seconds is deleted without saving.
 
 Jobs can change anything in their instance, including that file. arvm therefore limits how much it reads, and replaces characters that could control a terminal.
 
 ## Cleaning up
 
-A missed message or a crash must not leave instances behind, so arvm does not rely on GitHub's messages alone. It saves every runner in its SQLite database, and checks them at startup and every minute:
+A missed message or a crash must not leave instances behind, so arvm does not rely on GitHub's messages or Gitea's job lists alone. It saves every runner in its SQLite database, and checks them at startup and every minute:
 
-- Runners whose setup was interrupted by a restart are deleted at startup. If a runner was already registered, it may have a job, so arvm first asks GitHub to remove it.
+- Runners whose setup was interrupted by a restart are deleted at startup. If a runner was already registered, it may have a job, so arvm first asks its provider to remove it.
 - Unfinished [bases](#bases), those that no pool uses, and all but the newest of each kind are deleted at startup, before arvm creates runners. This only happens if a backend has cloning enabled. After a build, the older bases that it replaces are deleted too.
-- Idle and busy runners that GitHub no longer knows are deleted. A runner unregisters after its job, so these are done.
-- Idle runners that are [not connected to GitHub](#runners-that-do-not-connect), for example since their host was restarted, are replaced.
+- Idle and busy runners that their provider no longer knows are deleted. A runner unregisters after its job, so these are done.
+- Idle runners that are [not connected](#runners-that-do-not-connect), for example since their host was restarted, are replaced.
 - The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
 - If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart.
-- If the instance is gone, but GitHub cannot be reached to remove the runner there, the runner stays `terminating` and arvm tries again every five minutes, for up to a day. It no longer counts towards the limits.
+- Idle runners of a pool that now has [another provider](gitea.md#move-a-pool-to-another-provider) are deleted, unless they have a job.
+- If the instance is gone, but GitHub or Gitea cannot be reached to remove the runner there, the runner stays `terminating` and arvm tries again every five minutes, for up to a day. It no longer counts towards the limits.
 
 Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. Each attempt may take 5 minutes, and counts as failed after that. An instance that is still being created is deleted as soon as it runs, or once its creation has ended.
 
@@ -140,6 +155,8 @@ A runner whose process does not run would otherwise count as one that takes the 
 
 In both cases, arvm asks GitHub to remove the runner first, and keeps it if it [has a job](#runners-that-may-have-a-job). It also keeps a runner if GitHub does not answer, or does not clearly say that the runner is offline. Busy runners are not checked, since GitHub itself ends the job of a runner that is gone.
 
+For Gitea, a runner counts as ready once it was started. Every minute, arvm asks about each runner that has been idle or busy for more than 2 minutes, and replaces an idle one that is offline in two checks in a row, unless it has a job. This does not count as a failed setup.
+
 These questions count towards the hourly limit that GitHub has for the requests of an app. A new runner usually takes one, and one that does not connect takes 12. The checks take at most 1200 an hour.
 
 ### Runners that may have a job
@@ -153,6 +170,8 @@ Setting up a runner can fail after it was started, for example if the connection
 | An error | The runner becomes `failed`, but its instance is kept until GitHub answers. |
 
 An idle runner that is offline is only deleted after the first answer. After any other, it stays idle.
+
+Gitea also removes a runner that has a job, and does not reliably say whether there is one. arvm therefore looks for the job before it removes a registered Gitea runner: it disables the runner, so that it gets no new job, waits 2 seconds, and reads the running jobs twice. It also asks for each job that it has stored for the runner and that is not completed. This can take up to 2 minutes. If Gitea cannot answer, or a list is incomplete, the runner stays disabled, its instance is kept and arvm asks again. Only if the lists stay unusable for a runner without a known job, and Gitea says for 24 hours that it is not busy, is it removed. See the [job time limit](gitea.md#job-time-limit).
 
 The same question comes before each further attempt to delete an instance, also if you deleted the runner yourself. If the first attempt failed and the runner has a job, arvm only tries again after that job, so repeat the deletion if it cannot wait.
 

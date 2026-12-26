@@ -12,7 +12,7 @@ make test
 make vet
 ```
 
-Unit tests use fakes for GitHub and the backends, so they need no credentials and create no instances.
+Unit tests use fakes for GitHub, Gitea and the backends, so they need no credentials and create no instances.
 
 | Target | Description |
 |--------|-------------|

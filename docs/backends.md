@@ -19,13 +19,13 @@ The backends on Linux can also be used from another machine through `remote`, ex
 
 ## Image requirements
 
-arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to [contain it](#images-that-contain-the-runner). It must provide `bash`, `curl` and `tar`, and have internet access. Commands and jobs run as root, in `/home/runner` if that directory exists and in `/root` otherwise.
+arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to [contain it](#images-that-contain-the-runner). It must provide `bash`, `curl` and `tar`, and have internet access. [Gitea pools need other tools](gitea.md#images). Commands and jobs run as root, in `/home/runner` if that directory exists and in `/root` otherwise.
 
 Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them, or [install them with cloud-init](#installing-packages-with-cloud-init). On Orbstack, [cloning](#cloning-runners-from-a-base) installs everything only once.
 
 ### Images that contain the runner
 
-Without cloning, arvm downloads the Actions runner into every new instance. To avoid that, add the runner to the image. arvm uses it if it has exactly the version that arvm would install, which is [`global.runner_version`](configuration.md#global) or the one that the arvm release pins. There is nothing to set. This is only for GitHub pools, not for Gitea's runner.
+Without cloning, arvm downloads the Actions runner into every new instance. To avoid that, add the runner to the image. arvm uses it if it has exactly the version that arvm would install, which is [`global.runner_version`](configuration.md#global) or the one that the arvm release pins. There is nothing to set. This section is about GitHub pools. For Gitea pools, see [Images](gitea.md#images).
 
 arvm looks in the directory that it installs the runner into: `/home/runner/actions-runner` if `/home/runner` exists, and `/root/actions-runner` otherwise. The runner's [logs](http-api.md#runner-logs) say what it found:
 
@@ -335,7 +335,7 @@ arvm waits up to five minutes for an instance before it installs the runner. Sta
 
 Without `nested`, arvm does not check whether Docker runs, even if the image has it, except on the `docker` backend. Set `nested: true` if your jobs need Docker from the start.
 
-After the installation, arvm checks that the Actions runner starts. If it does not, for example because a library is missing, the setup fails with `the Actions runner does not start in this image` and the runner's output. arvm installs the libraries on the distributions that the runner's own script knows. On others, the image must have them. This check does not notice every missing library, such as OpenSSL. A runner that lacks one starts, but fails with an error that it [did not connect to GitHub](architecture.md#runners-that-do-not-connect).
+After the installation in a GitHub pool, arvm checks that the Actions runner starts. If it does not, for example because a library is missing, the setup fails with `the Actions runner does not start in this image` and the runner's output. arvm installs the libraries on the distributions that the runner's own script knows. On others, the image must have them. This check does not notice every missing library, such as OpenSSL. A runner that lacks one starts, but fails with an error that it [did not connect to GitHub](architecture.md#runners-that-do-not-connect).
 
 ## See also
 

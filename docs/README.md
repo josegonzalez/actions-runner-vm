@@ -1,6 +1,6 @@
 # Documentation
 
-Complete documentation for arvm, a GitHub Actions runner orchestrator for VM and container backends.
+Complete documentation for arvm, a runner orchestrator for GitHub Actions and Gitea Actions on VM and container backends.
 
 These docs assume you are comfortable with GitHub Actions workflows and the Linux command line, but new to running self-hosted runners at scale.
 
@@ -15,6 +15,7 @@ These docs assume you are comfortable with GitHub Actions workflows and the Linu
 ## Guides
 
 - [Configuration](configuration.md) - every setting in the configuration file, with defaults
+- [Gitea](gitea.md) - running the jobs of a self-hosted Gitea server
 - [Workflows](workflows.md) - switching to GitHub's runners when arvm is off, and public repositories
 - [Backends](backends.md) - choosing where runners run, and setting up Orbstack, Incus and LXD
 - [Multiple hosts](multiple-hosts.md) - spreading runners over several machines

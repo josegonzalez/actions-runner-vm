@@ -262,12 +262,12 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 | `runner_id` | The `id` of the runner that ran the job. |
 | `pool_id` | Name of the runner's pool. |
 | `repository` | Repository of the workflow, as `owner/name`. |
-| `workflow` | Path and Git ref of the workflow file. |
+| `workflow` | Path and Git ref of the workflow file. Left out for Gitea jobs. |
 | `job_name` | Name of the job. |
 | `labels` | Labels that the job asked for. |
 | `status` | `in_progress`, `completed`, or `unknown` if the runner is gone but arvm [got no message that the job is over](architecture.md#jobs-without-an-end). |
 | `result` | Result that the provider reported, such as `succeeded`. Left out until the job completes. |
-| `queued_at`, `assigned_at`, `started_at`, `completed_at` | When the job was queued, assigned to arvm, started and completed. |
+| `queued_at`, `assigned_at`, `started_at`, `completed_at` | When the job was queued, assigned to arvm, started and completed. Gitea jobs have no `assigned_at`. |
 
 Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs. Jobs with the status `unknown` have no `result` and no `completed_at` either.
 
@@ -321,15 +321,15 @@ Each line starts with where it comes from:
 
 | Source | Content |
 |--------|---------|
-| `setup` | Output of the scripts that install the Actions runner and, with `nested`, Docker. Also says whether the [runner of the image](backends.md#images-that-contain-the-runner) was used or replaced, if there is one. |
+| `setup` | Output of the scripts that install the Actions runner, or gitea-runner, and, with `nested`, Docker. Also says whether the [runner of the image](backends.md#images-that-contain-the-runner) was used or replaced, if there is one. |
 | `error` | Why the runner could not be provisioned or did not connect, or why its output could not be read. |
 | `console` | Console log of the instance. Only stored when provisioning fails, and empty on Orbstack. |
-| `runner` | Output of the Actions runner. It has its own times. |
+| `runner` | Output of the Actions runner or gitea-runner. It has its own times. |
 
 - **Job output:** the output of a job's steps is not in these logs. Read it on GitHub.
 - **After deletion:** the logs stay available until their [retention](configuration.md#storage) ends. The request then returns `404 Not Found`, as for a runner that never existed.
 - **Size:** arvm keeps the last 256 KiB of the output of each script, of the console log and of the Actions runner. A line says so if earlier output was cut.
-- **Hidden content:** the just-in-time configuration that registers the runner is replaced by `*`, and control characters by `?`.
+- **Hidden content:** the just-in-time configuration that registers a GitHub runner, and the registration and token of a Gitea runner, are replaced by `*`, and control characters by `?`.
 - **Missing output:** arvm reads the Actions runner's output from the instance, and saves it just before it deletes the instance. If the instance does not answer within 10 seconds, it is deleted without saving.
 
 With `follow=true`, the response first has the existing logs and then new lines every few seconds. It ends when the runner is deleted or arvm stops. The [dashboard](dashboard.md) follows logs the same way, at `/runners/{id}/logs?follow=1`:
@@ -372,7 +372,7 @@ arvm_runners{pool="linux-runners",state="failed"} 0
 
 ### Check the connection to GitHub and Gitea
 
-`/ready` answers `200` with `{"status":"ready"}` if arvm can get jobs from each provider that has pools:
+`/ready` answers `200` with `{"status":"ready"}` if arvm can get jobs from each provider that has pools. The [dashboard](dashboard.md) shows the same:
 
 - **GitHub:** it answered for every scale set in the last 3 minutes.
 - **Gitea:** it answered in the last 3 minutes plus `gitea.poll_interval`, which is 10 seconds by default.
@@ -472,6 +472,23 @@ groups:
         for: 5m
         annotations:
           summary: arvm cannot get jobs from GitHub
+```
+
+### Alert when Gitea does not answer
+
+There is no metric for the time of Gitea's last answer. Alert on `/ready`, or on [`arvm_gitea_requests_total`](#events). This rule fires if arvm has asked Gitea for jobs for 15 minutes without an answer with status `200`:
+
+```yaml
+groups:
+  - name: arvm-gitea-connection
+    rules:
+      - alert: ArvmNoGiteaConnection
+        expr: |
+          sum by (instance) (increase(arvm_gitea_requests_total{endpoint="jobs"}[15m])) > 0
+          unless sum by (instance) (increase(arvm_gitea_requests_total{endpoint="jobs",code="200"}[15m])) > 0
+        for: 5m
+        annotations:
+          summary: arvm cannot get jobs from Gitea
 ```
 
 ### State

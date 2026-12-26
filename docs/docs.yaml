@@ -2,6 +2,7 @@ docs:
   - getting-started.md
   - command-reference.md
   - configuration.md
+  - gitea.md
   - workflows.md
   - backends.md
   - multiple-hosts.md
