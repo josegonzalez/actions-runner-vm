@@ -172,7 +172,7 @@ packages:
 - If cloud-init fails or takes longer than 15 minutes, so does the runner, and the error is in its logs. Errors that cloud-init can recover from, such as an unknown key, do not count.
 - Keep `#cloud-config` as the first line. Without it, cloud-init ignores the file, and arvm does not detect that.
 - Only root and the user that runs arvm should be able to write to the file and its directory, since cloud-init runs its commands as root in the instances.
-- arvm refuses to start if it cannot read the file, and reads it again for each runner. With cloning, a changed file leads to a new base.
+- arvm refuses to start if it cannot read the file or if it is not a regular file, and reads it again for each runner. With cloning, a changed file leads to a new base.
 
 The image must contain cloud-init. Otherwise runners fail with an error that says so:
 

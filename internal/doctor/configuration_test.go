@@ -13,10 +13,15 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 )
 
 // certificate returns a certificate and its key in PEM format.
@@ -74,7 +79,7 @@ func TestConfiguration_Problems(t *testing.T) {
 		}, []string{"isolate_network"}},
 		{"missing certificate", func(s *setup) {
 			s.rest = "api: {tls: {enabled: true, cert_file: /missing.crt, key_file: /missing.key}}\n"
-		}, []string{"TLS certificate", "/missing.crt", "api.tls"}},
+		}, []string{"api.tls.cert_file", "/missing.crt"}},
 		{"key of another certificate", func(s *setup) {
 			cert, _ := certificate(t)
 			_, key := certificate(t)
@@ -148,34 +153,143 @@ func TestConfiguration_NotReadable(t *testing.T) {
 
 // What was set by mistake can be anything, such as the contents of the file.
 func TestConfiguration_ValuesAreNotPrinted(t *testing.T) {
-	for _, tt := range []struct {
-		name, value string // The value is for YAML
-	}{
-		{"contents", `"#cloud-config\npassword: hunter2\n"`},
-		{"one line", `"password: hunter2"`},
-		{"comment", `"#hunter2"`},
-		{"long", "hunter2" + strings.Repeat("a", 500)},
+	cert, _ := certificate(t)
+	settings := map[string]func(s *setup, value string){
+		"instance.user_data of pool p1": func(s *setup, value string) {
+			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, user_data: " + value + "}}\n"
+		},
+		"instance.setup_script of pool p1": func(s *setup, value string) {
+			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, setup_script: " + value + "}}\n"
+		},
+		"api.listen": func(s *setup, value string) { s.rest = "api: {listen: " + value + "}\n" },
+		"api.tls.cert_file": func(s *setup, value string) {
+			s.rest = "api: {tls: {enabled: true, cert_file: " + value + ", key_file: /k}}\n"
+		},
+		"api.tls.key_file": func(s *setup, value string) {
+			s.rest = "api: {tls: {enabled: true, cert_file: " + s.write(filepath.Join(s.home, "c"), cert, 0o600) + ", key_file: " + value + "}}\n"
+		},
+		"github.private_key_path": func(s *setup, value string) { s.app = "  private_key_path: " + value + "\n" },
+		"gitea.token_path":        func(s *setup, value string) { s.gitea(200, `{"runners":[]}`, "token_path: "+value) },
+	}
+	for name, value := range map[string]string{
+		"password":               "hunter2",
+		"GitHub token":           "ghp_" + strings.Repeat("a1", 18),
+		"token":                  "token hunter2",
+		"Gitea token":            giteaToken,
+		"upper-case Gitea token": strings.ToUpper(giteaToken),
+		"contents":               "#cloud-config\npassword: hunter2\n",
+		"one line":               "password: hunter2",
+		"comment":                "#hunter2",
+		"private key":            testKey(),
+		"command":                "docker pull node/x",
+		"Base64":                 "q83vEjRWeJ/+q83vEjRWeA==",
+		"long":                   "hunter2" + strings.Repeat("a", 500),
+		"password in an address": "https://bob:hunter2@host/x",
+		"missing relative path":  "conf/missing",
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			for setting, change := range map[string]func(s *setup){
-				"instance.user_data of pool p1": func(s *setup) {
-					s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, user_data: " + tt.value + "}}\n"
-				},
-				"instance.setup_script of pool p1": func(s *setup) {
-					s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, setup_script: " + tt.value + "}}\n"
-				},
-				"api.listen":              func(s *setup) { s.rest = "api: {listen: " + tt.value + "}\n" },
-				"api.tls.cert_file":       func(s *setup) { s.rest = "api: {tls: {enabled: true, cert_file: " + tt.value + ", key_file: /k}}\n" },
-				"github.private_key_path": func(s *setup) { s.app = "  private_key_path: " + tt.value + "\n" },
-			} {
+		t.Run(name, func(t *testing.T) {
+			for setting, change := range settings {
 				s := newSetup(t)
-				change(s)
+				change(s, strconv.Quote(value))
 				o := s.run()
-				if o.problems != 1 || !strings.Contains(o.text, setting+" ") || strings.Contains(o.text, "hunter2") {
-					t.Errorf("Expected a problem with %s without its value, got:\n%s", setting, o.text)
+				if o.problems != 1 || !strings.Contains(o.text, setting+" ") {
+					t.Errorf("Expected a problem with %s, got:\n%s", setting, o.text)
+				}
+				for line := range strings.Lines(value) {
+					if strings.Contains(o.text, strings.TrimSpace(line)) {
+						t.Errorf("Expected no value of %s, got:\n%s", setting, o.text)
+					}
 				}
 			}
 		})
+	}
+	for setting, change := range settings {
+		if setting == "api.listen" {
+			continue
+		}
+		for _, value := range []string{"/missing/file", "./missing", "../missing", "~/missing"} {
+			s := newSetup(t)
+			change(s, strconv.Quote(value))
+			if o := s.run(); o.problems != 1 || !strings.Contains(o.text, value) || !strings.Contains(o.text, setting) {
+				t.Errorf("Expected a problem with %s and %s, got:\n%s", setting, value, o.text)
+			}
+		}
+	}
+}
+
+// The words before a path must not make it look like a secret.
+func TestConfiguration_UsualPathsArePrinted(t *testing.T) {
+	notRoot(t)
+	for setting, name := range map[string]string{
+		"gitea.token_path": "gitea-token", "github.private_key_path": "github-app.pem", "api.tls.cert_file": "server.crt",
+		"api.tls.key_file": "server.key", "instance.user_data": "gitea-token.yaml", "instance.setup_script": "setup.sh",
+	} {
+		for _, exists := range []bool{false, true} {
+			s := newSetup(t)
+			path := "/etc/arvm-missing/" + name
+			if exists {
+				path = s.write(filepath.Join(s.home, name), "", 0)
+			}
+			switch setting {
+			case "gitea.token_path":
+				s.gitea(200, "", "token_path: "+path)
+			case "github.private_key_path":
+				s.app = "  private_key_path: " + path + "\n"
+			case "api.tls.cert_file":
+				s.rest = "api: {tls: {enabled: true, cert_file: " + path + ", key_file: " + path + "}}\n"
+			case "api.tls.key_file":
+				cert, _ := certificate(t)
+				s.rest = "api: {tls: {enabled: true, cert_file: " + s.write(filepath.Join(s.home, "c"), cert, 0o600) + ", key_file: " + path + "}}\n"
+			default:
+				s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, " + strings.TrimPrefix(setting, "instance.") + ": " + path + "}}\n"
+			}
+			o := s.run()
+			i := slices.IndexFunc(o.lines, func(l line) bool { return l.status == "problem" })
+			if o.problems != 1 || i < 0 || !strings.Contains(o.lines[i].text, setting) || !strings.Contains(o.lines[i].text, path) {
+				t.Errorf("Expected a problem with %s and %s, got:\n%s", setting, path, o.text)
+			}
+		}
+	}
+}
+
+func TestConfiguration_FilesOfPools(t *testing.T) {
+	for _, setting := range []string{"user_data", "setup_script"} {
+		s := newSetup(t)
+		t.Chdir(s.home)
+		pipe := filepath.Join(s.home, "pipe")
+		if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for value, printed := range map[string]bool{
+			giteaToken: false, "hunter2": false, "docker pull node:24": false, "/missing.sh": true, pipe: true,
+		} {
+			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, " + setting + ": '" + value + "'}}\n"
+			o := s.run()
+			l := o.expect(Problem, "configuration", "instance."+setting+" of pool p1", "Correct the path or the file")
+			if strings.Contains(o.text, value) != printed || strings.Contains(l.text, "is not the path of a file") == printed {
+				t.Errorf("Expected %q to be printed: %t, got:\n%s", value, printed, o.text)
+			}
+		}
+	}
+}
+
+// Values that are not a path are hidden everywhere.
+func TestAddConfigSecrets(t *testing.T) {
+	d := &doctor{Options: Options{Printable: func(s string) string { return s }}}
+	cfg := &config.Config{Pools: []config.PoolConfig{
+		{Instance: config.InstanceConfig{UserData: "password: user-data", SetupScript: "#!/bin/sh\necho setup-script\n"}},
+		{Instance: config.InstanceConfig{UserData: giteaToken, SetupScript: "/etc/arvm/setup.sh"}},
+	}}
+	d.addConfigSecrets(cfg)
+	for text, want := range map[string]string{
+		"a password: user-data b": "a " + hide.Hidden + " b",
+		"a echo setup-script b":   "a " + hide.Hidden + " b",
+		"a " + giteaToken + " b":  "a " + hide.Hidden + " b",
+		"open /etc/arvm/setup.sh": "open /etc/arvm/setup.sh",
+	} {
+		if got := d.clean(text); got != want {
+			t.Errorf("Expected %q, got %q", want, got)
+		}
 	}
 }
 

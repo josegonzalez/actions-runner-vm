@@ -71,7 +71,7 @@ type Contents struct {
 // options and symbolic links. The file does not need to exist, but its directory
 // does. visit is as for ResolvePath.
 func DatabaseFile(path string, visit func(path string, info fs.FileInfo) error) (string, error) {
-	file, err := withoutOptions(path)
+	file, err := FilePath(path)
 	if err != nil {
 		return "", err
 	}

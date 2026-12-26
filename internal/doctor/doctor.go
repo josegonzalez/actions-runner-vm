@@ -2,6 +2,7 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +13,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -29,7 +32,7 @@ const (
 	// privacy is printed before the last line.
 	privacy = "This output can have names, paths, IDs and addresses. Check it before you post it publicly."
 
-	// checkLimit is how long each check may take.
+	// checkLimit is how long each check may take, except for those of backends.
 	checkLimit = 10 * time.Second
 	// cleanLimit is how long the end waits for checks that were left behind, so that
 	// they delete temporary files. The output of a stopped command can stay open for
@@ -58,8 +61,12 @@ type Result struct {
 	// a command, so every part of it that is not from arvm must be clean.
 	Fix string
 
+	// command is printed after Text, but as it is, like Fix.
+	command string
+
 	// more has other lines of the same check
 	more []Result
+
 	// learned keeps what later checks need. A check that takes too long goes on in
 	// the background, so it must not do that itself.
 	learned func()
@@ -93,7 +100,10 @@ type Options struct {
 	Now     func() time.Time
 	Lookup  func(name string) (*user.User, error)
 	Owner   func(path string, info fs.FileInfo) (uid int, mode fs.FileMode)
-	Limit   time.Duration // For each check
+	Limit   time.Duration // For each check, except for those of backends
+	// BackendLimit is for each check that asks a backend. By default, it is the limit
+	// of the server
+	BackendLimit time.Duration
 }
 
 // check is one line of the output, or more if it finds several things.
@@ -102,6 +112,7 @@ type check struct {
 	needs []string // Names of earlier checks that must not find a problem
 	slow  string   // What to do if it takes too long
 	run   func(ctx context.Context) []Result
+	limit time.Duration // Options.Limit if it is 0
 	// backend is set for a backend, without which arvm may still start
 	backend bool
 }
@@ -116,6 +127,7 @@ type doctor struct {
 	inspector    *github.Inspector
 	installation *github.Installation
 
+	changed          map[string]bool     // Whether a pool is enabled, if a command changed that
 	backends         map[string][]Result // By the name of the check
 	running          sync.WaitGroup      // Checks, also those that were left behind
 	width            int
@@ -126,7 +138,7 @@ type doctor struct {
 // Run runs all checks and prints what they find. It returns the number of
 // problems.
 func Run(ctx context.Context, opts Options) (problems int, err error) {
-	d := &doctor{Options: opts, quiet: logging.NewWithOutput("fatal", io.Discard), failed: map[string]bool{}}
+	d := &doctor{Options: opts, quiet: logging.NewWithOutput("fatal", io.Discard), failed: map[string]bool{}, changed: map[string]bool{}}
 	d.setDefaults()
 	defer d.wait()
 
@@ -178,7 +190,8 @@ func (d *doctor) wait() {
 }
 
 // tryBackends runs the checks of all backends at the same time, like arvm serve
-// starts them. It starts without those that do not work, unless none does.
+// starts them. It starts without those that do not work, unless none does. That is
+// still a problem if no enabled pool has a backend that works.
 func (d *doctor) tryBackends(ctx context.Context, checks []check) {
 	checks = slices.DeleteFunc(slices.Clone(checks), func(c check) bool { return !c.backend })
 	results := make([][]Result, len(checks))
@@ -190,16 +203,51 @@ func (d *doctor) tryBackends(ctx context.Context, checks []check) {
 
 	fails := func(r Result) bool { return r.Status == Problem }
 	starts := slices.ContainsFunc(results, func(found []Result) bool { return !slices.ContainsFunc(found, fails) })
+	pools := map[string][]string{} // Names of the enabled pools by the check of their backend
+	for _, p := range d.cfg.Pools {
+		enabled, changed := d.changed[p.Name]
+		if enabled || !changed && p.IsEnabled() {
+			name := backendCheck(p.Backend)
+			pools[name] = append(pools[name], p.Name)
+		}
+	}
 	d.backends = map[string][]Result{}
+	useful := false
+	for i, c := range checks {
+		d.backends[c.name] = results[i]
+		useful = useful || len(pools[c.name]) > 0 && !slices.ContainsFunc(results[i], fails)
+	}
 	for i, c := range checks {
 		for j, r := range results[i] {
-			if starts && fails(r) {
-				results[i][j] = warning("arvm starts without this backend: "+r.Text, r.Fix)
-				d.failed[c.name] = true
+			if !starts || !fails(r) {
+				continue
 			}
+			text, status := "arvm starts without this backend", Warning
+			if using := pools[c.name]; len(using) > 0 {
+				text += ", so there are no runners for " + poolNames(using)
+				if !useful {
+					status = Problem
+				}
+			}
+			results[i][j] = Result{Status: status, Text: text + ": " + r.Text, Fix: r.Fix}
+			d.failed[c.name] = true
 		}
-		d.backends[c.name] = results[i]
 	}
+}
+
+// maxNames is how many pools a line names, so that the reason after them is not cut
+// off.
+const maxNames = 3
+
+func poolNames(names []string) string {
+	text := "the pool "
+	if len(names) > 1 {
+		text = "the pools "
+	}
+	if more := len(names) - maxNames; more > 0 {
+		return text + strings.Join(names[:maxNames], ", ") + " and " + strconv.Itoa(more) + " more"
+	}
+	return text + strings.Join(names, ", ")
 }
 
 // try runs a check, unless one that it needs has failed.
@@ -210,7 +258,8 @@ func (d *doctor) try(ctx context.Context, c check) []Result {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, d.Limit)
+	limit := cmp.Or(c.limit, d.Limit)
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	done := make(chan []Result, 1)
 	d.running.Add(1)
@@ -236,7 +285,7 @@ func (d *doctor) try(ctx context.Context, c check) []Result {
 	// The time limit can look like another error
 	failed := slices.ContainsFunc(results, func(r Result) bool { return r.Status != OK })
 	if len(results) == 0 || ctx.Err() != nil && failed {
-		return []Result{problem(fmt.Sprintf("timed out after %s", d.Limit), c.slow)}
+		return []Result{problem(fmt.Sprintf("timed out after %s", limit), c.slow)}
 	}
 	for _, r := range results {
 		if r.learned != nil {
@@ -258,7 +307,11 @@ func (d *doctor) report(c check, results []Result) error {
 		case Warning:
 			d.warned++
 		}
-		_, err := fmt.Fprintf(d.Out, "%-8s %-*s  %s\n", r.Status, d.width, d.clean(c.name), d.clean(r.Text))
+		text := d.clean(r.Text)
+		if r.command != "" {
+			text += " " + d.whole(r.command)
+		}
+		_, err := fmt.Fprintf(d.Out, "%-8s %-*s  %s\n", r.Status, d.width, d.clean(c.name), text)
 		if err == nil && r.Fix != "" {
 			_, err = fmt.Fprintf(d.Out, "%-8s Fix: %s\n", "", d.whole(r.Fix))
 		}
@@ -291,6 +344,9 @@ func (d *doctor) checks(configured bool) []check {
 func (d *doctor) setDefaults() {
 	if d.Limit == 0 {
 		d.Limit = checkLimit
+	}
+	if d.BackendLimit == 0 {
+		d.BackendLimit = backend.InitializeLimit
 	}
 	if d.Now == nil {
 		d.Now = time.Now

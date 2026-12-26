@@ -173,7 +173,7 @@ func regularFile(f *os.File) (*os.File, error) {
 // all paths to it lead to the same lock. The file does not need to exist. It
 // returns no file for a database in memory.
 func databaseFile(path string) (string, error) {
-	path, err := withoutOptions(path)
+	path, err := FilePath(path)
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -198,9 +198,9 @@ func databaseFile(path string) (string, error) {
 	return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.ELOOP}
 }
 
-// withoutOptions returns the path of the file in a database path, which can be a
+// FilePath returns the path of the file in a database path, which can be a
 // link. It is empty for a database in memory.
-func withoutOptions(path string) (string, error) {
+func FilePath(path string) (string, error) {
 	// The driver takes what follows a question mark as options
 	if i := strings.IndexByte(path, '?'); i > 0 {
 		path = path[:i]

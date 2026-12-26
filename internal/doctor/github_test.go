@@ -23,12 +23,12 @@ func TestGitHubApp_Key(t *testing.T) {
 		app   func(s *setup) string
 		parts []string
 	}{
-		{"missing", func(s *setup) string { return "  private_key_path: /missing.pem\n" }, []string{"/missing.pem does not exist"}},
+		{"missing", func(s *setup) string { return "  private_key_path: /missing.pem\n" }, []string{"the file of github.private_key_path does not exist: /missing.pem"}},
 		{"not readable", func(s *setup) string {
 			notRoot(t)
 			s.chmod(s.key, 0)
 			return s.app
-		}, []string{"may not read the private key", "chmod u+r"}},
+		}, []string{"may not read the file of github.private_key_path", "chmod u+r"}},
 		{"not a key", func(s *setup) string {
 			return "  private_key_path: " + s.write(filepath.Join(s.home, "hello.pem"), "hello", 0o600) + "\n"
 		}, []string{"hello.pem is not a private key"}},
@@ -44,7 +44,7 @@ func TestGitHubApp_Key(t *testing.T) {
 				t.Fatal(err)
 			}
 			return "  private_key_path: " + link + "\n"
-		}, []string{"may not read the private key", other}},
+		}, []string{"may not read the file of github.private_key_path", other}},
 	} {
 		s := newSetup(t)
 		s.app = tt.app(s)

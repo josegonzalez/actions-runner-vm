@@ -7,6 +7,7 @@ import (
 	"io/fs"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 )
 
@@ -29,12 +30,12 @@ func (d *doctor) gitea(ctx context.Context) Result {
 	path := cfg.TokenPath
 	switch {
 	case err == nil:
-	case cfg.Token == "" && !d.isPath(path):
-		return problem("gitea.token_path is not the path of a file that can be read", saveToken)
+	case cfg.Token == "" && !d.isFile(path):
+		return problem(hide.NoFile("gitea.token_path"), saveToken)
 	case errors.Is(err, fs.ErrNotExist):
-		return problem("the Gitea token "+path+" does not exist", "Correct gitea.token_path. A relative path starts at the directory that arvm is started in")
+		return problem("the file of gitea.token_path does not exist: "+path, "Correct gitea.token_path. A relative path starts at the directory that arvm is started in")
 	case errors.Is(err, fs.ErrPermission):
-		return d.unreadable("Gitea token", path)
+		return d.unreadable("gitea.token_path", path)
 	default:
 		return problem(err.Error(), "Correct the gitea section of the configuration, or the file that gitea.token_path names")
 	}

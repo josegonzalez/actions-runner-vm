@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -78,21 +79,46 @@ var errBaseFilesChanged = errors.New("the user data or the setup script changed 
 // maxSetupScript limits the size of a setup script.
 const maxSetupScript = 1 << 20
 
+// openRegular opens a file, but nothing else, such as a pipe, which would wait for a
+// writer.
+func openRegular(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// CheckUserData returns an error if a pool's user data file cannot be read. An empty
+// path is fine.
+func CheckUserData(path string) error {
+	if path == "" {
+		return nil
+	}
+	file, err := openRegular(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	_, err = io.Copy(io.Discard, file)
+	return err
+}
+
 // ReadSetupScript returns the contents of a pool's setup script, which must have a line
 // with its interpreter. They are nil if path is empty.
 func ReadSetupScript(path string) ([]byte, error) {
 	if path == "" {
 		return nil, nil
 	}
-	// Opening a pipe would wait for a writer
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	file, err := os.Open(path)
+	file, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}

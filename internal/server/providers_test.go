@@ -23,6 +23,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
@@ -140,6 +141,9 @@ func TestNew_InvalidGitea(t *testing.T) {
 		"token file": {func(cfg *config.GiteaConfig) {
 			cfg.Token, cfg.TokenPath = "", filepath.Join(t.TempDir(), "missing")
 		}, "gitea.token_path"},
+		"token as the path": {func(cfg *config.GiteaConfig) {
+			cfg.Token, cfg.TokenPath = "", strings.Repeat("0123456789", 4)
+		}, hide.NoFile("gitea.token_path")},
 		"token":    {func(cfg *config.GiteaConfig) { cfg.Token = "two words" }, "failed to initialize Gitea client"},
 		"interval": {func(cfg *config.GiteaConfig) { cfg.PollInterval = "often" }, "invalid gitea.poll_interval"},
 	} {
@@ -151,7 +155,11 @@ func TestNew_InvalidGitea(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("Expected an error with %q, got %v", tt.wantErr, err)
 			}
-			if token := cfg.Gitea.Token; token != "" && strings.Contains(err.Error(), token) {
+			token := cfg.Gitea.Token
+			if name == "token as the path" {
+				token = cfg.Gitea.TokenPath
+			}
+			if token != "" && strings.Contains(err.Error(), token) {
 				t.Errorf("Expected no token in the error, got %v", err)
 			}
 			startAndStop(t, valid.cfg, valid)

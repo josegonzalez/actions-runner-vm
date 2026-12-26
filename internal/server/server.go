@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
@@ -315,13 +315,11 @@ func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 // cannot be used. Otherwise every runner of the pool would fail.
 func checkFiles(pools []config.PoolConfig) error {
 	for _, p := range pools {
-		if p.Instance.UserData != "" {
-			if _, err := os.ReadFile(p.Instance.UserData); err != nil {
-				return fmt.Errorf("failed to read instance.user_data of pool %s: %w", p.Name, err)
-			}
+		if err := runner.CheckUserData(p.Instance.UserData); err != nil {
+			return hide.FileError("instance.user_data of pool "+p.Name, p.Instance.UserData, err)
 		}
 		if _, err := runner.ReadSetupScript(p.Instance.SetupScript); err != nil {
-			return fmt.Errorf("cannot use instance.setup_script of pool %s: %w", p.Name, err)
+			return hide.FileError("instance.setup_script of pool "+p.Name, p.Instance.SetupScript, err)
 		}
 	}
 	return nil

@@ -62,11 +62,11 @@ func TestGitea_Token(t *testing.T) {
 		parts []string // None if the token works
 	}{
 		{"file", func(s *setup) string { return s.write(filepath.Join(s.home, "token"), giteaToken+"\n", 0o600) }, nil},
-		{"missing", func(*setup) string { return "/missing" }, []string{"/missing does not exist", "gitea.token_path"}},
+		{"missing", func(*setup) string { return "/missing" }, []string{"the file of gitea.token_path does not exist: /missing"}},
 		{"not readable", func(s *setup) string {
 			notRoot(s.t)
 			return s.write(filepath.Join(s.home, "token"), giteaToken, 0)
-		}, []string{"may not read the Gitea token", "chmod u+r"}},
+		}, []string{"may not read the file of gitea.token_path", "chmod u+r"}},
 		{"empty", func(s *setup) string { return s.write(filepath.Join(s.home, "token"), "", 0o600) }, []string{"token is empty"}},
 		{"token as the path", func(*setup) string { return giteaToken }, []string{"gitea.token_path is not the path", "Save the token"}},
 	} {

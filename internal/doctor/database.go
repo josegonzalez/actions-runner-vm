@@ -212,21 +212,23 @@ func (d *doctor) changedByCommand(s *store.Store) (changes []Result, err error) 
 		switch {
 		case state == nil || state.Enabled && p.IsEnabled():
 		case state.Enabled:
-			changes = append(changes, d.changedPool(p.Name, "disable", "the pool %s is enabled by a command, so it gets runners although the configuration disables it"))
+			changes = append(changes, d.changedPool(p.Name, true, "disable", "the pool %s is enabled by a command, so it gets runners although the configuration disables it"))
 		default:
-			changes = append(changes, d.changedPool(p.Name, "enable", "the pool %s is disabled by a command, so it gets no runners"))
+			changes = append(changes, d.changedPool(p.Name, false, "enable", "the pool %s is disabled by a command, so it gets no runners"))
 		}
 	}
 	return changes, nil
 }
 
 // changedPool warns about a pool, and how to change it back.
-func (d *doctor) changedPool(name, change, text string) Result {
+func (d *doctor) changedPool(name string, enabled bool, change, text string) Result {
 	fix := "Change it with arvmctl pool " + change
 	if command := d.shell("arvmctl", "pool", change, name); command != "" {
 		fix = "Run: " + command
 	}
-	return warning(fmt.Sprintf(text, name), fix)
+	r := warning(fmt.Sprintf(text, name), fix)
+	r.learned = func() { d.changed[name] = enabled }
+	return r
 }
 
 // readSchema returns the commands that created what is in a database.

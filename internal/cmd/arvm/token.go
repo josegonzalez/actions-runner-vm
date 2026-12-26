@@ -3,6 +3,7 @@ package arvm
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/cmd/tokenoutput"
@@ -92,6 +93,14 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 	token, secret, err := s.CreateToken(tokenName, tokenScopes, lifetime)
 	if err != nil {
 		return fmt.Errorf("failed to create token: %w", err)
+	}
+
+	// It depends on the environment, which can be another one than that of the server
+	if database, err := store.FilePath(cfg.Database.Path); err == nil && database != "" {
+		if path, err := filepath.Abs(database); err == nil {
+			database = path
+		}
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Database: %s\n", cleanText(database))
 	}
 
 	if err := tokenoutput.Write(cmd.OutOrStdout(), token.ID, secret, token.ExpiresAt.Time); err != nil {
