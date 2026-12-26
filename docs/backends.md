@@ -407,9 +407,28 @@ Backend settings are strings, so TOML and JSON configuration files need quotes a
 
 With `isolate_network: "false"` or `isolated: "false"`, jobs can also reach servers that only listen on the Mac's `localhost`, such as arvm's API. Containers of a `docker` backend on a Mac can too. On a Mac, the API [needs a token by default](http-api.md#jobs-on-a-mac) with most backends.
 
+arvm passes none of its own environment on to the machines, except for the language and the type of the terminal. [Proxy variables](#proxy-on-orbstack) and those that `ORBENV` or `WSLENV` name do not get there either.
+
 Docker still works inside isolated runners, with [`nested: true`](nested-containers.md).
 
 All Orbstack machines share one Linux kernel, even isolated ones, so a kernel exploit in a job can still escape. Do not use this backend for code you do not trust. See [Orbstack's security model](https://docs.orbstack.dev/machines/isolated).
+
+### Proxy on Orbstack
+
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the environment of the server only apply to arvm itself, and do not reach the runners. If runners need a proxy, there are two ways:
+
+- **Orbstack's own setting:** by [Orbstack's documentation](https://docs.orbstack.dev/machines/network), machines follow the proxy settings of macOS without any variables. `orb config set network_proxy <address>` sets another proxy, and `orb config set network.proxy.exclude <hosts>` the exceptions. This counts for all machines and containers of Orbstack, not only for arvm's.
+- **Only for some pools:** add the variables to `/etc/environment` with the pool's `user_data`. The setup, the runner and its jobs then use them. Every job can read them, also a password in the address:
+
+```yaml
+#cloud-config
+write_files:
+  - path: /etc/environment
+    append: true
+    content: |
+      https_proxy=http://proxy.example.com:3128
+      no_proxy=localhost,.internal.example.com
+```
 
 ## Incus
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +118,7 @@ func (b *Backend) InstanceSettings() []types.InstanceSetting {
 
 func (b *Backend) Initialize(ctx context.Context) error {
 	// Check if orb CLI is available
-	cmd := exec.CommandContext(ctx, "orb", "version")
+	cmd := orbCommand(ctx, "version")
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("orb CLI not available: %w", err)
@@ -194,11 +195,34 @@ func runArgs(id string, cmd ...string) []string {
 	return append([]string{"run", "-m", id, "-u", "root"}, cmd...)
 }
 
+// orbVariables are all that orb gets from the environment. It passes some variables on to
+// the machine, such as the address of a proxy, which can have a password, and all that
+// ORBENV and WSLENV name.
+var orbVariables = regexp.MustCompile(`^(?:PATH|HOME|USER|LOGNAME|TMPDIR|TERM|COLORTERM|LANG|LC_[A-Z]+)=`)
+
+// Environment returns the variables of an environment that orb may get.
+func Environment(environment []string) []string {
+	kept := []string{} // With nil, a command would get all
+	for _, variable := range environment {
+		if orbVariables.MatchString(variable) {
+			kept = append(kept, variable)
+		}
+	}
+	return kept
+}
+
+// orbCommand returns an orb command that keeps the variables of arvm out of the machine.
+func orbCommand(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "orb", args...)
+	cmd.Env = Environment(os.Environ())
+	return cmd
+}
+
 // orb runs an orb command and returns its standard output. If the command fails,
 // the error has all of its output. The command ends with ctx, even if it left a
 // child behind that keeps its output open.
 func orb(ctx context.Context, args ...string) (string, error) {
-	result, err := cli.Run(ctx, exec.CommandContext(ctx, "orb", args...), nil)
+	result, err := cli.Run(ctx, orbCommand(ctx, args...), nil)
 	if err != nil {
 		return "", err
 	}
@@ -285,7 +309,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 }
 
 func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin io.Reader) (*types.ExecResult, error) {
-	cmd := exec.CommandContext(ctx, "orb", runArgs(id, cmdArgs...)...)
+	cmd := orbCommand(ctx, runArgs(id, cmdArgs...)...)
 	return cli.Run(ctx, cmd, stdin)
 }
 
@@ -341,7 +365,7 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 
 	// Use cat to write the file via stdin
 	script := fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)
-	cmd := exec.CommandContext(ctx, "orb", runArgs(id, "sh", "-c", script)...)
+	cmd := orbCommand(ctx, runArgs(id, "sh", "-c", script)...)
 	cmd.Stdin = bytes.NewReader(content)
 
 	output, err := cli.CombinedOutput(ctx, cmd)
