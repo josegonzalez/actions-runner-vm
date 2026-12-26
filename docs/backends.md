@@ -418,14 +418,18 @@ All Orbstack machines share one Linux kernel, even isolated ones, so a kernel ex
 `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the environment of the server only apply to arvm itself, and do not reach the runners. If runners need a proxy, there are two ways:
 
 - **Orbstack's own setting:** by [Orbstack's documentation](https://docs.orbstack.dev/machines/network), machines follow the proxy settings of macOS without any variables. `orb config set network_proxy <address>` sets another proxy, and `orb config set network.proxy.exclude <hosts>` the exceptions. This counts for all machines and containers of Orbstack, not only for arvm's.
-- **Only for some pools:** add the variables to `/etc/environment` with the pool's `user_data`. The setup, the runner and its jobs then use them. Every job can read them, also a password in the address:
+- **Only for some pools:** add the variables to `/etc/environment` with the pool's `user_data`. arvm's setup, the runner and its jobs then use them. Every job can read them, also a password in the address. cloud-init itself does not read this file, so its `packages` need the settings below `apt`, and commands in `runcmd` need the variables in the command. Set both kinds of addresses, since Ubuntu's package sources use `http://`:
 
 ```yaml
 #cloud-config
+apt:
+  http_proxy: http://proxy.example.com:3128
+  https_proxy: http://proxy.example.com:3128
 write_files:
   - path: /etc/environment
     append: true
     content: |
+      http_proxy=http://proxy.example.com:3128
       https_proxy=http://proxy.example.com:3128
       no_proxy=localhost,.internal.example.com
 ```

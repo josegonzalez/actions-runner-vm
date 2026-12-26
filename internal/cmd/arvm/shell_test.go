@@ -141,6 +141,14 @@ func TestShell_Runner(t *testing.T) {
 
 // orb would pass more on to the machine.
 func TestShell_Environment(t *testing.T) {
+	// The values can be secrets of whoever runs the test
+	names := func(environment []string) (names []string) {
+		for _, variable := range environment {
+			name, _, _ := strings.Cut(variable, "=")
+			names = append(names, name)
+		}
+		return names
+	}
 	st := newShellTest(t)
 	st.add("r1", "mac", runner.StateIdle, "machine")
 	st.add("r2", "here", runner.StateIdle, "machine")
@@ -156,11 +164,11 @@ func TestShell_Environment(t *testing.T) {
 		}
 		for variable, kept := range want {
 			if slices.Contains(st.environ, variable+"=made-up") != kept {
-				t.Errorf("%s: expected %s to be kept: %t, got %q", name, variable, kept, st.environ)
+				t.Errorf("%s: expected %s to be kept: %t, got %q", name, variable, kept, names(st.environ))
 			}
 		}
 		if !slices.Contains(st.environ, "PATH="+os.Getenv("PATH")) {
-			t.Errorf("%s: expected the PATH, got %q", name, st.environ)
+			t.Errorf("%s: expected the PATH of the test, got %q", name, names(st.environ))
 		}
 	}
 }

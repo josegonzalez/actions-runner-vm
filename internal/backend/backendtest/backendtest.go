@@ -170,8 +170,9 @@ func create(t *testing.T, b types.Backend, spec types.InstanceSpec, userData, wa
 		t.Fatalf("Create: %v", err)
 	}
 	if wantErr != "" && err == nil {
-		// Without this, nobody can tell later what cloud-init did
-		result, execErr := b.Exec(ctx, spec.Name, []string{"sh", "-c", "cloud-init status --long; tail -n +1 /run/cloud-init/*.json"}, nil)
+		// Without this, nobody can tell later what cloud-init did. Other files there have
+		// the complete user data
+		result, execErr := b.Exec(ctx, spec.Name, []string{"sh", "-c", "cloud-init status --long; tail -n +1 /run/cloud-init/status.json /run/cloud-init/result.json"}, nil)
 		t.Fatalf("Expected an error with %q, got none. cloud-init says: %+v, %v", wantErr, result, execErr)
 	}
 	if wantErr != "" && !strings.Contains(err.Error(), wantErr) {

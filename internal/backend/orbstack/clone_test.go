@@ -47,6 +47,24 @@ case "$1" in
 esac
 `
 
+func TestEnvironment(t *testing.T) {
+	allowed := []string{
+		"PATH=/bin", "HOME=/h", "USER=u", "LOGNAME=u", "TMPDIR=/t", "TERM=xterm", "COLORTERM=truecolor", "LANG=C", "LC_ALL=C", "LC_CTYPE=",
+	}
+	other := []string{
+		"HTTPS_PROXY=x", "http_proxy=x", "ORBENV=PATH", "WSLENV=PATH", "MY_PATH=x", "PATH_=x", "TERM_PROGRAM=x", "LC_=x", "path=x", "X=PATH=x", "PATH", "",
+	}
+	if got := Environment(slices.Concat(other, allowed, other)); !slices.Equal(got, allowed) {
+		t.Errorf("Expected %q, got %q", allowed, got)
+	}
+	// A command with nil gets the whole environment of arvm
+	for _, environment := range [][]string{other, nil} {
+		if got := Environment(environment); got == nil || len(got) != 0 {
+			t.Errorf("Expected an empty list that is not nil, got %#v", got)
+		}
+	}
+}
+
 // orb would pass them on to the machine, where every job can read them.
 func TestOrbVariables(t *testing.T) {
 	o := newOrbTest(t)

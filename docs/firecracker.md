@@ -2,7 +2,7 @@
 
 The `firecracker` backend runs each runner as a [Firecracker](https://firecracker-microvm.github.io/) microVM on the host that runs arvm. Use it when jobs need the isolation of a VM and you do not want to run Incus or LXD.
 
-Firecracker only starts VMs. It does not manage images or networks, so arvm does. For each VM, arvm prepares a root filesystem, creates a TAP device with an address from a private subnet, boots the VM, and runs commands in it over SSH with a key it generates. This is why the backend needs root and has more requirements than the others.
+Firecracker only starts VMs. It does not manage images or networks, so arvm does. For each VM, arvm prepares a root filesystem, creates a TAP device with an address from a private subnet, boots the VM, and runs commands in it over SSH with a key it generates. These connections do not use the SSH configuration of the host or of the user that runs arvm. This is why the backend needs root and has more requirements than the others.
 
 Remote hosts are not supported. Only one `firecracker` backend can be configured, but several pools can share it.
 
