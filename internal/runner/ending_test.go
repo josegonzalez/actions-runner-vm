@@ -339,6 +339,25 @@ func TestEnding_CutToken(t *testing.T) {
 	et.wantEntries(logLevelDiag, "End of the newest Worker_*.log:\n"+rest)
 }
 
+// What is hidden can depend on what is replaced or left out in another step.
+func TestCleanDiag_Order(t *testing.T) {
+	token := "ghp_" + strings.Repeat("MadeUp0", 5)
+	line := strings.Repeat("MadeUp0/", 8) + "\n"
+	for _, tt := range []struct {
+		text, want string
+		start      int64
+	}{
+		// A known secret is hidden as a whole, also if only a part of it looks like one
+		{"a start/" + token + "/end b\n", "a " + strings.Repeat("*", len("start/"+token+"/end")) + " b\n", 0},
+		// A key starts in the line that is left out
+		{"a -----BEGIN PRIVATE KEY-----\n" + line + line + "next line\n", "next line\n", 1},
+	} {
+		if got := cleanDiag(tt.text, tt.start, []string{"start/" + token + "/end"}); got != tt.want {
+			t.Errorf("Expected %q, got %q", tt.want, got)
+		}
+	}
+}
+
 // Without a usable counter, everything else is still stored.
 func TestEnding_InvalidCounter(t *testing.T) {
 	for _, value := range []string{"", "many", "-1", `1\n2`, "0x10", "9223372036854775807", "99999999999999999999999"} {
