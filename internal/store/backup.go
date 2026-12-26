@@ -785,7 +785,7 @@ func (c *conn) validTokens(ctx context.Context) (valid map[string]bool, all int,
 				// a shell removes its quotes, SQLite finds no such column and fails.
 				shown, literal = strconv.Quote(t.ID), "CAST("+bytes+" AS TEXT)"
 			}
-			return fmt.Errorf("the ID %s of one of its API tokens is not a UUID. To delete the token, %s: DELETE FROM api_tokens WHERE id IS %s;", shown, statementAdvice, literal)
+			return fmt.Errorf("the ID %s of one of its API tokens is not a UUID. To delete the token, %s: DELETE FROM api_tokens WHERE id COLLATE BINARY IS %s;", shown, statementAdvice, literal)
 		}
 		all++
 		if !t.Revoked && !t.Expired() {
