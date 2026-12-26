@@ -180,9 +180,13 @@ func clean(err error) error {
 	return &cleanError{err}
 }
 
+// maxAnswerBytes limits how much of an answer is read, unless it is a stream. It
+// is far above what thousands of runners need.
+const maxAnswerBytes = 16 << 20
+
 // decode reads the JSON of an answer into v. Its errors can quote the answer.
 func decode(resp *http.Response, v any) error {
-	return clean(json.NewDecoder(resp.Body).Decode(v))
+	return clean(json.NewDecoder(http.MaxBytesReader(nil, resp.Body, maxAnswerBytes)).Decode(v))
 }
 
 // cleanBody cleans the errors of reading an answer.
@@ -254,7 +258,7 @@ func (c *Client) GetRunnerLogs(ctx context.Context, id string) (string, error) {
 		return "", statusError(resp)
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, maxAnswerBytes))
 	if err != nil {
 		return "", err
 	}

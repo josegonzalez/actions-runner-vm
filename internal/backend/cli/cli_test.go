@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -123,9 +124,9 @@ func TestSuccessWithChildLeft(t *testing.T) {
 
 func TestOutput(t *testing.T) {
 	ctx := context.Background()
-	// Unlike other output, it is not cut, since callers parse it
-	output, err := Output(ctx, sh(ctx, "echo ignored >&2; head -c 5000000 /dev/zero"))
-	if err != nil || len(output) != 5000000 {
+	// Unlike other output, it is not cut, since callers parse it. The limit itself is allowed
+	output, err := Output(ctx, sh(ctx, "echo ignored >&2; head -c "+strconv.Itoa(maxAnswer)+" /dev/zero"))
+	if err != nil || len(output) != maxAnswer {
 		t.Errorf("Expected the whole output, got %d bytes, %v", len(output), err)
 	}
 
@@ -137,5 +138,32 @@ func TestOutput(t *testing.T) {
 	output, err = CombinedOutput(ctx, sh(ctx, "echo out; echo oops >&2; exit 3"))
 	if !errors.As(err, &exitErr) || string(output) != "out\noops\n" {
 		t.Errorf("Expected exit code 3 with its output, got %q, %v", output, err)
+	}
+}
+
+// A broken server can make a command print without end.
+func TestOutput_TooLarge(t *testing.T) {
+	for name, script := range map[string]string{
+		"without end":     "exec cat /dev/zero",
+		"one byte more":   "head -c " + strconv.Itoa(maxAnswer+1) + " /dev/zero",
+		"failed":          "head -c " + strconv.Itoa(maxAnswer+1) + " /dev/zero; echo secret >&2; exit 3",
+		"does not notice": "trap '' PIPE; cat /dev/zero 2>/dev/null; exec sleep 60",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			start := time.Now()
+			output, err := Output(ctx, sh(ctx, script))
+			if err == nil || err.Error() != "sh was stopped, since it printed more than 64 MiB" || len(output) != 0 {
+				t.Errorf("Expected the command and the limit, got %d bytes, %v", len(output), err)
+			}
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				t.Error("Expected no exit code, since arvm stopped the command")
+			}
+			if elapsed := time.Since(start); elapsed > 30*time.Second {
+				t.Errorf("Expected the command to be stopped, took %s", elapsed)
+			}
+		})
 	}
 }

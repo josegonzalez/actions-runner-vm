@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -16,6 +18,9 @@ const (
 	// MaxOutput limits how much of each output stream is kept. Jobs control
 	// what runs in an instance, so its output can have any size.
 	MaxOutput = 1 << 20
+	// maxAnswer limits the output of a command that callers parse, so it is not
+	// cut. A few thousand instances with all their settings need a part of it.
+	maxAnswer = 64 << 20
 	// waitDelay is how long to wait for the output to end once the command has
 	// exited or was canceled. A child that keeps it open would block forever.
 	waitDelay = 5 * time.Second
@@ -25,7 +30,7 @@ const (
 // not an error. Only the end of long output is returned. If the command was stopped with
 // ctx or could not run, the result is not nil and has the output until then.
 func Run(ctx context.Context, cmd *exec.Cmd, stdin io.Reader) (*types.ExecResult, error) {
-	var stdout, stderr tailBuffer
+	var stdout, stderr TailBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if stdin != nil {
@@ -48,7 +53,7 @@ func Run(ctx context.Context, cmd *exec.Cmd, stdin io.Reader) (*types.ExecResult
 // Logs runs cmd, which must have been created with ctx and print logs, and
 // returns the end of its combined output.
 func Logs(ctx context.Context, cmd *exec.Cmd) (io.ReadCloser, error) {
-	var output tailBuffer
+	var output TailBuffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	if err := run(ctx, cmd); err != nil {
@@ -59,24 +64,28 @@ func Logs(ctx context.Context, cmd *exec.Cmd) (io.ReadCloser, error) {
 
 // Output runs cmd, which must have been created with ctx, and returns its standard
 // output. If the command fails, the error is an exec.ExitError with the end of its
-// standard error.
+// standard error. A command that prints more than maxAnswer is stopped.
 func Output(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
-	var stdout bytes.Buffer
-	var stderr tailBuffer
+	stdout := answerBuffer{cmd: cmd}
+	var stderr TailBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := run(ctx, cmd)
+	if stdout.exceeded {
+		// Not the error of the command, which says that it was killed
+		return nil, fmt.Errorf("%s was stopped, since it printed more than %d MiB", filepath.Base(cmd.Path), maxAnswer>>20)
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		exitErr.Stderr = stderr.Bytes()
 	}
-	return stdout.Bytes(), err
+	return stdout.data.Bytes(), err
 }
 
 // CombinedOutput runs cmd, which must have been created with ctx, and returns the
 // end of its standard output and standard error, also if it fails.
 func CombinedOutput(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
-	var output tailBuffer
+	var output TailBuffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	err := run(ctx, cmd)
@@ -113,12 +122,29 @@ func run(ctx context.Context, cmd *exec.Cmd) error {
 	return Wait(ctx, cmd)
 }
 
-// tailBuffer keeps the last MaxOutput bytes written to it.
-type tailBuffer struct {
+// answerBuffer keeps up to maxAnswer bytes, and stops cmd if it prints more.
+type answerBuffer struct {
+	cmd      *exec.Cmd
+	data     bytes.Buffer
+	exceeded bool
+}
+
+func (b *answerBuffer) Write(p []byte) (int, error) {
+	if b.data.Len()+len(p) > maxAnswer {
+		b.exceeded = true
+		// The error only closes the pipe, which a command can ignore
+		_ = b.cmd.Process.Kill()
+		return 0, errors.New("too much output")
+	}
+	return b.data.Write(p)
+}
+
+// TailBuffer keeps the last MaxOutput bytes written to it.
+type TailBuffer struct {
 	data []byte
 }
 
-func (b *tailBuffer) Write(p []byte) (int, error) {
+func (b *TailBuffer) Write(p []byte) (int, error) {
 	b.data = append(b.data, p...)
 	if len(b.data) > 2*MaxOutput {
 		b.data = b.data[:copy(b.data, b.Bytes())]
@@ -127,6 +153,6 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 }
 
 // Bytes returns what is kept of the output.
-func (b *tailBuffer) Bytes() []byte {
+func (b *TailBuffer) Bytes() []byte {
 	return b.data[max(0, len(b.data)-MaxOutput):]
 }

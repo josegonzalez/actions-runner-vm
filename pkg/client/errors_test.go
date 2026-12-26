@@ -2,6 +2,7 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -280,4 +282,27 @@ func TestErrors_KeepTheirCause(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A broken server can send without end.
+func TestAnswer_TooLarge(t *testing.T) {
+	for _, name := range []string{"ListRunners", "GetRunnerLogs"} {
+		var sent atomic.Int64
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			spaces := bytes.Repeat([]byte(" "), 1<<20)
+			for sent.Load() < 4*maxAnswerBytes {
+				if _, err := w.Write(spaces); err != nil {
+					return
+				}
+				sent.Add(int64(len(spaces)))
+			}
+		}))
+		if err := methods[name](t.Context(), New(server.URL, "")); err == nil || !strings.Contains(err.Error(), "too large") {
+			t.Errorf("%s: expected that the answer is too large, got %v", name, err)
+		}
+		server.Close()
+		if sent.Load() >= 4*maxAnswerBytes {
+			t.Errorf("%s: expected that the client stops reading", name)
+		}
+	}
 }
