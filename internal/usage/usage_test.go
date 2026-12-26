@@ -143,6 +143,36 @@ func TestReport_CoveredSince(t *testing.T) {
 	check(1, now.Add(-24*time.Hour))
 }
 
+// Some of the jobs from before covered_since can still be stored.
+func TestReport_OnlyCoveredJobs(t *testing.T) {
+	r, s, _ := setup(t, job{"", "o/r", "none", time.Minute}) // Ended an hour ago
+	for ago, want := range map[time.Duration]int{30 * time.Minute: 0, 2 * time.Hour: 1} {
+		if err := s.SetSetting("job_history_since", time.Now().Add(-ago).UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		report, err := r.Report(context.Background(), 24*time.Hour, "")
+		if err != nil || len(report.Usage) != want {
+			t.Errorf("Expected %d entries, got %+v, %v", want, report, err)
+		}
+	}
+}
+
+// Impossible times must not end up in the sums.
+func TestReport_ImpossibleTimes(t *testing.T) {
+	r, s, _ := setup(t, job{"", "o/r", "linux", time.Minute}, job{"", "o/r", "linux", time.Minute}, job{"", "o/r", "linux", time.Minute})
+	for id, year := range map[int]int{1: 2300, 2: 9999} {
+		if _, err := s.DB().Exec("UPDATE jobs SET completed_at = ? WHERE id = ?", time.Date(year, 12, 1, 0, 0, 0, 0, time.UTC), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetSetting("job_history_since", "2020-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := entries(t, r, ""), `[{"repository":"o/r","pool":"linux","jobs":3,"unknown":2,"minutes":1,"billed_minutes":1,"cost":0.006}]`; got != want {
+		t.Errorf("Expected %s, got %s", want, got)
+	}
+}
+
 func TestReport_OneAtATime(t *testing.T) {
 	r, _, _ := setup(t)
 	r.wait = 10 * time.Millisecond

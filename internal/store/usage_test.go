@@ -28,6 +28,10 @@ func TestEachJobTime(t *testing.T) {
 	insert("outside", "b", "completed", ago(25*time.Hour).In(east), ago(24*time.Hour+time.Minute).In(east), "failed")
 	insert("no start", "a", "completed", nil, ago(time.Hour), "succeeded")
 	insert("turned around", "a", "completed", ago(time.Hour), ago(2*time.Hour), "succeeded")
+	insert("year 2300", "a", "completed", ago(time.Hour), time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC), "succeeded")
+	insert("year 9999", "a", "completed", ago(time.Hour), time.Date(9999, 12, 1, 0, 0, 0, 0, time.UTC), "succeeded")
+	insert("100 days", "a", "completed", ago(100*24*time.Hour), now, "succeeded")
+	insert("too long", "a", "completed", ago(100*24*time.Hour+time.Second), now, "succeeded")
 	insert("no result", "a", "completed", ago(2*time.Hour), ago(time.Hour), nil)
 	insert("unknown", "a", JobUnknown, ago(time.Hour), nil, nil)
 	insert("old unknown", "a", JobUnknown, ago(25*time.Hour), nil, nil)
@@ -35,7 +39,7 @@ func TestEachJobTime(t *testing.T) {
 		ago(time.Minute), ago(time.Minute).Add(1234*time.Millisecond))
 
 	for pool, want := range map[string][]string{
-		"":     {" 1.234s", "inside 1m0s", "long 3h0m0s", "no result ?", "no start ?", "turned around ?", "unknown ?"},
+		"":     {" 1.234s", "100 days 2400h0m0s", "inside 1m0s", "long 3h0m0s", "no result ?", "no start ?", "too long ?", "turned around ?", "unknown ?", "year 2300 ?", "year 9999 ?"},
 		"b":    {" 1.234s", "inside 1m0s"},
 		"none": nil,
 	} {
@@ -117,6 +121,23 @@ func TestJobHistorySince(t *testing.T) {
 	check(s, "after a cleanup", now.AddDate(0, 0, -15))
 	cleanup(s, 30)
 	check(s, "after a raised retention", now.AddDate(0, 0, -15))
+
+	// The clock was ahead when the time was saved
+	future := now.AddDate(3, 0, 0).UTC().Format(time.RFC3339Nano)
+	if err := s.SetSetting(settingJobHistorySince, future); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	s = open()
+	if saved, _, _ := s.GetSetting(settingJobHistorySince); saved == future {
+		t.Error("Expected a new time to be saved")
+	}
+	check(s, "saved in the future", now.AddDate(0, 0, -10))
+	mustExec(t, s, `UPDATE jobs SET completed_at = ?`, now.AddDate(3, 0, 0))
+	if err := s.DeleteSetting(settingJobHistorySince); err != nil {
+		t.Fatal(err)
+	}
+	check(s, "first job in the future", now)
 
 	if err := s.SetSetting(settingJobHistorySince, "bad"); err != nil {
 		t.Fatal(err)

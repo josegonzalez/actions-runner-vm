@@ -341,11 +341,11 @@ Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued
 | Field | Description |
 |-------|-------------|
 | `since` | Start of the period that you asked for. |
-| `covered_since` | Time since when the numbers cover all jobs. It is later than `since` if arvm did not run yet, or if it [deleted older jobs](configuration.md#storage), also after you raised the retention. After an update from a version without this report, it is the end of the oldest job. |
+| `covered_since` | Time since when the numbers cover all jobs. It is later than `since` if arvm did not run yet, or if it [deleted older jobs](configuration.md#storage), also after you raised the retention. After an update from a version without this report, it is the end of the oldest job. After a restore, the jobs since the backup are missing, and this time does not show that. |
 | `usage` | One entry for each repository and pool, those with the most minutes first. It is `[]` if there are no jobs. |
 | `repository`, `pool` | Repository, as `owner/name`, and name of the pool. `repository` is empty if arvm does not know it. |
 | `jobs` | Number of jobs. |
-| `unknown` | How many of them have no duration, such as jobs with the status `unknown`. They have no minutes. |
+| `unknown` | How many of them have no duration, such as jobs with the status `unknown` or with impossible times. They have no minutes. |
 | `minutes` | How long the jobs ran, with two decimals. |
 | `billed_minutes` | The same with each job rounded up to a whole minute, as GitHub does. |
 | `cost` | `billed_minutes` times the present [`price_per_minute`](configuration.md#estimated-costs) of the pool, with four decimals. Left out if the pool has none. |

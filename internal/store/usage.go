@@ -11,13 +11,19 @@ import (
 // ended, as in RFC 3339.
 const settingJobHistorySince = "job_history_since"
 
+// maxJobTime is longer than any job runs. GitHub ends a job after 5 days. If a job took
+// longer, its times are wrong.
+const maxJobTime = 100 * 24 * time.Hour
+
 // JobHistorySince returns the time since when the database has all jobs that ended. Older
-// ones were deleted, or arvm did not run yet.
+// ones were deleted, or arvm did not run yet. It saves the time if that did not happen yet.
 func (s *Store) JobHistorySince() (time.Time, error) {
+	now := time.Now()
 	value, found, err := s.GetSetting(settingJobHistorySince)
 	if err == nil && found {
 		var since time.Time
-		if since, err = time.Parse(time.RFC3339Nano, value); err == nil {
+		// The clock was wrong if the time is in the future
+		if since, err = time.Parse(time.RFC3339Nano, value); err == nil && !since.After(now) {
 			return since, nil
 		}
 	}
@@ -27,31 +33,15 @@ func (s *Store) JobHistorySince() (time.Time, error) {
 
 	// Older versions did not save it. Nothing says how long they kept jobs, so only the
 	// time since the first one is sure
-	now := time.Now()
 	var first sql.NullString
 	if err := s.db.QueryRow(`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MIN(julianday(completed_at))) FROM jobs`).Scan(&first); err != nil {
 		return time.Time{}, fmt.Errorf("failed to find the first job: %w", err)
 	}
-	if since, err := time.Parse(time.RFC3339Nano, first.String); err == nil && since.Before(now) {
-		return since, nil
+	since, err := time.Parse(time.RFC3339Nano, first.String)
+	if err != nil || since.After(now) {
+		since = now
 	}
-	return now, nil
-}
-
-// startJobHistory saves since when the database has all jobs, if it is not saved yet.
-func (s *Store) startJobHistory() error {
-	_, found, err := s.GetSetting(settingJobHistorySince)
-	if err != nil {
-		return fmt.Errorf("failed to load the start of the job history: %w", err)
-	}
-	if found {
-		return nil
-	}
-	since, err := s.JobHistorySince()
-	if err != nil {
-		return err
-	}
-	return s.saveJobHistory(since)
+	return since, s.saveJobHistory(since)
 }
 
 // shortenJobHistory saves that jobs from before the cutoff are deleted.
@@ -75,7 +65,7 @@ type JobTime struct {
 	Repository string // Empty if it is not known
 	PoolID     string
 	Duration   time.Duration // Exact to the millisecond
-	Known      bool          // Whether arvm knows the duration
+	Known      bool          // Whether arvm knows the duration. It does not if the times are impossible
 }
 
 // EachJobTime calls each for the jobs that ended since a time, in no order. Those of which
@@ -101,7 +91,7 @@ func (s *Store) EachJobTime(ctx context.Context, since time.Time, poolID string,
 		if err := rows.Scan(&job.Repository, &job.PoolID, &ms); err != nil {
 			return err
 		}
-		if ms.Valid && ms.Int64 >= 0 {
+		if ms.Valid && ms.Int64 >= 0 && ms.Int64 <= maxJobTime.Milliseconds() {
 			job.Duration, job.Known = time.Duration(ms.Int64)*time.Millisecond, true
 		}
 		each(job)

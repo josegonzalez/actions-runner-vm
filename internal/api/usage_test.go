@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -60,6 +62,9 @@ func TestDashboardUsage(t *testing.T) {
 	}
 	check("/usage", []string{"There are no jobs.", "arvm has no older ones", "Usage</a>"}, []string{note})
 
+	if err := s.SetSetting("job_history_since", time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
 	long := "o/" + strings.Repeat("a", 100)
 	addUsedJob(t, s, long, "test-pool", 90*time.Second)
 	addUsedJob(t, s, "o/<b>", "gone", time.Second)
@@ -76,4 +81,34 @@ func TestDashboardUsage(t *testing.T) {
 	if w := visit(srv, http.MethodGet, "/usage?since=bad", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `active" href="/usage?since=30d"`) {
 		t.Errorf("Expected the default period, got %d", w.Code)
 	}
+}
+
+func TestUsage_Busy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, s := setupDashboard(t, "none")
+		defer func() { _ = s.Close() }()
+		// The first report waits for the only connection to the database
+		s.DB().SetMaxOpenConns(1)
+		conn, err := s.DB().Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error)
+		go func() {
+			_, err := srv.usage.Report(context.Background(), time.Hour, "")
+			done <- err
+		}()
+		synctest.Wait()
+		for path, want := range map[string]string{"/api/v1/usage": "another usage report", "/usage": "Another usage report"} {
+			if w := visit(srv, http.MethodGet, path, "", ""); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), want) {
+				t.Errorf("%s: expected 503, got %d %s", path, w.Code, w.Body)
+			}
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
 }

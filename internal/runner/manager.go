@@ -1335,16 +1335,18 @@ func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 		return err
 	}
 	if job != nil && !job.CompletedAt.Valid {
-		finishedAt := event.FinishedAt
-		if finishedAt.IsZero() {
-			finishedAt = received
-		}
+		finishedAt := jobEnd(event.FinishedAt, received)
 		job.Status = "completed"
 		job.Result = sql.NullString{String: event.Result, Valid: event.Result != ""}
 		job.CompletedAt = sql.NullTime{Time: finishedAt, Valid: true}
 		if !event.StartedAt.IsZero() {
-			// From the same clock as the end
-			job.StartedAt = sql.NullTime{Time: event.StartedAt, Valid: true}
+			// From the same clock as the end. If that is a little ahead, both move, so that
+			// the duration stays the same
+			startedAt := event.StartedAt
+			if ahead := event.FinishedAt.Sub(finishedAt); ahead > 0 && ahead < 24*time.Hour {
+				startedAt = startedAt.Add(-ahead)
+			}
+			job.StartedAt = sql.NullTime{Time: startedAt, Valid: true}
 		} else if !job.StartedAt.Time.Before(received) {
 			// arvm missed that the job started
 			job.StartedAt = sql.NullTime{}
