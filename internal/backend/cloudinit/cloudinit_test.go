@@ -114,24 +114,36 @@ func TestWaitFromBootCanceled(t *testing.T) {
 }
 
 func TestStatusScript(t *testing.T) {
-	bin := t.TempDir()
-	run := func() (string, int) {
-		cmd := exec.Command("/bin/sh", "-c", statusScript)
-		cmd.Env = []string{"PATH=" + bin}
-		output, _ := cmd.Output()
-		return strings.TrimSpace(string(output)), cmd.ProcessState.ExitCode()
-	}
-
-	if _, code := run(); code != 127 {
-		t.Errorf("Expected exit code 127 without cloud-init, got %d", code)
-	}
-
-	script := "#!/bin/sh\necho \"$@\"\nexit 2\n"
-	if err := os.WriteFile(filepath.Join(bin, "cloud-init"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if output, code := run(); output != "status --wait --long" || code != 2 {
-		t.Errorf("Expected cloud-init's own output and exit code, got %q and %d", output, code)
+	const wait, status = "status --wait --long", "status --long"
+	for _, tt := range []struct {
+		name     string
+		script   string // Of cloud-init, or empty if there is none. $w is set while it waits
+		want     string
+		wantCode int
+	}{
+		{"not installed", "", "", 127},
+		{"done", `echo "$@"`, status, 0},
+		{"recoverable errors", `echo "$@"; exit 2`, status, 2},
+		{"failed", `echo "$@"; exit 1`, wait, 1},
+		{"stopped", `echo "$@"; exit 143`, wait, 143},
+		{"failed, but the first answer is too early", `[ "$w" ] && echo done && exit; echo "$@"; exit 1`, status, 1},
+		{"failed, but the first answer only has recoverable errors", `[ "$w" ] && echo done && exit 2; echo "$@"; exit 1`, status, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := t.TempDir()
+			if tt.script != "" {
+				script := "#!/bin/sh\ncase \"$*\" in *--wait*) w=1 ;; *) w= ;; esac\n" + tt.script + "\n"
+				if err := os.WriteFile(filepath.Join(bin, "cloud-init"), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("/bin/sh", "-c", statusScript)
+			cmd.Env = []string{"PATH=" + bin}
+			output, _ := cmd.Output()
+			if got, code := strings.TrimSpace(string(output)), cmd.ProcessState.ExitCode(); got != tt.want || code != tt.wantCode {
+				t.Errorf("Expected %q and exit code %d, got %q and %d", tt.want, tt.wantCode, got, code)
+			}
+		})
 	}
 }
 
