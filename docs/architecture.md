@@ -116,8 +116,9 @@ The [logs of a runner](http-api.md#runner-logs) must outlive its instance, but r
 - arvm stores the output of the install scripts and provisioning errors in its database as they happen. If provisioning fails, it adds the console log.
 - The Actions runner, or gitea-runner, writes its output to `/var/log/arvm-runner.log` in the instance. arvm reads that file when someone asks for the logs, and every two seconds while someone follows them.
 - Just before arvm deletes an instance, it saves the end of that file in the database. An instance that does not answer within 10 seconds is deleted without saving.
+- At the same time, it reads how many processes the kernel killed for lack of memory. If the runner is [lost](http-api.md#lost-runners), it also saves the end of the runner's own logs, and asks Docker how the container stopped if that no longer runs.
 
-Jobs can change anything in their instance, including that file. arvm therefore limits how much it reads, and replaces characters that could control a terminal.
+Jobs can change anything in their instance, including these files. arvm therefore limits how much it reads, and replaces characters that could control a terminal.
 
 ## Cleaning up
 

@@ -67,6 +67,10 @@ type Instance struct {
 	CreatedAt  time.Time
 	StartedAt  time.Time
 	BackendRef string // Backend-specific reference (e.g., VM name)
+	// ExitCode is set if the instance has stopped and the backend knows its exit
+	// code. OutOfMemory says then whether the backend reports a lack of memory.
+	ExitCode    *int
+	OutOfMemory bool
 }
 
 // ExecResult contains the result of executing a command.

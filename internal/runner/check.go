@@ -378,6 +378,7 @@ func (m *Manager) deleteUnknown(id string) error {
 		return err
 	}
 	m.log.Info().Str("runner", id).Msg("Deleting runner that " + providerTitle(r.Provider) + " no longer knows")
+	m.lose(id)
 	_, err = m.terminate(r, true)
 	return err
 }

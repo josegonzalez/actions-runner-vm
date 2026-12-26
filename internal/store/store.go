@@ -708,6 +708,15 @@ func (s *Store) AddRunnerLog(runnerID, level, message string, skipped int64) err
 	return err
 }
 
+// AddRunnerLogOnce adds a log entry for a runner, unless it has one of that level.
+func (s *Store) AddRunnerLogOnce(runnerID, level, message string) error {
+	_, err := s.db.Exec(`
+		INSERT INTO runner_logs (runner_id, level, message)
+		SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM runner_logs WHERE runner_id = ? AND level = ?)
+	`, runnerID, level, message, runnerID, level)
+	return err
+}
+
 // SaveRunnerOutput stores the output of the Actions runner. It replaces what
 // was saved before, unless that reaches further, so that saving it more than
 // once does not repeat it. skipped is the number of bytes left out before it.

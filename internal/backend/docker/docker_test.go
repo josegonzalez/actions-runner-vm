@@ -117,6 +117,33 @@ func TestParseInspect(t *testing.T) {
 	}
 }
 
+func TestParseInspectExit(t *testing.T) {
+	code := func(i int) *int { return &i }
+	for name, tt := range map[string]struct {
+		state string
+		code  *int
+		oom   bool
+	}{
+		"stopped":                     {`{"Status": "exited", "ExitCode": 137, "OOMKilled": false}`, code(137), false},
+		"out of memory":               {`{"Status": "exited", "ExitCode": 137, "OOMKilled": true}`, code(137), true},
+		"stopped without an error":    {`{"Status": "exited", "ExitCode": 0}`, code(0), false},
+		"dead":                        {`{"Status": "dead", "ExitCode": 1}`, code(1), false},
+		"running":                     {`{"Status": "running", "ExitCode": 0}`, nil, false},
+		"running, but lost a process": {`{"Status": "running", "ExitCode": 0, "OOMKilled": true}`, nil, false},
+		"paused":                      {`{"Status": "paused", "ExitCode": 0}`, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			i, err := parseInspect([]byte(`[{"Name": "/runner", "State": ` + tt.state + `}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (i.ExitCode == nil) != (tt.code == nil) || tt.code != nil && *i.ExitCode != *tt.code || i.OutOfMemory != tt.oom {
+				t.Errorf("Expected %v and %v, got %+v", tt.code, tt.oom, i)
+			}
+		})
+	}
+}
+
 func TestParseInspectIPAddress(t *testing.T) {
 	cases := []struct {
 		name     string

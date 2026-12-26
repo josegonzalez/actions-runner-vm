@@ -767,6 +767,30 @@ func TestListRunnerLogs_PagesByID(t *testing.T) {
 	}
 }
 
+func TestAddRunnerLogOnce(t *testing.T) {
+	s := newTestStore(t)
+	for _, add := range []struct{ runner, level, message string }{
+		{"r", "instance", "first"}, {"r", "instance", "second"}, {"r", "diag", "other level"}, {"r2", "instance", "other runner"},
+	} {
+		if err := s.AddRunnerLogOnce(add.runner, add.level, add.message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for runner, want := range map[string][]string{"r": {"first", "other level"}, "r2": {"other runner"}} {
+		logs, err := s.ListRunnerLogs(runner, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, l := range logs {
+			got = append(got, l.Message)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Expected %q for %s, got %q", want, runner, got)
+		}
+	}
+}
+
 func TestSaveRunnerOutput(t *testing.T) {
 	s := newTestStore(t)
 	if err := s.AddRunnerLog("r", "setup", "installed", 0); err != nil {

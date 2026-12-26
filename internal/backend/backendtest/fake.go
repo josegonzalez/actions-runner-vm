@@ -83,8 +83,13 @@ func (f *Fake) Deletes() int {
 	return f.deletes
 }
 
-// Exec answers the command that reads the runner's log. Its last two arguments
-// are the position to start at and the most bytes to return.
+// Type returns a type of its own.
+func (f *Fake) Type() types.BackendType { return "fake" }
+
+// Exec answers the commands that read the runner's log. The last two arguments are
+// the position to start at and the most bytes to return. The command for the end of a
+// runner, whose $0 is "end", has the most bytes after the file, and there is nothing
+// but the log.
 func (f *Fake) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
 	f.mu.Lock()
 	f.reads++
@@ -97,11 +102,16 @@ func (f *Fake) Exec(ctx context.Context, id string, cmd []string, stdin io.Reade
 		return nil, err
 	}
 
-	start, err := strconv.Atoi(cmd[len(cmd)-2])
+	end := cmd[3] == "end"
+	position, most := cmd[len(cmd)-2], cmd[len(cmd)-1]
+	if end {
+		position, most = "0", cmd[5]
+	}
+	start, err := strconv.Atoi(position)
 	if err != nil {
 		return nil, err
 	}
-	limit, err := strconv.Atoi(cmd[len(cmd)-1])
+	limit, err := strconv.Atoi(most)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +122,11 @@ func (f *Fake) Exec(ctx context.Context, id string, cmd []string, stdin io.Reade
 		return nil, errors.New("no such instance")
 	}
 	start = max(start, len(f.log)-limit)
-	return &types.ExecResult{Stdout: fmt.Sprintf("%d\n%s", start, f.log[min(start, len(f.log)):])}, nil
+	text := f.log[min(start, len(f.log)):]
+	if end {
+		return &types.ExecResult{Stdout: fmt.Sprintf("%d %d 0 0 0 0 0\n%s", start, len(text), text)}, nil
+	}
+	return &types.ExecResult{Stdout: fmt.Sprintf("%d\n%s", start, text)}, nil
 }
 
 // GetLogs returns the console log.

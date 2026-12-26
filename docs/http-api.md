@@ -331,10 +331,14 @@ Each line starts with where it comes from:
 | `error` | Why the runner could not be provisioned or did not connect, or why its output could not be read. |
 | `console` | Console log of the instance. Only stored when provisioning fails, and empty on Orbstack. |
 | `runner` | Output of the Actions runner or gitea-runner. It has its own times. |
+| `instance` | How many processes in the instance were [killed for lack of memory](backends.md#processes-killed-for-lack-of-memory), or how a Docker container stopped before arvm deleted it. |
+| `diag` | The end of the Actions runner's own logs, `Runner_*.log` and `Worker_*.log` in its `_diag` directory. Only for [lost runners](#lost-runners) on GitHub. |
 
 - **Job output:** the output of a job's steps is not in these logs. Read it on GitHub.
 - **After deletion:** the logs stay available until their [retention](configuration.md#storage) ends. The request then returns `404 Not Found`, as for a runner that never existed.
-- **Size:** arvm keeps the last 256 KiB of the output of each script, of the console log and of the Actions runner. A line says so if earlier output was cut.
+- **Size:** arvm keeps the last 256 KiB of the output of each script, of the console log and of the Actions runner. A line says so if earlier output was cut. Of each file in `_diag`, it keeps the last 64 KiB.
+- **Who can read them:** everyone who can read runners. In `optional` mode, the default, that is everyone who can reach the API, also [without a token](#authentication). `Worker_*.log` has the job's message with its inputs and variables, though without the secrets that GitHub knows.
+- **No proof:** a job can change these files and the numbers in its instance, so take them as a hint.
 - **Hidden content:** the just-in-time configuration that registers a GitHub runner, and the registration and token of a Gitea runner, are replaced by `*`, and control characters by `?`.
 - **Missing output:** arvm reads the Actions runner's output from the instance, and saves it just before it deletes the instance. If the instance does not answer within 10 seconds, it is deleted without saving.
 
@@ -355,6 +359,23 @@ curl "http://localhost:8443/api/v1/runners?state=failed"
 The reason is in each runner's `error_message`, which only has a part of a long output. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone.
 
 The error `the runner did not connect to GitHub within 2m0s` means that the runner was started, but that GitHub [says it is offline](architecture.md#runners-that-do-not-connect). The lines that start with `[runner]` in its logs usually have the reason, such as a missing library or a network that does not reach GitHub.
+
+### Lost runners
+
+A runner is lost if it disappears before arvm has seen its job end:
+
+- GitHub no longer knows the runner.
+- GitHub ends the job with the result `abandoned`, since the runner stopped reporting.
+- The runner is idle, but [not connected to GitHub](architecture.md#runners-that-do-not-connect).
+
+Look at the lines that start with `[instance]` and `[diag]` in its logs. For example, a Docker container that ran out of memory:
+
+```text
+[2026-12-18T23:10:28Z] [instance] The container stopped with exit code 137.
+[2026-12-18T23:10:28Z] [instance] Docker reports that it ran out of memory.
+```
+
+Nothing inside a stopped container can be read, so there are no `[diag]` lines then.
 
 ## Metrics
 

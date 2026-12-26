@@ -213,6 +213,7 @@ func (m *Manager) replace(r *store.Runner, answer types.Removal, err error) {
 		return
 	}
 	m.log.Warn().Str("runner", r.ID).Str("pool", r.PoolID).Msg("Replacing an idle runner that is not connected to GitHub")
+	m.lose(r.ID)
 	if _, err := m.terminate(r, true); err != nil {
 		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to delete runner")
 	}

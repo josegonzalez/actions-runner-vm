@@ -127,6 +127,8 @@ type dockerContainer struct {
 	State   struct {
 		Status    string    `json:"Status"`
 		StartedAt time.Time `json:"StartedAt"`
+		ExitCode  int       `json:"ExitCode"`
+		OOMKilled bool      `json:"OOMKilled"`
 	} `json:"State"`
 	NetworkSettings struct {
 		// IPAddress is only set by Docker versions before 29
@@ -173,7 +175,7 @@ func parseInspect(output []byte) (*types.Instance, error) {
 	}
 
 	name := strings.TrimPrefix(c.Name, "/")
-	return &types.Instance{
+	instance := &types.Instance{
 		ID:         name,
 		Name:       name,
 		Status:     status,
@@ -181,7 +183,13 @@ func parseInspect(output []byte) (*types.Instance, error) {
 		CreatedAt:  c.Created,
 		StartedAt:  c.State.StartedAt,
 		BackendRef: name,
-	}, nil
+	}
+	// A paused container has the exit code 0 too, and one that runs can already have
+	// lost a process for lack of memory
+	if c.State.Status == "exited" || c.State.Status == "dead" {
+		instance.ExitCode, instance.OutOfMemory = &c.State.ExitCode, c.State.OOMKilled
+	}
+	return instance, nil
 }
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
