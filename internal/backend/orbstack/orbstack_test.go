@@ -123,3 +123,9 @@ func TestRunArgs(t *testing.T) {
 		t.Errorf("Expected %q, got %q", want, got)
 	}
 }
+
+func TestOnThisHost(t *testing.T) {
+	if !(&Backend{}).OnThisHost(t.Context()) {
+		t.Error("Expected machines on this host")
+	}
+}

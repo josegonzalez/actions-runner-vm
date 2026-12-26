@@ -271,3 +271,26 @@ esac
 		})
 	}
 }
+
+func TestOnThisHost(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for _, tt := range []struct {
+		remote, script string
+		want           bool
+	}{
+		{"", `[ "$*" = "remote get-default" ] && echo local`, true},
+		{"", "echo pi1", false},
+		{"", "echo local; exit 1", false},
+		{"local", "exit 1", true},
+		{"pi1", "echo local", false},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "lxc"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := New(config.BackendConfig{Name: "test", Remote: tt.remote}, logging.New("error"))
+		if got := b.OnThisHost(t.Context()); got != tt.want {
+			t.Errorf("Expected %v for %q and %s", tt.want, tt.remote, tt.script)
+		}
+	}
+}

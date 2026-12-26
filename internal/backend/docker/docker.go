@@ -78,6 +78,14 @@ func (b *Backend) dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "docker", b.dockerArgs(args...)...)
 }
 
+// OnThisHost reports whether the client uses a socket of this host. A context or
+// DOCKER_HOST can choose another server, also without a remote.
+func (b *Backend) OnThisHost(ctx context.Context) bool {
+	cmd := b.dockerCmd(ctx, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+	host, err := cli.Output(ctx, cmd, cli.ShortAnswer)
+	return err == nil && strings.HasPrefix(string(host), "unix://")
+}
+
 func (b *Backend) Initialize(ctx context.Context) error {
 	cmd := b.dockerCmd(ctx, "info", "--format", "{{json .Runtimes}}")
 	output, err := cli.Output(ctx, cmd, cli.ShortAnswer)

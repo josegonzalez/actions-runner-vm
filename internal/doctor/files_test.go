@@ -443,12 +443,6 @@ func testUser() (name, sudo string) {
 	return name, "sudo -H -u " + name
 }
 
-func TestFreeSpace(t *testing.T) {
-	if free, err := freeSpace(t.TempDir()); err != nil || free == 0 {
-		t.Errorf("Expected free space, got %d, %v", free, err)
-	}
-}
-
 // Other programs need these directories, so only a new one may be given to arvm.
 func TestFiles_SharedDirectories(t *testing.T) {
 	notRoot(t)

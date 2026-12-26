@@ -125,7 +125,7 @@ global:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`, in lowercase. `warning` is the same as `warn`. |
-| `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state. |
+| `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state and [downloaded runners](backends.md#downloads-of-the-runner). |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools, of GitHub and [Gitea](gitea.md#the-shared-limit) together. Jobs above the limit wait on GitHub or Gitea. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
 | `fast_refill` | `true` | Create a missing runner [as soon as another one is deleted](#replacing-runners), instead of up to 10 seconds later. |

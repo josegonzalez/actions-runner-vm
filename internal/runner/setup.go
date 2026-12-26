@@ -91,9 +91,13 @@ var errBaseFilesChanged = errors.New("the user data or the setup script changed 
 const maxSetupScript = 1 << 20
 
 // openRegular opens a file, but nothing else, such as a pipe, which would wait for a
-// writer.
-func openRegular(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+// writer. flags are added to those that it needs.
+func openRegular(path string, flags ...int) (*os.File, error) {
+	all := os.O_RDONLY | syscall.O_NONBLOCK
+	for _, flag := range flags {
+		all |= flag
+	}
+	file, err := os.OpenFile(path, all, 0)
 	if err != nil {
 		return nil, err
 	}
