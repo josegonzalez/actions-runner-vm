@@ -200,6 +200,9 @@ func NewManager(
 	}
 	for _, p := range poolMgr.Snapshot() {
 		opts.Metrics.AddPool(p.Config.Name, p.Config.Backend)
+		if p.Config.Provider == config.ProviderGitHub {
+			opts.Metrics.AddGitHubPool(p.Config.Name)
+		}
 	}
 	for backend := range opts.BaseMaxAges {
 		opts.Metrics.AddCloning(backend)
@@ -1138,6 +1141,9 @@ func (m *Manager) JobStarted(event types.JobEvent) error {
 		return nil
 	}
 
+	if event.StartedAt.IsZero() {
+		event.StartedAt = time.Now()
+	}
 	job, err := m.saveJob(r, event)
 	if err != nil {
 		return err
@@ -1238,6 +1244,11 @@ func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, er
 	}
 	if err := m.store.CreateJob(job); err != nil {
 		return nil, fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
+	}
+	// Gitea creates a job with its run, also if it still waits for other jobs. Without
+	// these times, the wait is unknown
+	if event.Provider != config.ProviderGitea && !event.QueuedAt.IsZero() && !event.StartedAt.IsZero() {
+		m.metrics.JobWaited(r.PoolID, event.StartedAt.Sub(event.QueuedAt))
 	}
 	return job, m.assignJob(job, r, event)
 }

@@ -40,6 +40,7 @@ type Metrics struct {
 	registry *prometheus.Registry
 
 	jobs                 *prometheus.CounterVec
+	jobWait              *prometheus.HistogramVec
 	jobDuration          *prometheus.HistogramVec
 	provisioningDuration *prometheus.HistogramVec
 	provisioningFailures *prometheus.CounterVec
@@ -66,6 +67,12 @@ func New() *Metrics {
 			Name: "arvm_jobs_completed_total",
 			Help: "Jobs that completed, by their result.",
 		}, []string{"pool", "result"}),
+		jobWait: factory.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "arvm_job_wait_seconds",
+			Help: "Time from when GitHub queued a job until a runner got it.",
+			// GitHub ends jobs that wait for more than a day
+			Buckets: []float64{5, 10, 15, 20, 30, 45, 60, 90, 120, 300, 600, 1800, 3600, 21600, 86400},
+		}, []string{"pool"}),
 		jobDuration: factory.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "arvm_job_duration_seconds",
 			Help: "Time from when a runner got a job until the job completed.",
@@ -134,6 +141,12 @@ func (m *Metrics) AddPool(pool, backend string) {
 	m.provisioningFailures.WithLabelValues(pool, backend)
 }
 
+// AddGitHubPool makes the histogram of the waiting times of a pool start at 0. Other
+// providers do not say how long a job waited.
+func (m *Metrics) AddGitHubPool(pool string) {
+	m.jobWait.WithLabelValues(pool)
+}
+
 // AddCloning makes the counter of base builds of a backend start at 0.
 func (m *Metrics) AddCloning(backend string) {
 	for _, result := range []string{resultSuccess, resultError, resultCanceled} {
@@ -148,6 +161,11 @@ func (m *Metrics) JobCompleted(pool, result string) {
 		result = other
 	}
 	m.jobs.WithLabelValues(pool, result).Inc()
+}
+
+// JobWaited records how long a job waited for its runner.
+func (m *Metrics) JobWaited(pool string, d time.Duration) {
+	m.jobWait.WithLabelValues(pool).Observe(max(0, d.Seconds()))
 }
 
 // JobDuration records how long a job ran.

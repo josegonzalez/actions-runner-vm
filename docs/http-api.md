@@ -520,6 +520,24 @@ groups:
 
 To tell the two causes apart, check whether `rate(arvm_runner_provisioning_failures_total[15m])` is above zero.
 
+### Alert when jobs wait long
+
+The queue can be short although each job waits long, for example since a pool is a little too small or its runners start slowly. This rule fires if more than one in ten jobs of a GitHub pool that started in the last hour waited longer than 5 minutes:
+
+```yaml
+groups:
+  - name: arvm-wait
+    rules:
+      - alert: ArvmJobsWaitLong
+        expr: |
+          histogram_quantile(0.9, sum by (instance, pool, le) (rate(arvm_job_wait_seconds_bucket[1h]))) > 300
+          unless on (instance) max_over_time(arvm_paused[2h]) == 1
+        annotations:
+          summary: Jobs of the pool {{ $labels.pool }} wait long for a runner
+```
+
+The last line of `expr` leaves out a [pause](command-reference.md#pause) and the time after it, in which the jobs start that waited for its end. Without that line, the rule fires after a long pause.
+
 ### Alert when GitHub does not answer
 
 Without a connection to GitHub, jobs stay queued there and the queue size does not change. This rule fires about 8 minutes after the last answer, so that it does not fire during a start:
@@ -577,6 +595,7 @@ Counters and histograms start at 0 when arvm starts:
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
 | `arvm_jobs_completed_total` | Counter | `pool`, `result` | Jobs that completed on a runner. |
+| `arvm_job_wait_seconds` | Histogram | `pool` | Time from when GitHub queued a job until a runner got it, whatever the reason. Only exists for GitHub pools. |
 | `arvm_job_duration_seconds` | Histogram | `pool` | Time from when a runner got a job until the job completed. |
 | `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Includes waiting for a [base](backends.md#cloning-runners-from-a-base) to be built. Only includes runners that connected to GitHub or got a job, but not the time until then. Runners that are kept without a clear answer from GitHub are included too. |
 | `arvm_runner_provisioning_failures_total` | Counter | `pool`, `backend` | Runners that could not be provisioned, or that did not connect to GitHub. |
@@ -598,6 +617,9 @@ Counters and histograms start at 0 when arvm starts:
 | `code` | HTTP status. For GitHub and Gitea, `error` if there was no response, or `canceled` if arvm stopped waiting for one. |
 | `endpoint` | For GitHub: `access_token`, `registration_token`, `runner_registration`, `scale_sets`, `sessions`, `messages`, `acquire_jobs`, `jit_config`, `runners` or `other`. For Gitea: `jobs`, `runners`, `registration_token`, `register` or `other`. |
 
+- `arvm_job_wait_seconds` uses the times of GitHub, not the clock of the host. It includes the time while arvm was [paused](command-reference.md#pause), the pool was disabled, or arvm was not running. Jobs that were canceled before a runner got them are not included, and neither are jobs that still wait. `arvm_queue_size` shows the latter. A job that starts again since its runner was lost counts once, for its first runner.
+- There are no waiting times for Gitea pools. Gitea creates all jobs when a workflow starts, so its time would include the jobs that a job `needs`, and does not show how long the job waited for a runner.
+- `arvm_runner_provisioning_duration_seconds` is the time until a runner is started. It does not include waiting for one of the places of [`dispatch_concurrency`](configuration.md#global), or the runner's connection to GitHub.
 - arvm waits for jobs by asking GitHub for `messages`. GitHub answers when there is one, or after about a minute, so a steady number of these requests is normal.
 - Following the logs of a runner reads them with an `exec` every two seconds.
 - arvm asks Gitea for its queued and its running jobs after each `gitea.poll_interval`, so a steady number of requests for `jobs` is normal too.
