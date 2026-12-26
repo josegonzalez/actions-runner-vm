@@ -31,6 +31,8 @@ const (
 	// say something.
 	web   = `(?:https?|tcp|unix):` + slashes
 	other = `(?:ssh|sftp|ftps?|git|wss?|socks[45][ah]?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|ldaps?|smtps?):` + slashes
+	word  = `(?:bearer|token|remoteauth)(?: +|=)`
+	value = `[A-Za-z0-9_.=+/-]{16,}`
 	// rest is what is left of an address.
 	rest = `(?:[^\s"\\]|\\\S|\\$)*`
 )
@@ -54,7 +56,8 @@ var (
 		// Shorter ones, and signed ones that start with {" in Base64
 		regexp.MustCompile(before + `(?:gh[a-z]_|github_pat_|eyJ)[A-Za-z0-9_.=-]{8,}`),
 		regexp.MustCompile(`()arvm_[0-9a-f]{64}`),
-		regexp.MustCompile(`(?i)(` + before + `(?:bearer|token|remoteauth)(?: +|=))[A-Za-z0-9_.=+/-]{16,}`),
+		// A value can end with the next of these words
+		longest(`(?i)(` + before + word + `)` + value + `(?:` + word + value + `)*`),
 		regexp.MustCompile(`(?i)(authorization\\*["']?\s*[:=]\s*\\*["']?(?:basic|bearer|token) +)[A-Za-z0-9_.=+/-]{6,}`),
 	}
 )

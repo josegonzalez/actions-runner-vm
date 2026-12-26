@@ -6,20 +6,21 @@ import (
 )
 
 var (
-	// A name and what stands between it and its value, which can start with a quote
+	// A name, what stands between it and its value, and a quote before that
 	secretName = regexp.MustCompile(`(?i)(?:token|password|passwd|passphrase|secret(?:[_-]?(?:access[_-]?)?key)?|api[_-]?key|account[_-]?key)` +
-		`(\\*["']?(?:\s*[:=]\s*|\s+)(\\*["'])?)`)
+		`(\\*["']?(?:\s*[:=]\s*|\s+))(\\*["'])?`)
+	// This follows a quote that ends a text, such as in "password="
+	afterQuote = regexp.MustCompile(`^(?:[\s,;)\]}]|\\+[nr])`)
 	// A value without quotes around it. A quote is a part of it only before a letter
 	bareValue  = regexp.MustCompile(`^(?:[^\s"'\\]|(?:'|\\["'])[A-Za-z0-9]|\\[^\s"'bfnrt])+`)
 	flagBefore = regexp.MustCompile(`(?i)--[a-z0-9-]*$`)
-	digit      = regexp.MustCompile(`[0-9]`)
 	// These values say something about a secret, or where it is
-	harmless = regexp.MustCompile(`(?i)^(?:[$%<*{}\[(=:].*|(?:true|false|null|nil|none|read|write)?[\]}),;.]*)$`)
+	harmless = regexp.MustCompile(`(?i)^(?:true|false|null|nil|none|read|write)?[\]}),;.]*$`)
 	// In quotes, only a value that is a reference as a whole does
 	harmlessQuoted = regexp.MustCompile(`(?is)^(?:\$[a-z_][a-z0-9_:.]*|\$\{.*\}|\$\(.*\)|%[a-z0-9_]+%|\*+|true|false|null|nil|none|read|write)?$`)
 	// The parts of a path are shorter than a secret that happens to start with a slash
 	pathValue = regexp.MustCompile(`^(?:\.{1,2}|~)?(?:/[A-Za-z0-9_.@-]{0,29})+[\]}),;:]*$`)
-	lineBreak = regexp.MustCompile(`[\r\n]|\\[nr]`)
+	lineBreak = regexp.MustCompile(`\\[nr]`)
 )
 
 const (
@@ -27,19 +28,26 @@ const (
 	maxFlag = 40
 	// publicKey before a token makes it the name of a public value in .NET.
 	publicKey = "PublicKey"
+	// reference has what a value starts with that is no secret, but refers to one.
+	reference = "$%<*{}[(=:"
+	// longValue is the length from which on a value is a secret and not a word.
+	longValue = 20
 )
 
-// named finds the values of names such as token or password.
+// named finds the values of names such as token or password. It also looks for names
+// inside of a value, but reads each value only once.
 func named(text string) []part {
 	var parts []part
+	hidden, bareEnd := 0, 0 // Where the last hidden value and the last one without quotes end
 	for next := 0; ; {
 		m := secretName.FindStringSubmatchIndex(text[next:])
 		if m == nil {
 			return parts
 		}
-		name, start, between := next+m[0], next+m[1], text[next+m[2]:next+m[3]]
+		name, value, start := next+m[0], next+m[3], next+m[1] // value has the quote, start does not
+		between := text[next+m[2] : value]
 		next = start
-		if name >= len(publicKey) && strings.EqualFold(text[name-len(publicKey):name], publicKey) {
+		if start < hidden || name >= len(publicKey) && strings.EqualFold(text[name-len(publicKey):name], publicKey) {
 			continue
 		}
 		// Only after a flag is a word a value
@@ -47,52 +55,56 @@ func named(text string) []part {
 			continue
 		}
 
-		var value string
-		if m[4] >= 0 {
-			value = quotedValue(text[start:], text[start-(m[5]-m[4]):start])
+		if start > value {
+			if !strings.ContainsAny(between, `"'`) && afterQuote.MatchString(text[start:]) {
+				continue
+			}
+			value := quotedValue(text[start:], text[value:start])
 			if harmlessQuoted.MatchString(value) || pathValue.MatchString(value) {
 				continue
 			}
+			hidden = start + len(value)
 		} else {
-			value = bareValue.FindString(text[start:])
-			next += len(value)
-			// A sentence can have a word after a colon, such as token: missing
-			likely := strings.ContainsAny(between, `"'`) || between == "=" || len(value) >= 20 || len(value) >= 8 && digit.MatchString(value)
-			if !likely || harmless.MatchString(value) || pathValue.MatchString(value) {
+			if start >= bareEnd {
+				bareEnd = start + len(bareValue.FindString(text[start:]))
+			}
+			value := text[start:bareEnd]
+			if value == "" || strings.IndexByte(reference, value[0]) >= 0 || harmless.MatchString(value) || pathValue.MatchString(value) {
 				continue
 			}
+			// A sentence can have a word after a colon, such as token: missing
+			if between != "=" && !strings.ContainsAny(between, `"'`) && len(value) < longValue && (len(value) < 8 || !strings.ContainsAny(value, "0123456789")) {
+				continue
+			}
+			hidden = bareEnd
 		}
-		next = start + len(value)
-		parts = append(parts, part{start, next, true})
+		parts = append(parts, part{start, hidden, true})
 	}
 }
 
 // quotedValue returns the start of a text up to the quote that closes the given one,
 // which can be escaped. Without such a quote in the same line, it is the rest of it.
 func quotedValue(text, quote string) string {
-	if end := strings.IndexAny(text, "\r\n"); end >= 0 {
-		text = text[:end]
-	}
 	// How many strings are around the quoted one
 	depth := 0
 	for n := len(quote) - 1; n > 0; n /= 2 {
 		depth++
 	}
-	backslashes := 0
-	for i := range len(text) {
-		if text[i] == '\\' {
+	backslashes, end := 0, 0
+	for ; end < len(text) && text[end] != '\n' && text[end] != '\r'; end++ {
+		if text[end] == '\\' {
 			backslashes++
 			continue
 		}
-		if text[i] == quote[len(quote)-1] && closes(backslashes, depth) {
-			return text[:i-min(backslashes, len(quote)-1)]
+		if text[end] == quote[len(quote)-1] && closes(backslashes, depth) {
+			return text[:end-min(backslashes, len(quote)-1)]
 		}
 		backslashes = 0
 	}
-	if end := lineBreak.FindStringIndex(text); end != nil {
-		return text[:end[0]]
+	if m := lineBreak.FindStringIndex(text[:end]); m != nil {
+		end = m[0]
 	}
-	return text
+	return text[:end]
 }
 
 // closes reports whether a quote after some backslashes ends a string within a number of

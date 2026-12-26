@@ -1,6 +1,7 @@
 package hide
 
 import (
+	"encoding/pem"
 	"fmt"
 	"math/rand/v2"
 	"regexp"
@@ -101,6 +102,13 @@ func TestSecrets_Names(t *testing.T) {
 		"\x1b[32mBearer 0123456789abcdef \x1b[0meyJhbGci0123": "\x1b[32mBearer " + Hidden + " \x1b[0m" + Hidden,
 		"xghp_0123456789ABCDEFGHIJ xghp_0123456789":           "x" + Hidden + " xghp_0123456789",
 		"https://token=x@host/a b":                            "https://" + Hidden + " b",
+		"%2Fghp_0123456789 a":                                 "%2F" + Hidden + " a",
+		`{token=abc,'password':'hunter2hunter2'}`:             `{token=` + Hidden + `':'` + Hidden + `'}`,
+		`{token=abc,\"password\":\"hunter2hunter2\"}`:         `{token=` + Hidden + `\":\"` + Hidden + `\"}`,
+		`TOKEN: abcdefgh1\\nPASSWORD: hunter2hunter2`:         `TOKEN: ` + Hidden + ` ` + Hidden,
+		"token=$T&password=SECRET1 token=${T}&password=S":     "token=$T&password=" + Hidden + " token=${T}&password=" + Hidden,
+		"token: x,password=SECRET":                            "token: x,password=" + Hidden,
+		`"password": ", x", 'token' = ') y'`:                  `"password": "` + Hidden + `", 'token' = '` + Hidden + `'`,
 		"secret_key=x passphrase=y AccountKey=z=":             "secret_key=" + Hidden + " passphrase=" + Hidden + " AccountKey=" + Hidden,
 		"token=/9j4AAQSkZJRgABAQEAYABgAAD2wBDAAg":             "token=" + Hidden,
 		"password=/9j4AAQSkZJRgABAQEAYABgAAD2wBDAAg":          "password=" + Hidden,
@@ -136,6 +144,7 @@ func TestSecrets_Addresses(t *testing.T) {
 
 func TestSecrets_Keys(t *testing.T) {
 	lines := strings.Repeat(strings.Repeat("MadeUp0/", 8)+"\n", 3)
+	long := strings.Repeat("Started the job, done\n", 1000)
 	key := "-----BEGIN RSA PRIVATE KEY-----\n" + lines + "Zz0=\n-----END RSA PRIVATE KEY-----"
 	for text, want := range map[string]string{
 		"a\n" + key + "\nb": "a\n" + Hidden + "\nb",
@@ -143,13 +152,18 @@ func TestSecrets_Keys(t *testing.T) {
 		strings.Replace(key, "\n", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n", 1): Hidden,
 		"-----BEGIN PRIVATE KEY-----\n" + lines + "[date] next":                                 Hidden + "\n[date] next",
 		"the end is\n" + lines + "Zz0=\n-----END PRIVATE KEY-----\nb":                           "the end is\n" + Hidden + "\nb",
-		"grep '-----BEGIN A-----' a; make --all; grep '-----END A-----' b":                      "grep '" + Hidden + "' a; make --all; grep '-----END A-----' b",
+		"grep '-----BEGIN A-----' a; make --all; grep '-----END A-----' b":                      "grep '" + Hidden + "' b",
+		"grep '-----BEGIN A-----' a; make --all":                                                "grep '" + Hidden + "' a; make --all",
+		"make --all; grep '-----END A-----' b":                                                  "make --all; grep '-----END A-----' b",
 		`grep -q -- "-----BEGIN" a && make && grep -- "-----END" b`:                             `grep -q -- "-----BEGIN" a && make && grep -- "-----END" b`,
 		`"` + strings.ReplaceAll(strings.ReplaceAll(key, "/", `\/`), "\n", `\\n`) + `\\nb"`:     `"` + Hidden + `\\nb"`,
 		strings.TrimSuffix(key, "Zz0=\n-----END RSA PRIVATE KEY-----") + "next line":            Hidden + "\nnext line",
 		"\"" + strings.ReplaceAll(key, "\n", " ") + "\" b":                                      "\"" + Hidden + "\" b",
 		// Marks that do not belong together
-		"-----BEGIN A-----\n" + lines + "Started the job\nDone\n-----END A-----": Hidden + "\nStarted the job\nDone\n-----END A-----",
+		"-----BEGIN A-----\n" + lines + long + "-----END A-----":                Hidden + "\n" + long + "-----END A-----",
+		long + lines + "-----END A-----\nb":                                     long + Hidden + "\nb",
+		"-----BEGIN A-----\n" + long[:16<<10-1] + "-----END A----- b":           Hidden + " b",
+		"-----BEGIN A-----\n" + strings.Repeat(lines, 90) + "-----END A----- b": Hidden + " b",
 	} {
 		if got := Secrets(text); got != want {
 			t.Errorf("Expected %q for %q, got %q", want, text, got)
@@ -157,42 +171,75 @@ func TestSecrets_Keys(t *testing.T) {
 	}
 }
 
-// Each line of a log can start with the time.
-func TestSecrets_KeysAfterPrefix(t *testing.T) {
-	line := strings.Repeat("MadeUp0/", 8)
-	for lines, want := range map[string]string{
-		"a|-----BEGIN A-----|Proc-Type: 4,ENCRYPTED|DEK-Info: AES-128-CBC,00||L|L|Zz0=|-----END A-----|b": "a|" + Hidden + "|b",
-		"-----BEGIN A-----|L|L|Zz0=|next line":                Hidden + "|next line",
-		"next line|L|L|Zz0=|-----END A-----|b":                "next line|" + Hidden + "|b",
-		"-----BEGIN A-----|L|Started the job|-----END A-----": Hidden + "|Started the job|-----END A-----",
+// The lines of a key can have more around them, and one of the marks can be missing.
+func TestSecrets_DecoratedKeys(t *testing.T) {
+	random := rand.NewChaCha8([32]byte{1})
+	line := regexp.MustCompile(`(?m)^(.+)$`)
+	each := func(with string) func(string) string {
+		return func(key string) string { return line.ReplaceAllString(key, with) }
+	}
+	breaks := func(with string) func(string) string {
+		return func(key string) string { return strings.ReplaceAll(key, "\n", with) }
+	}
+	shown := regexp.MustCompile(`[A-Za-z0-9+/]{12}`)
+	for _, block := range []pem.Block{
+		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 1190)},
+		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 1200), Headers: map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-128-CBC,00"}},
+		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 9200)},
+		{Type: "PRIVATE KEY", Bytes: make([]byte, 48)},
+		{Type: "PRIVATE KEY", Bytes: make([]byte, 1218)},
+		{Type: "ENCRYPTED PRIVATE KEY", Bytes: make([]byte, 1330)},
+		{Type: "EC PRIVATE KEY", Bytes: make([]byte, 121)},
+		{Type: "OPENSSH PRIVATE KEY", Bytes: make([]byte, 387)},
 	} {
-		stamp := func(text string) string {
-			var out []string
-			for i, l := range strings.Split(text, "|") {
-				out = append(out, "2026-12-25T10:00:0"+string(rune('0'+i))+"Z "+l)
+		_, _ = random.Read(block.Bytes)
+		key := string(pem.EncodeToMemory(&block))
+		for name, decorate := range map[string]func(string) string{
+			"nothing":         func(key string) string { return key },
+			"color after":     each("$1\x1b[0m"),
+			"color around":    each("\x1b[36;1m$1\x1b[0m"),
+			"question mark":   each("$1?"),
+			"the time":        each("2026-12-25T10:00:00.0000000Z $1"),
+			"carriage return": breaks("\r\n"),
+			"spaces":          breaks(" "),
+			"JSON":            breaks(`\n`),
+			"JSON twice":      breaks(`\\n`),
+			"code in JSON":    breaks(`\\u000a`),
+			"color in JSON":   breaks(`\u001b[0m\n`),
+			"JSON array":      each(`  "$1",`),
+			"joined strings":  each(`"$1\n" +`),
+			"escaped slash":   func(key string) string { return breaks(`\n`)(strings.ReplaceAll(key, "/", `\/`)) },
+			"codes": func(key string) string {
+				return breaks(`\n`)(strings.NewReplacer("+", `\u002b`, "=", `\u003D`).Replace(key))
+			},
+			"percent": func(key string) string {
+				return strings.NewReplacer("+", "%2B", "=", "%3d", "\n", "%0a").Replace(key)
+			},
+		} {
+			text := decorate(key)
+			begin, end := strings.Index(text, "-----BEGIN"), strings.Index(text, "-----END")
+			for part, text := range map[string]string{"complete": text, "without an end": text[:end], "without a start": text[begin+len("-----BEGIN "+block.Type+"-----"):]} {
+				if got := Secrets("a " + text); shown.MatchString(strings.ReplaceAll(got, "-----END "+block.Type, "")) {
+					t.Errorf("%s with %s, %s: expected nothing of the key, got %q", block.Type, name, part, got)
+				}
 			}
-			return strings.Join(out, "\n")
-		}
-		text := strings.ReplaceAll(stamp(lines), "L", line)
-		// The times of hidden lines are hidden too, so only what is left is compared
-		got := regexp.MustCompile(`(?m)^2026\S+ `).ReplaceAllString(Secrets(text), "")
-		if got != strings.ReplaceAll(want, "|", "\n") {
-			t.Errorf("Expected %q for %q, got %q", want, text, got)
 		}
 	}
 }
 
-// oldPatterns were used before for the logs of runners and for the output of doctor.
+// oldPatterns were used before for the logs of runners and for the output of doctor. The
+// last one is what is still hidden of a key without an end, of which all that follows was.
 var oldPatterns = map[string]string{
 	`(?:gh[opusr]|github_pat)_[A-Za-z0-9._-]+`:                    "",
 	`(?i)(https?://[^\s"<>?]*\?)[^\s"<>]+`:                        "$1",
-	`-----BEGIN[\s\S]*?(-----END[^-]*-----|$)`:                    "",
+	`-----BEGIN[\s\S]*?-----END[^-]*-----`:                        "",
 	`\b(gh[a-z]_|github_pat_|eyJ)[A-Za-z0-9_.=-]{8,}`:             "",
 	`\barvm_[0-9a-f]{64}`:                                         "",
 	`(?i)\b(bearer|token|remoteauth)( +|=)[A-Za-z0-9_.=+/-]{16,}`: "",
 	`(ssh://[^\s/@:"']*):[^\s/@"']*@`:                             "$1",
 	`\b((?:https?|tcp|unix)://)[^\s/@"']*@`:                       "$1",
 	`(https?://[^\s?"']*)\?[^\s"']*`:                              "$1",
+	`-----BEGIN A-----\n[0-9a-f]+`:                                "",
 }
 
 // What was hidden before must still be hidden, whatever is around it.
@@ -224,28 +271,44 @@ func TestSecrets_NothingLost(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	pick := func(from []string) string { return from[r.IntN(len(from))] }
 	compared := 0
-	for range 20_000 {
-		secret := ""
-		for range 4 {
-			secret += fmt.Sprintf("%016x", r.Uint64())
+	random := rand.NewChaCha8([32]byte{2})
+	for range 5_000 {
+		text := ""
+		var secrets []string
+		for range 1 + r.IntN(6) {
+			secret := ""
+			for range 4 {
+				secret += fmt.Sprintf("%016x", r.Uint64())
+			}
+			secrets = append(secrets, secret)
+			text += pick(around) + pick(around) + pick(starts) + secret + pick(around) + pick(around)
+			switch r.IntN(8) {
+			case 0, 1, 2:
+				text += "@host/"
+			case 3:
+				block := pem.Block{Type: "PRIVATE KEY", Bytes: make([]byte, 60)}
+				_, _ = random.Read(block.Bytes)
+				key := string(pem.EncodeToMemory(&block))
+				secrets = append(secrets, strings.Split(key, "\n")[1])
+				text += strings.ReplaceAll(key, "\n", pick([]string{"\n", `\n`, "\x1b[0m\n", "?\n", `",` + "\n" + `"`}))
+			}
 		}
-		text := pick(around) + pick(around) + pick(starts) + secret + pick(around) + pick(around)
-		if r.IntN(2) == 0 {
-			text += "@host/"
-		}
-		shown := func(text string) bool {
-			return strings.Contains(text, secret[:12]) || strings.Contains(text, secret[52:])
-		}
-		before := false
-		for i, p := range patterns {
-			before = before || !shown(p.ReplaceAllString(text, with[i]))
-		}
-		if !before {
-			continue
-		}
-		compared++
-		if got := Secrets(text); shown(got) {
-			t.Fatalf("Expected no secret of %q, got %q", text, got)
+		got := Secrets(text)
+		for _, secret := range secrets {
+			shown := func(text string) bool {
+				return strings.Contains(text, secret[:12]) || strings.Contains(text, secret[52:])
+			}
+			before := false
+			for i, p := range patterns {
+				before = before || !shown(p.ReplaceAllString(text, with[i]))
+			}
+			if !before {
+				continue
+			}
+			compared++
+			if shown(got) {
+				t.Fatalf("Expected no %s of %q, got %q", secret, text, got)
+			}
 		}
 	}
 	if compared < 5_000 {
@@ -276,6 +339,9 @@ func TestSecrets_Readable(t *testing.T) {
 		`password=/etc/arvm/gitea-password --token ./pw1 token=/run/token, "secret": "~/.config/a", token: /var/lib/arvm/token1`,
 		`PASSWORD="$PASSWORD" TOKEN="${TOKEN:-none}" API_KEY='$(cat key)' SECRET="%SECRET%"`,
 		"--" + strings.Repeat("a", 60) + "-token abcdefgh1",
+		`grep "password=" a.txt && echo "done"`,
+		`echo "Password:" && read x && make all`,
+		`"echo \"token:\"\nmake\necho \"b\""`,
 	} {
 		if got := Secrets(text); got != text {
 			t.Errorf("Expected %q to stay, got %q", text, got)
@@ -292,18 +358,28 @@ func TestIsPath_Names(t *testing.T) {
 	}
 }
 
-// Every pattern takes a time that grows only with the length of the text.
+// The time grows only with the length of the text, also for one that is made to be slow.
 func TestSecrets_Fast(t *testing.T) {
 	const size = 16 << 10
+	took := func(text [2]string, size int) time.Duration {
+		full := (text[0] + strings.Repeat(text[1], size))[:size]
+		begin := time.Now()
+		Secrets(full)
+		return time.Since(begin)
+	}
 	for _, text := range [][2]string{
 		{"", `\n`}, {"", "_"}, {"", "ghp_"}, {"", "token="}, {"", "--token "}, {"--", "a"}, {"", "https://a?"}, {"", `https:\/\/a@`},
 		{"", "ssh://a:b/"}, {"https://a?", `\\`}, {"ssh://a:", "a"}, {"", "-----END A-----"}, {"-----BEGIN A-----", "-a"}, {"", "aaaaaaaaaaaaaaaaaaaa\\n"},
 		{"", "token='$"}, {"", `token=\\"$`}, {"", "https://a\\"}, {"x -----BEGIN A-----", "\nx aaaaaaaaaaaaaaaaaaaaaa"}, {"", "-----BEGIN A----- a "}, {"x -----BEGIN A-----", " aaaaaaaaaaaaaaaaaaaaaa"},
+		{" -----BEGIN A-----\n", " \n"}, {"\t-----BEGIN A-----\n", "\t\n"}, {strings.Repeat(" ", 6000) + "-----BEGIN A-----", "\n" + strings.Repeat(" ", 6000)},
+		{"", "-----BEGIN A-----\n"}, {"", "-----BEGIN A-----\na "}, {"", "aaaaaaaaaaaaaaaaaaaaaa -----END A-----"}, {"", "token=$"}, {"", "token=$T&"}, {"", "token: a,"}, {"", "token=/"},
+		{"token='${", ` token="${}"`}, {"", `token="`}, {"", "token"}, {"token", " "}, {"token=", `\`}, {"", `token=\`}, {"", "token=;"}, {"", "password=read;"},
 	} {
-		begin := time.Now()
-		Secrets((text[0] + strings.Repeat(text[1], size))[:size])
-		if took := time.Since(begin); took > 30*time.Second {
-			t.Errorf("Expected a short time for %q and repeated %q, took %s", text[0], text[1], took)
+		// Four times the length may take more than four times as long because of other
+		// programs, but not the 16 times of a search that starts again and again
+		short, long := took(text, size), took(text, 4*size)
+		if long > 10*short+500*time.Millisecond || long > 30*time.Second {
+			t.Errorf("Expected a short time for %.40q and repeated %.40q, took %s and %s for four times the length", text[0], text[1], short, long)
 		}
 	}
 }

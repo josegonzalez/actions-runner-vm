@@ -1,139 +1,83 @@
 package hide
 
-import (
-	"cmp"
-	"regexp"
-	"strings"
-)
+import "regexp"
 
-// Parts of a key. In a text such as JSON, a line break or a slash can be escaped, also
-// more than once.
+// maxKey is longer than the lines of any usual key.
+const maxKey = 16 << 10
+
+// Parts of the lines of a key. In a text such as JSON, a line break, a slash or a color
+// can be escaped, also more than once.
 const (
-	keyBreak = `(?:[\r\n]|\\+[nr]|%0[aAdD])`
-	keySpace = `(?:[ \t]|` + keyBreak + `)*`
-	keyChar  = `(?:[A-Za-z0-9+/=]|\\+/|\\+u00(?:2[bBfF]|3[dD]))`
-	keyEnd   = `-----END [A-Z0-9 ]+-----`
+	keyBreak = `(?:[\r\n]|\\+[nr]|\\+u000[aAdD]|%0[aAdD])`
+	keyColor = `(?:\x1b|\\+(?:u001[bB]|x1[bB]|033|e))?\[[0-9;]*m`
+	keyQuote = `\\*["'],?(?:[ \t]*\+)?`
+	keySpace = `(?:[ \t?]|` + keyBreak + `|` + keyColor + `|` + keyQuote + `)*`
+	keyChar  = `(?:[A-Za-z0-9+/=]|\\+/|\\+u00(?:2[bBfF]|3[dD])|%2[bBfF]|%3[dD])`
+	// keyPrefix is what can stand before each line, such as the time.
+	keyPrefix = `(?:[^\r\n\\]*[ \t])?`
+	keyHeader = `(?:Proc-Type|DEK-Info|Comment|Version|Hash|Charset|MessageID): [^\r\n\\"%]*(?:[\r\n]` + keyPrefix + `)?`
+	keyLines  = `(?:` + keySpace + keyPrefix + `(?:` + keyHeader + `|` + keyChar + `{20,}))*`
+	// keyLast is a shorter line at the end.
+	keyLast = keySpace + `(?:` + keyChar + `+|` + keyPrefix + keyChar + `*=)`
+	// keyStop is what stands before the next mark or the end of the text. A line that
+	// looks like the prefix of a mark is hidden with it.
+	keyStop = keySpace + `(?:[\r\n]` + keyPrefix + `)?$`
 )
 
 var (
-	beginMark = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----`)
-	endMark   = regexp.MustCompile(keyEnd)
-	// What can follow the first mark or a part of a key: the other mark, a header, a whole
-	// line, and a shorter one that has nothing else in its line
-	keyFinish = regexp.MustCompile(`^` + keySpace + keyEnd)
-	keyHeader = regexp.MustCompile(`^` + keySpace + `(?:Proc-Type|DEK-Info|Comment|Version|Hash|Charset|MessageID): [^\r\n\\"%]*`)
-	keyLine   = regexp.MustCompile(`^` + keySpace + keyChar + `{20,}`)
-	keyRest   = regexp.MustCompile(`^(` + keySpace + keyChar + `+)(?:$|[ \t]*` + keyBreak + `|\\*["']|` + keySpace + `-----END)`)
-	// The lines before the second mark of a key whose start is missing
-	keyBefore = regexp.MustCompile(`(?:` + keyChar + `{20,}` + keySpace + `)+(?:` + keyChar + `+` + keySpace + `)?$`)
-	keyWhole  = regexp.MustCompile(`^[A-Za-z0-9+/=]+[ \t\r]*$`)
+	keyMark = regexp.MustCompile(`-----(BEGIN|END) [A-Z0-9 ]+-----`)
+	// The groups end with the key. A shorter line needs something that ends it
+	afterBegin = longest(`^(?:(` + keyLines + keyLast + `)(?:` + keyBreak + `|` + keyQuote + `)|(` + keyLines + `(?:` + keyLast + `)?` + keyStop + `)|(` + keyLines + `))`)
+	beforeEnd  = longest(`(?:` + keyPrefix + keyChar + `{20,}` + keySpace + `)+(?:` + keyPrefix + keyChar + `+` + keySpace + `)?` + keyStop)
 )
 
-// keys finds keys, also without their start or their end. What stands between two marks
-// and does not look like a key stays.
+// longest returns a pattern that hides the most if it matches in more than one way.
+func longest(pattern string) *regexp.Regexp {
+	re := regexp.MustCompile(pattern)
+	re.Longest()
+	return re
+}
+
+// keys finds keys. All between two marks is hidden, unless that is too long for a key.
+// Then, or if a mark is missing, only what looks like a part of a key is. Each part of the
+// text between two marks is only read once.
 func keys(text string) []part {
 	var parts []part
-	for done := 0; ; {
-		begin, end := beginMark.FindStringIndex(text[done:]), endMark.FindStringIndex(text[done:])
-		switch {
-		case begin == nil && end == nil:
-			return parts
-		case begin != nil && (end == nil || begin[0] < end[0]):
-			start := done + begin[0]
-			done += begin[1]
-			done += keyLength(text[done:], lastLine(text[:start]))
-			parts = append(parts, part{start, done, true})
-		default:
+	marks := keyMark.FindAllStringSubmatchIndex(text, -1)
+	ends := func(i int) bool { return text[marks[i][2]:marks[i][3]] == "END" }
+	end := 0 // The next mark at an end
+	done := 0
+	for i := 0; i < len(marks); i++ {
+		start, after := marks[i][0], marks[i][1]
+		if ends(i) {
 			// The mark on its own can be part of a command
-			if start := keyStart(text[done : done+end[0]]); start < end[0] {
-				parts = append(parts, part{done + start, done + end[1], true})
+			if m := beforeEnd.FindStringIndex(text[done:start]); m != nil {
+				parts = append(parts, part{done + m[0], after, true})
 			}
-			done += end[1]
-		}
-	}
-}
-
-// keyLength returns how much of a text after the first mark belongs to the key. prefix is
-// what stands before that mark, such as the time, and can be before the other lines too.
-func keyLength(text, prefix string) int {
-	length := 0
-	for {
-		start := length + skipPrefix(text[length:], prefix)
-		rest := text[start:]
-		if m := keyFinish.FindString(rest); m != "" {
-			return start + len(m)
-		}
-		m := keyHeader.FindString(rest)
-		if m == "" {
-			m = keyLine.FindString(rest)
-		}
-		// After a prefix, the line after the headers is empty
-		empty := strings.TrimRight(firstLine(rest), "\n")
-		if m != "" || start > length && strings.TrimSpace(empty) == "" {
-			length = start + len(cmp.Or(m, empty))
+			done = after
 			continue
 		}
-		if m := keyRest.FindStringSubmatch(rest); m != nil {
-			length = start + len(m[1])
-			start = length + skipPrefix(text[length:], prefix)
-			if m := keyFinish.FindString(text[start:]); m != "" {
-				return start + len(m)
-			}
+
+		for end = max(end, i); end < len(marks) && !ends(end); end++ {
 		}
-		return length
-	}
-}
-
-// keyStart returns where the key starts whose second mark follows a text.
-func keyStart(text string) int {
-	start := len(text)
-	if m := keyBefore.FindStringIndex(text); m != nil {
-		start = m[0]
-	}
-	prefix := lastLine(text)
-	if prefix == "" {
-		return start
-	}
-	for line := len(text) - len(prefix); line > 0; {
-		before := text[:line-1]
-		line = len(before) - len(lastLine(before))
-		if !samePrefix(before[line:], prefix) || !keyWhole.MatchString(before[line+len(prefix):]) {
-			break
+		if end < len(marks) && marks[end][0]-after <= maxKey {
+			done = marks[end][1]
+			parts = append(parts, part{start, done, true})
+			i = end
+			continue
 		}
-		start = min(start, line+len(prefix))
-	}
-	return start
-}
 
-func firstLine(text string) string {
-	if end := strings.IndexByte(text, '\n'); end >= 0 {
-		return text[:end+1]
-	}
-	return text
-}
-
-func lastLine(text string) string { return text[strings.LastIndexByte(text, '\n')+1:] }
-
-// skipPrefix returns the length of a line break and the prefix after it, or 0 if a text
-// does not start with them.
-func skipPrefix(text, prefix string) int {
-	line := firstLine(text)
-	if prefix == "" || !strings.HasSuffix(line, "\n") || strings.TrimSpace(line) != "" || !samePrefix(text[len(line):], prefix) {
-		return 0
-	}
-	return len(line) + len(prefix)
-}
-
-// samePrefix reports whether a line starts like another one, apart from its digits.
-func samePrefix(line, prefix string) bool {
-	if len(line) < len(prefix) {
-		return false
-	}
-	for i := range len(prefix) {
-		a, b := line[i], prefix[i]
-		if a != b && (a < '0' || a > '9' || b < '0' || b > '9') {
-			return false
+		next := len(text)
+		if i+1 < len(marks) {
+			next = marks[i+1][0]
 		}
+		m := afterBegin.FindStringSubmatchIndex(text[after:next])
+		done = after + max(m[3], m[5], m[7])
+		if after+m[1] == next && i+1 == end && end < len(marks) {
+			done = marks[end][1]
+			i = end
+		}
+		parts = append(parts, part{start, done, true})
 	}
-	return true
+	return parts
 }
