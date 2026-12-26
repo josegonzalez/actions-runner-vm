@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -553,6 +554,47 @@ func TestGitea_SeveralStoredJobs(t *testing.T) {
 	}
 }
 
+// Events can come after a job has ended. One that has ended without a result may have had
+// to make room for another job with its ID.
+func TestGitea_EventAfterEnd(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		result         string
+		repository     string
+		runID          int64
+		starts, stored bool
+	}{
+		{"end", "", "o/r", 3, false, true},
+		{"end, nothing known", "", "", 0, false, true},
+		{"end, renamed", "", "o/new", 3, false, true},
+		{"end, renamed, no run", "", "o/new", 0, false, false},
+		{"end, other run", "", "o/r", 4, false, false},
+		{"start", "", "o/r", 3, true, true},
+		{"start, renamed", "", "o/new", 3, true, false},
+		{"start, other run", "", "o/r", 4, true, false},
+		{"end, renamed, has a result", "succeeded", "o/new", 0, false, true},
+		{"end, other run, has a result", "succeeded", "o/new", 4, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gt := newGiteaTest(t)
+			gt.both("r1", 42, StateIdle, "online", time.Hour)
+			gt.must(gt.m.JobStarted(types.JobEvent{Provider: "gitea", RequestID: 7, RunnerID: 42, RunnerName: "r1", Repository: "o/r", RunID: 3}))
+			job := gt.jobs()[0]
+			job.CompletedAt = sql.NullTime{Time: time.Now(), Valid: true}
+			job.Result = sql.NullString{String: tt.result, Valid: tt.result != ""}
+			gt.must(gt.s.UpdateJob(job))
+			r, err := gt.s.GetRunner("r1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := gt.m.storedJob(r, types.JobEvent{Provider: "gitea", RequestID: 7, RunnerID: 42, Repository: tt.repository, RunID: tt.runID}, tt.starts)
+			if err != nil || (got != nil) != tt.stored {
+				t.Errorf("Expected the stored job: %t, got %+v, %v", tt.stored, got, err)
+			}
+		})
+	}
+}
+
 func TestGitea_JobGivenBack(t *testing.T) {
 	givenBack := func(gt *giteaTest, id int64) {
 		gt.Helper()
@@ -589,6 +631,45 @@ func TestGitea_JobGivenBack(t *testing.T) {
 		gt.m.wg.Wait()
 		if jobs := gt.jobs(); len(jobs) != 2 || jobs[0].Result.Valid || jobs[1].Result.String != "succeeded" {
 			t.Errorf("Expected another job with a result, got %+v", jobs)
+		}
+	})
+	t.Run("repository was renamed", func(t *testing.T) {
+		for _, starts := range []bool{true, false} {
+			gt := newGiteaTest(t)
+			gt.both("r1", 42, StateIdle, "online", time.Hour)
+			event := types.JobEvent{Provider: "gitea", RequestID: 7, RunnerID: 42, RunnerName: "r1", Repository: "o/r", RunID: 3}
+			gt.must(gt.m.JobStarted(event))
+			gt.must(gt.m.JobGivenBack("r1", event, false))
+			event.Repository = "o/new"
+			if starts { // Gitea gave it to the same runner again
+				gt.must(gt.m.JobStarted(event))
+				gt.want("r1", StateBusy, true)
+				if n := len(gt.jobs()); n != 2 {
+					t.Errorf("Expected another record, got %d", n)
+				}
+				continue
+			}
+			event.Result = "succeeded"
+			gt.must(gt.m.JobCompleted(t.Context(), event))
+			gt.m.wg.Wait()
+			if n := len(gt.jobs()); n != 1 {
+				t.Errorf("Expected the job to have one record, got %d", n)
+			}
+		}
+	})
+	t.Run("job was stopped", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.both("r1", 42, StateIdle, "online", time.Hour)
+		gt.jobStarted(7, 42, "r1")
+		gt.must(gt.s.SetJobStopped("r1", "1h", time.Now()))
+		givenBack(gt, 8) // Not its job
+		if r, err := gt.s.GetRunner("r1"); err != nil || !r.JobStoppedAt.Valid {
+			t.Errorf("Expected the mark to stay, got %+v, %v", r, err)
+		}
+		givenBack(gt, 7)
+		gt.want("r1", StateIdle, true)
+		if r, err := gt.s.GetRunner("r1"); err != nil || r.JobStoppedAt.Valid || r.JobStopLimit.Valid {
+			t.Errorf("Expected no mark of a stopped job, got %+v, %v", r, err)
 		}
 	})
 	t.Run("runner is gone", func(t *testing.T) {

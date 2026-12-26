@@ -336,6 +336,12 @@ func (m *Manager) JobGivenBack(runner string, event types.JobEvent, forget bool)
 	if r == nil || r.State != string(StateBusy) || r.CurrentJobID.Int64 != event.RequestID {
 		return nil
 	}
+	if r.JobStoppedAt.Valid {
+		// Otherwise it would count for the next job too
+		if err := m.store.SetJobStopped(r.ID, "", time.Time{}); err != nil {
+			return fmt.Errorf("failed to save runner %s: %w", r.ID, err)
+		}
+	}
 	r.State = string(StateIdle)
 	r.CurrentJobID = sql.NullInt64{}
 	r.BusyAt = sql.NullTime{}

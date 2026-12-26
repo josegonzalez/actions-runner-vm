@@ -632,7 +632,9 @@ func (l *Listener) lookUp(parent, runnerCtx context.Context, m missingJob) (aske
 			if l.tracked[m.id] != nil {
 				break // That could not be recorded, so the next poll tries again
 			}
-			if r, err := l.runnerOf(*job); err == nil && r == nil {
+			// The ID of the old runner can stand for another one too, and a completed job
+			// has no name of its runner
+			if r, err := l.runnerOf(*job); err == nil && (r == nil || r.ID == t.runner) {
 				break // arvm has nothing to do with it any more
 			}
 			t = &trackedJob{}
