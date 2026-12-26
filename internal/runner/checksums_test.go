@@ -289,7 +289,7 @@ func TestInstallRunner_Checksums(t *testing.T) {
 			l := newLookup(func(context.Context, int32) (map[string]string, error) { return map[string]string{"x64": "a"}, nil })
 			l.m.giteaRunnerVersion = "9.9.9"
 			b := &installBackend{}
-			if err := l.m.installRunner(t.Context(), b, "i", l.m.software(provider), tt.user, false, tt.strict, func(string) {}); err != nil {
+			if err := l.m.installRunner(t.Context(), b, "i", l.m.software(provider), tt.user, "", false, tt.strict, func(string) {}); err != nil {
 				t.Fatal(err)
 			}
 			want := tt.want

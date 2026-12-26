@@ -218,6 +218,9 @@ jobs:
       - name: Run integration tests
         run: ARVM_IT_DOCKER_IMAGE="$IMAGE" ./it.test -test.v -test.run Integration -test.timeout 20m
 
+      - name: Test a registry mirror
+        run: ARVM_IT_DOCKER_IMAGE="$IMAGE" go test -tags integration -run Integration_DockerMirror -timeout 10m -v ./internal/runner/
+
       - name: Show logs
         if: failure()
         run: |

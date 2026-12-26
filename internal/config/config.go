@@ -280,6 +280,8 @@ type InstanceConfig struct {
 	User string `yaml:"user" toml:"user" json:"user" jsonschema:"default=runner,pattern=^[a-z_][a-z0-9_-]*$,maxLength=32,example=runner"`
 	// Install Docker in the instance
 	Nested bool `yaml:"nested" toml:"nested" json:"nested" jsonschema:"default=false"`
+	// Address of a registry mirror for Docker Hub, which Docker in the instance uses
+	DockerMirror string `yaml:"docker_mirror" toml:"docker_mirror" json:"docker_mirror" jsonschema:"example=http://192.168.1.20:5000"`
 }
 
 // APIConfig contains HTTP API settings.
@@ -568,6 +570,9 @@ func (c *Config) Validate() error {
 		}
 		if u := p.Instance.User; u != "" && !userPattern.MatchString(u) {
 			return fmt.Errorf("pool %q must have an instance.user of at most 32 lowercase letters, digits, _ and -, which starts with a letter or _", p.Name)
+		}
+		if err := validateDockerMirror(p.Instance.DockerMirror); err != nil {
+			return fmt.Errorf("pool %q %w", p.Name, err)
 		}
 		if err := c.validatePoolProvider(p); err != nil {
 			return err

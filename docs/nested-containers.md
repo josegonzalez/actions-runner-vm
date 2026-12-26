@@ -17,6 +17,8 @@ Jobs run as a [normal user](backends.md#the-user-that-runs-jobs), which arvm add
 
 To have the container images of your jobs ready as well, pull them in a [setup script](backends.md#preparing-images-and-tools).
 
+Each job downloads other images again. A [registry mirror](#registry-mirror) in your network makes that faster.
+
 On the `docker` backend, Docker passes the `proxies` in the `config.json` of its client on to every container, with every runtime. This is the file of the user that runs arvm. Every job can read these addresses, also a password in them.
 
 ## Incus containers
@@ -108,6 +110,87 @@ backends:
 - The image must keep running on its own, since the container has no init. An entrypoint such as `sleep infinity` works. It also needs `bash`, `curl` and `tar`, should contain `sudo`, and can [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - Do not include Docker in the image. arvm would wait for a daemon that never starts.
 - Use Kata's default QEMU configuration. Docker 26 and later add the network after the VM has started, which Firecracker does not support, so containers have no network with Kata's Firecracker configuration. For Firecracker, use the [`firecracker` backend](firecracker.md).
+
+## Registry mirror
+
+Each runner starts with an empty Docker, or with that of its image or base. Its jobs download all other images from Docker Hub, which counts towards the [pull limit](https://docs.docker.com/docker-hub/usage/) for your address. A registry mirror in your network keeps the images. arvm does not run one itself, but you can start the official `registry` image on any machine with Docker:
+
+```bash
+docker run -d --restart always -p 5000:5000 -v mirror:/var/lib/registry \
+  -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io registry:3
+```
+
+`-p 5000:5000` opens the port on all addresses of the machine. To open it only for the runners on that machine, put the address of their bridge in front, such as `-p 10.0.0.1:5000:5000`. This mirror needs no login, so everyone who reaches the port can download from it. Then set its address on the pool:
+
+```yaml
+pools:
+  - name: linux-x64
+    backend: incus-vms
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: images:ubuntu/24.04
+      nested: true
+      docker_mirror: http://192.168.1.20:5000
+    max_runners: 4
+    ephemeral: true
+```
+
+### What you trust the mirror with
+
+- **Its images:** the mirror decides what is in an image with a tag, such as `node:24`. Whoever controls it can run code in your jobs. Only images that a job names by their digest are safe from that.
+- **The way to it:** with `http://`, this is also true for everyone who can change the traffic between the runners and the mirror. Use that only in a network you trust, and `https://` otherwise.
+- **Logins of jobs:** if a job logs in to Docker Hub, Docker can send this login to the mirror too, depending on how Docker stores images. So only use a mirror you trust.
+- **Do not give the mirror a login for Docker Hub.** Every job could then download the private images of that account.
+- **Its disk:** jobs can fill it with public images.
+- **Bases:** an image that a `setup_script` pulled from the mirror stays in the [base](backends.md#cloning-runners-from-a-base) until arvm builds a new one.
+- **A blocked network:** if a firewall [keeps jobs out of your network](workflows.md#public-repositories), allow only the address and the port of the mirror.
+
+### What uses the mirror
+
+Docker only supports mirrors for Docker Hub:
+
+| | Uses the mirror |
+|---|---|
+| `docker pull` and `docker run`, `container:` jobs and service containers, with images from Docker Hub | Yes |
+| `docker build` with the default builder | Yes |
+| Images from `ghcr.io`, `quay.io`, `mcr.microsoft.com` and others | No |
+| `docker buildx` with the `docker-container` driver, which `docker/setup-buildx-action` creates by default | No, it has its own configuration |
+
+It works the same for pools of [Gitea](gitea.md), whose jobs use the Docker in the instance too. For `docker/setup-buildx-action`, set the mirror in the workflow. The second section is only for a mirror without TLS:
+
+```yaml
+steps:
+  - uses: docker/setup-buildx-action@v3
+    with:
+      buildkitd-config-inline: |
+        [registry."docker.io"]
+          mirrors = ["192.168.1.20:5000"]
+        [registry."192.168.1.20:5000"]
+          http = true
+```
+
+### Where the mirror can run
+
+| Type | The mirror can run on |
+|---|---|
+| `orbstack` with `isolate_network`, the default | Another machine in the network, or a container of the same Orbstack at the container's own address. This address can change when the container is created again, and its name `<name>.orb.local` does not work. Not on the Mac itself or in another Orbstack machine |
+| `orbstack` with `isolate_network: "false"` | Also on the Mac, as `http://host.orb.internal:<port>`, or in another Orbstack machine. Jobs can then [reach other servers on the Mac](backends.md#isolated-machines) too, so a mirror alone is no good reason for this setting |
+| `incus-vm`, `incus-container`, `lxd` | The host, with the address of its bridge, or another machine |
+| `docker` with Sysbox | The host, with the address of its Docker bridge, or another machine |
+| `docker` with Kata Containers | No effect, since Docker does not run in these containers |
+| `firecracker` | The host, with an address that the VMs can route to, or another machine |
+
+A public mirror such as `https://mirror.gcr.io` works everywhere. It avoids Docker Hub's limit, but only has images that are used often, and saves no bandwidth.
+
+If the mirror does not answer, Docker uses Docker Hub, but each download can wait first. That took about 15 seconds in a test with a mirror that was stopped, and 90 seconds with one whose address did not answer at all. arvm does not check the mirror.
+
+### How arvm sets it
+
+- arvm sets `registry-mirrors` in `/etc/docker/daemon.json` of the instance and keeps the other settings in the file, also those from `user_data`. It replaces other mirrors. If the file is not valid JSON, the runner fails.
+- Docker that arvm installs starts with the mirror. If Docker already runs, arvm waits until it answers and lets it read the file again, without a restart. If Docker does not take over the mirror, the runner's log says so and jobs use Docker Hub. The build of a [base](backends.md#cloning-runners-from-a-base) fails instead.
+- The [setup script](backends.md#preparing-images-and-tools) runs later, so images that it pulls come from the mirror too. If it is the script that installs Docker, the mirror has no effect.
+- Do not start `dockerd` with `--registry-mirror` in the image. Docker does not start if the file has mirrors too. If it already ran before arvm wrote the file, a job that restarts Docker fails for the same reason.
+- Do not set a mirror for an image whose Docker runs in rootless mode or only on another socket. arvm cannot reach that Docker, so the runner fails after two minutes.
 
 ## Raspberry Pi
 

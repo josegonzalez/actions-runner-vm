@@ -35,6 +35,7 @@ type baseLimits struct {
 	clone  time.Duration // Listing, choosing and cloning, which hold the lock
 	remove time.Duration // Listing at startup, and deleting a base
 	docker time.Duration // Until Docker answers in a base's build or a clone
+	reload time.Duration // Until Docker uses a changed configuration
 	poll   time.Duration // Time between attempts to reach Docker
 }
 
@@ -88,6 +89,9 @@ func newBases(m *Manager, maxAges map[string]time.Duration) *bases {
 			clone:  5 * time.Minute,
 			remove: 30 * time.Second,
 			docker: 2 * time.Minute,
+			// On a busy host, Docker needed up to 12 seconds. A base that misses the mirror is
+			// only built again after an hour
+			reload: 30 * time.Second,
 			poll:   time.Second,
 		},
 		now:    time.Now,
@@ -347,7 +351,7 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 		unchecked = unchecked || strings.Contains(output, uncheckedLine)
 		logOutput(output)
 	}
-	if err := s.m.installRunner(buildCtx, b, instance.ID, s.m.software(spec.provider), spec.User, spec.Nested, true, installOutput); err != nil {
+	if err := s.m.installRunner(buildCtx, b, instance.ID, s.m.software(spec.provider), spec.User, spec.DockerMirror, spec.Nested, true, installOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", err)
 	}
 	if unchecked {
@@ -605,6 +609,10 @@ func (s *bases) hashWith(b types.Backend, spec baseSpec, script []byte) (string,
 	if spec.User != config.RootUser {
 		// Not for root, which ran all jobs before there was a choice
 		content = append(content, map[string]string{"user": spec.User})
+	}
+	if spec.DockerMirror != "" {
+		// Not without one, like the script
+		content = append(content, map[string]string{"docker_mirror": spec.DockerMirror})
 	}
 	data, err := json.Marshal(content)
 	if err != nil {

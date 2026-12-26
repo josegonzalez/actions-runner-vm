@@ -34,8 +34,11 @@ type InstanceSpec struct {
 	// User runs the jobs. It does not concern backends either
 	User   string
 	Nested bool // Allow nested containers, only used by backends that need it
-	Labels map[string]string
-	Env    map[string]string
+	// DockerMirror is the registry mirror for Docker in the instance. It does not concern
+	// backends either
+	DockerMirror string
+	Labels       map[string]string
+	Env          map[string]string
 }
 
 // InstanceSetting is an optional instance setting of a pool, named as in the
