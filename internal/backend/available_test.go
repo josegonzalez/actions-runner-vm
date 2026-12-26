@@ -68,7 +68,7 @@ func startingCoordinator(backends map[string]func(ctx context.Context) error) (*
 	c := &Coordinator{
 		backends:        make(map[string]types.Backend),
 		log:             logging.NewWithOutput("warn", log),
-		initializeLimit: initializeLimit,
+		initializeLimit: InitializeLimit,
 		states:          make(map[string]state),
 	}
 	for name, initialize := range backends {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 )
 
 func TestBackends(t *testing.T) {
@@ -54,7 +56,7 @@ func TestBackends_Unreachable(t *testing.T) {
 			status, start := Problem, ""
 			if other {
 				s.backends += "  - {name: other, type: docker}\n"
-				status, start = Warning, "arvm starts without this backend: "
+				start = "arvm starts without this backend, so there are no runners for the pool p1: "
 			}
 			args := filepath.Join(s.home, "args")
 			s.tool(tt.tool, `echo "$*" >>`+args+`; echo "Error: The daemon is not started" >&2; exit 1`)
@@ -69,6 +71,86 @@ func TestBackends_Unreachable(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestBackends_Pools(t *testing.T) {
+	const image = "labels: [linux], instance: {image: x}}\n"
+	pool := func(name, backend string) string {
+		return "  - {name: " + name + ", backend: " + backend + ", " + image
+	}
+	off := func(name, backend string) string {
+		return "  - {name: " + name + ", enabled: false, backend: " + backend + ", " + image
+	}
+	const start = "arvm starts without this backend"
+	for _, tt := range []struct {
+		name, pools string
+		want        Status
+		text        string
+	}{
+		{"others work", pool("p1", "broken") + pool("p2", "local"), Warning, start + ", so there are no runners for the pool p1: "},
+		{"all fail", pool("p1", "broken") + pool("p2", "broken"), Problem, start + ", so there are no runners for the pools p1, p2: "},
+		{"many", pool("p1", "broken") + pool("p2", "broken") + pool("p3", "broken") + pool("p4", "broken") + pool("p5", "broken"),
+			Problem, "the pools p1, p2, p3 and 2 more: "},
+		{"only a disabled one works", pool("p1", "broken") + off("p2", "local"), Problem, "the pool p1: "},
+		{"only a disabled one fails", off("p1", "broken") + pool("p2", "local"), Warning, start + ": "},
+		{"all disabled", off("p1", "broken"), Warning, start + ": "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSetup(t)
+			s.backends = dockerBackend + "  - {name: broken, type: lxd}\n"
+			s.pools = tt.pools
+			s.tool("lxc", "echo no daemon >&2; exit 1")
+			o := s.run()
+			o.expect(tt.want, "backend broken", tt.text, "no daemon")
+			o.expect(OK, "backend local")
+			if want := map[Status]int{Problem: 1}[tt.want]; o.problems != want {
+				t.Errorf("Expected %d problems, got %d:\n%s", want, o.problems, o.text)
+			}
+		})
+	}
+}
+
+// Backends get the time that the server gives them.
+func TestBackends_Slow(t *testing.T) {
+	d := &doctor{}
+	if d.setDefaults(); d.BackendLimit != backend.InitializeLimit {
+		t.Errorf("Expected the limit of the server, got %s", d.BackendLimit)
+	}
+	for _, other := range []bool{false, true} {
+		s := newSetup(t)
+		s.backends = "  - {name: local, type: orbstack}\n"
+		if other {
+			s.backends += "  - {name: other, type: docker}\n"
+		}
+		s.tool("orb", "/bin/sleep 3; echo 'Version: 2.3.1 (2030100)'")
+		s.opts.Limit = 2 * time.Second
+		o := s.run()
+		o.expect(OK, "backend local")
+		o.expect(OK, "Orbstack version")
+	}
+}
+
+func TestBackends_SameTime(t *testing.T) {
+	s := newSetup(t)
+	s.backends = dockerBackend + "  - {name: other, type: lxd}\n"
+	// Each one waits until the other one has started
+	wait := func(me, other string) string {
+		return "echo >" + filepath.Join(s.home, me) + "; until [ -e " + filepath.Join(s.home, other) + " ]; do /bin/sleep 0.1; done; "
+	}
+	s.tool("docker", wait("a", "b")+`echo '{"sysbox-runc":{}}'`)
+	s.tool("lxc", wait("b", "a")+"echo 5.0")
+	s.run().only()
+
+	s.tool("docker", "exec /bin/sleep 60")
+	s.tool("lxc", "exec /bin/sleep 60")
+	s.opts.BackendLimit = 5 * time.Second
+	start := time.Now()
+	o := s.check()
+	if took := time.Since(start); took >= 10*time.Second {
+		t.Errorf("Expected the time of one backend, took %s", took)
+	}
+	o.expect(Problem, "backend local", "timed out after 5s")
+	o.expect(Problem, "backend other", "timed out after 5s")
 }
 
 // The version of an Orbstack that does not work is not looked up.
@@ -272,7 +354,7 @@ func TestRun_DeletesTemporaryFiles(t *testing.T) {
 				}
 			}()
 		} else {
-			s.opts.Limit = 2 * time.Second
+			s.opts.BackendLimit = 2 * time.Second
 		}
 		s.configure()
 		_, err := Run(ctx, s.options(io.Discard))

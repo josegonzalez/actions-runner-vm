@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	// initializeLimit is how long a backend can take to be initialized.
-	initializeLimit = 30 * time.Second
+	// InitializeLimit is how long a backend can take to be initialized.
+	InitializeLimit = 30 * time.Second
 	// minRetry and maxRetry are the shortest and longest time until arvm tries again
 	// to initialize a backend.
 	minRetry = 10 * time.Second
@@ -68,7 +68,7 @@ func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *log
 		backends:        make(map[string]types.Backend),
 		checkers:        make(map[string]checker),
 		log:             log,
-		initializeLimit: initializeLimit,
+		initializeLimit: InitializeLimit,
 		states:          make(map[string]state),
 	}
 

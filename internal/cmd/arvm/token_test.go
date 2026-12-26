@@ -251,6 +251,28 @@ func TestTokenCreate_CannotPrint(t *testing.T) {
 	}
 }
 
+// The database depends on the environment, so the command says which one it used.
+func TestTokenCreate_PrintsDatabase(t *testing.T) {
+	isolate(t)
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	path := filepath.Join(os.Getenv("HOME"), ".config", "arvm", "config.yaml")
+	writeServeConfig(t, path, "", "")
+	var out, stderr bytes.Buffer
+	tokenCreateCmd.SetOut(&out)
+	tokenCreateCmd.SetErr(&stderr)
+	t.Cleanup(func() {
+		tokenCreateCmd.SetOut(nil)
+		tokenCreateCmd.SetErr(nil)
+	})
+	if err := tokenCreateCmd.RunE(tokenCreateCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Database: " + filepath.Join(data, "arvm", "state.db") + "\n"; stderr.String() != want || strings.Contains(out.String(), "Database") {
+		t.Errorf("Expected %q only on stderr, got %q and %q", want, stderr.String(), out.String())
+	}
+}
+
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

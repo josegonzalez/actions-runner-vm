@@ -24,6 +24,7 @@ import (
 	"unicode"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	runnerversion "github.com/josegonzalez/actions-runner-vm/internal/runner/version"
 )
 
@@ -445,7 +446,7 @@ func TestRun_TimeLimit(t *testing.T) {
 	s.tool("docker", "exec /bin/sleep 60")
 	s.tool("incus", "/bin/sleep 3 &") // Keeps its output open
 	s.tool("lxc", "echo 5.0")
-	s.opts.Limit = 2 * time.Second
+	s.opts.BackendLimit = 2 * time.Second
 	start := time.Now()
 	o := s.run()
 	if took := time.Since(start); took > 20*time.Second {
@@ -487,7 +488,7 @@ func TestRun_NoSecretsOrControlCharacters(t *testing.T) {
 		installationToken, adminToken, keyLine, strings.Repeat("a", 40))}
 	o := s.run()
 	o.expect(Problem, "backend local", "red")
-	o.expect(Problem, "GitHub App", hidden)
+	o.expect(Problem, "GitHub App", hide.Hidden)
 	for _, bad := range []string{"\x1b", "\u202e", "hunter2", strings.Repeat("a", 40), keyLine} {
 		if strings.Contains(o.text, bad) {
 			t.Errorf("Expected no %q in:\n%s", bad, o.text)
@@ -502,9 +503,9 @@ func TestClean(t *testing.T) {
 		"docker -H ssh://pi:secret@pi1 info":               "docker -H ssh://pi@pi1 info",
 		"Get \"https://secret@example.com/x?a=b\": failed": "Get \"https://example.com/x\": failed",
 		"2 problems:\na: wrong\nb: wrong\n":                "2 problems: a: wrong; b: wrong",
-		"open -----BEGIN RSA PRIVATE KEY-----\nabc":        "open " + hidden,
+		"open -----BEGIN RSA PRIVATE KEY-----\nabc":        "open " + hide.Hidden,
 		"/var/lib/arvm_production/state.db":                "/var/lib/arvm_production/state.db",
-		"arvm_" + strings.Repeat("0a", 32):                 hidden,
+		"arvm_" + strings.Repeat("0a", 32):                 hide.Hidden,
 	} {
 		if got := d.clean(text); got != want {
 			t.Errorf("Expected %q, got %q", want, got)

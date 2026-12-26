@@ -10,19 +10,30 @@ import (
 
 var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,-]+$`)
 
+// getwd can be replaced in tests.
+var getwd = os.Getwd
+
 // CreateToken returns the words of a command that creates an admin token for the
 // server, which finds its database from any directory. If that depends on the directory
-// of this process, dir is that directory, and has to be the current one.
+// of this process, dir is that directory, and has to be the current one. There are no
+// words if that directory is needed and cannot be found out.
 func CreateToken(program, config, database string) (dir string, words []string) {
 	words = []string{program, "token", "create", "--name", "admin", "--scope", "admin"}
-	if config != "" {
-		if path, err := filepath.Abs(config); err == nil {
-			config = path
+	findsConfig, findsDatabase := config == "" || filepath.IsAbs(config), filepath.IsAbs(database)
+	if !findsConfig || !findsDatabase {
+		current, err := getwd()
+		if err != nil {
+			return "", nil
 		}
-		words = append(words, "--config", config)
+		if !findsConfig {
+			config = filepath.Join(current, config)
+		}
+		if !findsDatabase {
+			dir = current
+		}
 	}
-	if !filepath.IsAbs(database) {
-		dir, _ = os.Getwd()
+	if config != "" {
+		words = append(words, "--config", config)
 	}
 	return dir, words
 }

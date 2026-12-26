@@ -27,7 +27,7 @@ func (d *doctor) backendChecks() []check {
 	var names []string
 	for _, b := range d.cfg.Backends {
 		c := check{
-			name: "backend " + b.Name, slow: d.backendFix(b), backend: true,
+			name: backendCheck(b.Name), slow: d.backendFix(b), limit: d.BackendLimit, backend: true,
 			run: func(ctx context.Context) []Result { return []Result{d.backend(ctx, b)} },
 		}
 		checks = append(checks, c)
@@ -37,12 +37,15 @@ func (d *doctor) backendChecks() []check {
 	}
 	if len(orbstacks) > 0 {
 		checks = append(checks, check{
-			name: "Orbstack version", needs: names, slow: "Run: orb version",
+			name: "Orbstack version", needs: names, slow: "Run: orb version", limit: d.BackendLimit,
 			run: func(ctx context.Context) []Result { return []Result{d.orbstackVersion(ctx, orbstacks)} },
 		})
 	}
 	return checks
 }
+
+// backendCheck returns the name of the check of a backend.
+func backendCheck(name string) string { return "backend " + name }
 
 func (d *doctor) backend(ctx context.Context, b config.BackendConfig) Result {
 	coordinator, err := backend.NewCoordinator(d.cfg.Backends, metrics.New(), d.quiet)

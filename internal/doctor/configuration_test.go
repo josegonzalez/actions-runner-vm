@@ -15,8 +15,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 )
 
 // certificate returns a certificate and its key in PEM format.
@@ -155,6 +159,7 @@ func TestConfiguration_ValuesAreNotPrinted(t *testing.T) {
 		{"one line", `"password: hunter2"`},
 		{"comment", `"#hunter2"`},
 		{"long", "hunter2" + strings.Repeat("a", 500)},
+		{"password in an address", "https://bob:hunter2@host/x"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for setting, change := range map[string]func(s *setup){
@@ -176,6 +181,47 @@ func TestConfiguration_ValuesAreNotPrinted(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestConfiguration_FilesOfPools(t *testing.T) {
+	for _, setting := range []string{"user_data", "setup_script"} {
+		s := newSetup(t)
+		t.Chdir(s.home)
+		pipe := filepath.Join(s.home, "pipe")
+		if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for value, printed := range map[string]bool{
+			giteaToken: false, "hunter2": false, "docker pull node:24": false, "/missing.sh": true, pipe: true,
+		} {
+			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, " + setting + ": '" + value + "'}}\n"
+			o := s.run()
+			l := o.expect(Problem, "configuration", "instance."+setting+" of pool p1", "Correct the path or the file")
+			if strings.Contains(o.text, value) != printed || strings.Contains(l.text, "is not the path of a file") == printed {
+				t.Errorf("Expected %q to be printed: %t, got:\n%s", value, printed, o.text)
+			}
+		}
+	}
+}
+
+// Values that are not a path are hidden everywhere.
+func TestAddConfigSecrets(t *testing.T) {
+	d := &doctor{Options: Options{Printable: func(s string) string { return s }}}
+	cfg := &config.Config{Pools: []config.PoolConfig{
+		{Instance: config.InstanceConfig{UserData: "password: user-data", SetupScript: "#!/bin/sh\necho setup-script\n"}},
+		{Instance: config.InstanceConfig{UserData: giteaToken, SetupScript: "/etc/arvm/setup.sh"}},
+	}}
+	d.addConfigSecrets(cfg)
+	for text, want := range map[string]string{
+		"a password: user-data b": "a " + hide.Hidden + " b",
+		"a echo setup-script b":   "a " + hide.Hidden + " b",
+		"a " + giteaToken + " b":  "a " + hide.Hidden + " b",
+		"open /etc/arvm/setup.sh": "open /etc/arvm/setup.sh",
+	} {
+		if got := d.clean(text); got != want {
+			t.Errorf("Expected %q, got %q", want, got)
+		}
 	}
 }
 

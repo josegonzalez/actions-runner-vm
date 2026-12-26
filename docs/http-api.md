@@ -102,6 +102,7 @@ Save this token - it will not be shown again.
 ```
 
 - The server can be running or stopped, and does not need a restart.
+- The command prints the path of the database that it used on stderr. It must be the one of the server, or the server does not know the token.
 - Prefer running it as the server's user. If you run it as root and the directory that holds the database belongs to another user, the database files it creates are given to that user and the directory's group, so the server can still write to them. Files that already existed keep their owner. That directory must already exist, since arvm cannot tell who should own it otherwise: create it with the right owner, or run the command as the server's user. `arvm token list` does the same for the files it creates.
 - A relative `data_dir` or `database.path` is relative to the current directory, so run the command from the directory where you start the server.
 - Without `--config`, the command must run with the same `HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` as the server, since they decide which [configuration and database](configuration.md#data-directory) it uses. Otherwise, pass `--config` and set an absolute `data_dir`.

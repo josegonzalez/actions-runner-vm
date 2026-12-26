@@ -3,7 +3,6 @@ package doctor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
@@ -54,7 +53,7 @@ func (d *doctor) configuration(ctx context.Context) Result {
 	}{
 		{cfg.Validate, "Correct the setting in " + file + ". See " + docs + "configuration.md"},
 		{apiURL, "Correct github.api_url, or remove it for github.com"},
-		{func() error { return d.files(cfg.Pools) }, "Correct the path, or let the user that runs the server read the file"},
+		{func() error { return server.CheckFiles(cfg.Pools) }, "Correct the path or the file, or let the user that runs the server read it"},
 		{coordinator, "Correct the backend in " + file + ". See " + docs + "backends.md"},
 		{func() error { return d.listen(ctx, cfg.API) }, "Correct api.listen or api.tls, or let the user that runs the server use the port or read the files. See " + docs + "configuration.md#api"},
 	} {
@@ -67,23 +66,6 @@ func (d *doctor) configuration(ctx context.Context) Result {
 	r := ok("%s", path)
 	r.learned = learned
 	return r
-}
-
-// files is server.CheckFiles, but does not print a value that is not a path.
-func (d *doctor) files(pools []config.PoolConfig) error {
-	err := server.CheckFiles(pools)
-	if err == nil {
-		return nil
-	}
-	for _, p := range pools {
-		if !d.isPath(p.Instance.UserData) {
-			return fmt.Errorf("instance.user_data of pool %s is not the path of a file that can be read", p.Name)
-		}
-		if !d.isPath(p.Instance.SetupScript) {
-			return fmt.Errorf("instance.setup_script of pool %s is not the path of a file that can be read", p.Name)
-		}
-	}
-	return err
 }
 
 // listen is api.CheckListen, but does not print values that are not a path or an

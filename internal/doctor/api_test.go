@@ -67,8 +67,22 @@ func TestAPIAccess_Command(t *testing.T) {
 		t.Errorf("Expected nothing to be created, got %v", err)
 	}
 
-	// Such a path cannot be printed as it is
+	// The command is whole, also if the line gets long
 	s.rest = "api: {listen: '127.0.0.1:0'}\n"
+	long := filepath.Join(strings.Repeat("a", 100), strings.Repeat("b", 100), strings.Repeat("c", 100))
+	s.config = filepath.Join(s.home, long, "config.yaml")
+	dir = filepath.Join(dir, long)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	s.global = "global: {data_dir: " + s.home + "}\ndatabase: {path: a.db}\n"
+	command = "cd " + dir + " && /opt/arvm token create --name admin --scope admin --config " + s.config
+	if l := s.run().expect(OK, "API access"); !strings.HasSuffix(l.text, ": "+command) {
+		t.Errorf("Expected %s at the end of %s", command, l.text)
+	}
+
+	// Such a path cannot be printed as it is
 	s.config = filepath.Join(s.home, "a\nb", "config.yaml")
 	if l := s.run().expect(OK, "API access"); !strings.HasSuffix(l.text, ": arvm token create --scope admin") {
 		t.Errorf("Expected a short command, got %s", l.text)

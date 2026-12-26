@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
@@ -113,6 +114,9 @@ func NewClient(cfg config.GiteaConfig, m *metrics.Metrics) (*Client, error) {
 			return nil, errors.New("gitea.token_path or gitea.token is required")
 		}
 		content, err := os.ReadFile(cfg.TokenPath)
+		if err != nil && hide.IsGiteaToken(cfg.TokenPath) {
+			return nil, errors.New("gitea.token_path is a token, but it must be the path of a file that has the token")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to read gitea.token_path: %w", err)
 		}

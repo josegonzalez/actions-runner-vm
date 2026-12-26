@@ -387,6 +387,8 @@ func TestCheckFiles(t *testing.T) {
 	if err := os.Symlink(script, link); err != nil {
 		t.Fatal(err)
 	}
+	t.Chdir(dir)
+	file("relative.sh", "echo\n")
 	noInterpreter, missing := file("other.sh", "docker pull node:24\n"), filepath.Join(dir, "missing")
 	for _, tt := range []struct {
 		instance config.InstanceConfig
@@ -401,6 +403,9 @@ func TestCheckFiles(t *testing.T) {
 		{config.InstanceConfig{SetupScript: large}, []string{"instance.setup_script of pool p2", large, "larger than 1 MiB"}},
 		{config.InstanceConfig{SetupScript: pipe}, []string{"instance.setup_script of pool p2", pipe, "not a regular file"}},
 		{config.InstanceConfig{SetupScript: dir}, []string{"instance.setup_script of pool p2", dir, "not a regular file"}},
+		{config.InstanceConfig{UserData: pipe}, []string{"instance.user_data of pool p2", pipe, "not a regular file"}},
+		{config.InstanceConfig{UserData: dir}, []string{"instance.user_data of pool p2", dir, "not a regular file"}},
+		{config.InstanceConfig{SetupScript: "relative.sh"}, []string{"instance.setup_script of pool p2", "relative.sh", "#!"}},
 		{config.InstanceConfig{SetupScript: largest}, nil},
 		{config.InstanceConfig{SetupScript: link}, nil},
 	} {
@@ -414,6 +419,24 @@ func TestCheckFiles(t *testing.T) {
 		for _, want := range tt.want {
 			if err != nil && !strings.Contains(err.Error(), want) {
 				t.Errorf("Expected %q in %v", want, err)
+			}
+		}
+	}
+}
+
+// What was set by mistake can be anything, such as a password.
+func TestCheckFiles_ValuesAreNotPrinted(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, value := range []string{
+		strings.Repeat("0123456789", 4), "hunter2", "docker pull node:24", "#!/bin/sh\necho hunter2\n", "curl https://bob:hunter2@host/x",
+	} {
+		for setting, instance := range map[string]config.InstanceConfig{
+			"instance.user_data":    {UserData: value},
+			"instance.setup_script": {SetupScript: value},
+		} {
+			err := checkFiles([]config.PoolConfig{{Name: "p1", Instance: instance}})
+			if want := setting + " of pool p1 is not the path of a file that can be read"; err == nil || err.Error() != want {
+				t.Errorf("Expected %q for %q, got %v", want, value, err)
 			}
 		}
 	}

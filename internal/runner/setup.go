@@ -68,13 +68,9 @@ var errBaseFilesChanged = errors.New("the user data or the setup script changed 
 // maxSetupScript limits the size of a setup script.
 const maxSetupScript = 1 << 20
 
-// ReadSetupScript returns the contents of a pool's setup script, which must have a line
-// with its interpreter. They are nil if path is empty.
-func ReadSetupScript(path string) ([]byte, error) {
-	if path == "" {
-		return nil, nil
-	}
-	// Opening a pipe would wait for a writer
+// openRegular opens a file, but nothing else, such as a pipe, which would wait for a
+// writer.
+func openRegular(path string) (*os.File, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -82,7 +78,31 @@ func ReadSetupScript(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	file, err := os.Open(path)
+	return os.Open(path)
+}
+
+// CheckUserData returns an error if a pool's user data file cannot be read. An empty
+// path is fine.
+func CheckUserData(path string) error {
+	if path == "" {
+		return nil
+	}
+	file, err := openRegular(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	_, err = io.Copy(io.Discard, file)
+	return err
+}
+
+// ReadSetupScript returns the contents of a pool's setup script, which must have a line
+// with its interpreter. They are nil if path is empty.
+func ReadSetupScript(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	file, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}

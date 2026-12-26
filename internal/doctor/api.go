@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -26,11 +27,9 @@ func (d *doctor) apiAccess(auth backend.AuthMode) Result {
 	reach := fmt.Sprintf("jobs of %s may be able to reach the API on this Mac", strings.Join(auth.Open, ", "))
 	command := d.createToken()
 	if auth.Default {
-		text := fmt.Sprintf("requests need a token, since %s. To create one as the user that runs the server: ", reach)
-		if command == "" || d.clean(text+command) != text+command {
-			command = "arvm token create --scope admin"
-		}
-		return ok("%s%s", text, command)
+		r := ok("requests need a token, since %s. To create one as the user that runs the server:", reach)
+		r.command = cmp.Or(command, "arvm token create --scope admin")
+		return r
 	}
 	fix := "Set api.auth.mode to required"
 	if command != "" {
