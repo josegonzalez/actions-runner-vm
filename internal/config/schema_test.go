@@ -495,6 +495,7 @@ func TestCheck_Values(t *testing.T) {
 		{"gitea: {scope: {type: user}}", "gitea.scope.type: must be one of instance, organization, repository"},
 		{"global: {runner_version: latest}", "global.runner_version: must look like 2.339.1"},
 		{"gitea: {runner_version: v6.2.1}", "gitea.runner_version: must look like 6.2.1"},
+		{"pools: [{instance: {user: Me}}]", "pools[0].instance.user: must look like runner"},
 		{"pools: [{provider: gitlab}]", "pools[0].provider: must be one of github, gitea"},
 	} {
 		checkProblems(t, tt.content, "yaml", tt.want)

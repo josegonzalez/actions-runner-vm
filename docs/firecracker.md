@@ -67,7 +67,7 @@ The guest must have:
 
 - An init such as systemd
 - `sshd`, enabled and accepting root logins with keys
-- `bash`, `curl` and `tar`. It can also [contain the Actions runner](backends.md#images-that-contain-the-runner)
+- `bash`, `curl`, `tar`, and preferably `sudo`, which arvm otherwise installs [in each VM](backends.md#the-user-that-runs-jobs). It can also [contain the Actions runner](backends.md#images-that-contain-the-runner)
 - Nothing that manages `eth0`, such as netplan, systemd-networkd or a DHCP client, because the kernel has already configured it
 
 Images made for Docker have no init, so most need a few packages added. `systemd-sysv` provides `/sbin/init`, while the `systemd` package alone does not:

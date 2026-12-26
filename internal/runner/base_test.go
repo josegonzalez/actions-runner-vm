@@ -52,6 +52,8 @@ type fakeCloner struct {
 	// onExec runs any command instead of the hooks below if it returns a result
 	onExec   func(id string, cmd []string, stdin io.Reader) *types.ExecResult
 	onSetup  func(ctx context.Context) (*types.ExecResult, error) // Runs a setup script
+	onUser   func() (*types.ExecResult, error)                    // Prepares the user
+	onOwner  func() (*types.ExecResult, error)                    // Gives files to the user
 	onDocker func(ctx context.Context) (*types.ExecResult, error) // Answers docker info
 	// onDockerIn is like onDocker, but also gets the name of the machine
 	onDockerIn func(ctx context.Context, name string) (*types.ExecResult, error)
@@ -165,6 +167,16 @@ func (v fakeClonerView) Exec(ctx context.Context, id string, cmd []string, stdin
 		v.f.record("install %s", id)
 	case cmd[2] == startScript:
 		v.f.record("start %s", id)
+	case cmd[2] == userScript:
+		v.f.record("user %s %s", id, strings.Join(cmd[4:], " "))
+		if v.f.onUser != nil {
+			return v.f.onUser()
+		}
+	case cmd[2] == ownerScript:
+		v.f.record("owner %s %s", id, strings.Join(cmd[4:], " "))
+		if v.f.onOwner != nil {
+			return v.f.onOwner()
+		}
 	}
 	return &types.ExecResult{}, nil
 }
@@ -300,7 +312,7 @@ type baseOptions struct {
 func clonePool(name, backend string) config.PoolConfig {
 	return config.PoolConfig{
 		Name: name, Backend: backend, Labels: []string{"linux"}, MaxRunners: 10,
-		Instance: config.InstanceConfig{Image: "ubuntu:24.04", CPUs: 2, MemoryMB: 4096, DiskGB: 10},
+		Instance: config.InstanceConfig{Image: "ubuntu:24.04", CPUs: 2, MemoryMB: 4096, DiskGB: 10, User: config.DefaultUser},
 	}
 }
 
@@ -1869,13 +1881,13 @@ func TestBase_Providers(t *testing.T) {
 		if bt.hash("p1") != hub || bt.hash("p2") == tea {
 			t.Error("Expected the version of gitea-runner to only change its own bases")
 		}
-		// Bases from before there were providers must still be used
+		// GitHub's bases do not have the provider in their hash
 		b, _ := bt.b.Get("b1")
 		key, err := b.(types.Cloner).BaseKey(instanceSpec("", clonePool("p1", "b1")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := json.Marshal([]any{key, false, "9.9.9"})
+		data, err := json.Marshal([]any{key, false, "9.9.9", map[string]string{"user": "runner"}})
 		if err != nil {
 			t.Fatal(err)
 		}

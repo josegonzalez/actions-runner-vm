@@ -31,9 +31,11 @@ type InstanceSpec struct {
 	// SetupScript is the path of a script that prepares the instance. It does not
 	// concern backends, since the runner manager runs it.
 	SetupScript string
-	Nested      bool // Allow nested containers, only used by backends that need it
-	Labels      map[string]string
-	Env         map[string]string
+	// User runs the jobs. It does not concern backends either
+	User   string
+	Nested bool // Allow nested containers, only used by backends that need it
+	Labels map[string]string
+	Env    map[string]string
 }
 
 // InstanceSetting is an optional instance setting of a pool, named as in the

@@ -16,11 +16,12 @@ import (
 )
 
 // giteaInstallScript downloads the gitea-runner build matching the instance
-// architecture and checks it. Its first argument is the version. It does nothing if
-// that version is installed. Every failure is fatal, also for a single runner.
+// architecture and checks it. Its first argument is the version, and its third one is
+// as for installScript. It does nothing if that version is installed. Every failure is
+// fatal, also for a single runner.
 const giteaInstallScript = `#!/bin/bash
 set -e
-RUNNER_VERSION="$1"
+` + findUserScript + `RUNNER_VERSION="$1"
 case "$(uname -m)" in
   x86_64) RUNNER_ARCH=amd64 ;;
   aarch64|arm64) RUNNER_ARCH=arm64 ;;
@@ -29,8 +30,7 @@ case "$(uname -m)" in
   *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 RUNNER_URL="https://dl.gitea.com/gitea-runner/${RUNNER_VERSION}/gitea-runner-${RUNNER_VERSION}-linux-${RUNNER_ARCH}"
-cd /home/runner 2>/dev/null || cd /root
-if ! OUTPUT="$({ mkdir -p gitea-runner && cd gitea-runner; } 2>&1)"; then
+` + installDirScript + `if ! OUTPUT="$({ mkdir -p gitea-runner && cd gitea-runner; } 2>&1)"; then
   echo "could not create the directory $PWD/gitea-runner: $OUTPUT" >&2
   exit 1
 fi
@@ -55,20 +55,28 @@ rm -f download.sha256
 // The rest is as in startScript.
 const giteaStartScript = `#!/bin/bash
 set -e
-cd /home/runner/gitea-runner 2>/dev/null || cd /root/gitea-runner
+` + startUserScript + `if [ -n "$ARVM_USER" ]; then
+  cd "$ARVM_HOME/gitea-runner"
+else
+  cd /home/runner/gitea-runner 2>/dev/null || cd /root/gitea-runner
+fi
 rm -f .runner
 (umask 077; cat >.runner)
+# gitea-runner also writes to it
+[ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" .runner
 RUNNER_LOG=` + runnerLogPath + `
 { : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
-` + environmentScript + `if [ -z "$ARVM_TOOL_CACHE" ] && mkdir -p /opt/hostedtoolcache 2>/dev/null; then
+` + environmentScript + `if [ -z "$ARVM_TOOL_CACHE" ] && make_tool_cache; then
   ARVM_TOOL_CACHE=/opt/hostedtoolcache
 fi
+CONFIG=()
 if [ -n "$ARVM_TOOL_CACHE" ]; then
   ARVM_VARIABLES+=("RUNNER_TOOL_CACHE=$ARVM_TOOL_CACHE")
   printf '%s\n' 'runner: {envs: {RUNNER_TOOL_CACHE: "${RUNNER_TOOL_CACHE}"}}' >arvm.yaml
-  set -- --config arvm.yaml
+  [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" arvm.yaml
+  CONFIG=(--config arvm.yaml)
 fi
-nohup env "${ARVM_VARIABLES[@]}" ./gitea-runner "$@" daemon >"$RUNNER_LOG" 2>&1 </dev/null &
+nohup "${ARVM_RUN[@]}" env "${ARVM_VARIABLES[@]}" ./gitea-runner "${CONFIG[@]}" daemon >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
 const (

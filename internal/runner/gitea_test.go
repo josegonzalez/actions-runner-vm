@@ -174,7 +174,7 @@ func (gt *giteaTest) replaceManager(providers Providers) {
 
 func (gt *giteaTest) usePool(provider string, maxRunners int) {
 	gt.m.poolMgr = pool.NewManager([]config.PoolConfig{
-		{Name: "test-pool", Provider: provider, Backend: "test-backend", MaxRunners: maxRunners, Labels: []string{"linux"}},
+		{Name: "test-pool", Provider: provider, Backend: "test-backend", MaxRunners: maxRunners, Labels: []string{"linux"}, Instance: config.InstanceConfig{User: config.DefaultUser}},
 	}, gt.s, gt.m.log)
 }
 
@@ -253,14 +253,14 @@ func TestGitea_Start(t *testing.T) {
 	id := gt.startGitea(context.Background())
 	gt.m.wg.Wait()
 	gt.want(id, StateIdle, true)
-	if len(gt.b.execs) != 2 {
-		t.Fatalf("Expected an install and a start command, got %d", len(gt.b.execs))
+	if len(gt.b.execs) != 4 {
+		t.Fatalf("Expected commands for the user, the runner, its owner and the start, got %d", len(gt.b.execs))
 	}
-	install, start := gt.b.execs[0], gt.b.execs[1]
-	if want := []string{"bash", "-c", giteaInstallScript, "install", "6.6.6"}; !slices.Equal(install.cmd, want) {
+	install, start := gt.b.execs[1], gt.b.execs[3]
+	if want := []string{"bash", "-c", giteaInstallScript, "install", "6.6.6", "", "runner"}; !slices.Equal(install.cmd, want) {
 		t.Errorf("Unexpected install command: %q", install.cmd)
 	}
-	if want := []string{"bash", "-c", giteaStartScript}; !slices.Equal(start.cmd, want) {
+	if want := []string{"bash", "-c", giteaStartScript, "start", "", "runner"}; !slices.Equal(start.cmd, want) {
 		t.Errorf("Unexpected start command: %q", start.cmd)
 	}
 	if want := giteaFile(42, gt.m.Get(id).Name); start.stdin != want {
@@ -977,7 +977,7 @@ func TestGitea_RegistrationIsDiscarded(t *testing.T) {
 			if gt.g.has(42) {
 				t.Error("Expected no runner to be left in Gitea")
 			}
-			if len(gt.b.execs) != 1 {
+			if len(gt.b.execs) != 3 {
 				t.Errorf("Expected the runner not to be started, got %d commands", len(gt.b.execs))
 			}
 			gt.wantCalls("list in_progress", 0) // It cannot have a job

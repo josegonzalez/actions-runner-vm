@@ -13,6 +13,8 @@ Sharing the host's Docker socket with the runner is a common shortcut. It also l
 
 With `instance.nested: true`, arvm installs Docker in the instance before the runner, unless the image already has it. The installation takes time for every runner, so include Docker in the image if you use it often. Except on the `docker` backend, a runner only gets jobs once its Docker daemon responds, and fails if that takes longer than two minutes. With [cloning on Orbstack](backends.md#cloning-runners-from-a-base), Docker is only installed when a base is built.
 
+Jobs run as a [normal user](backends.md#the-user-that-runs-jobs), which arvm adds to the group `docker`, so they use Docker without `sudo`. If the image has Docker but no such group, runners with `nested: true` fail with an error that says so. Run `groupadd docker` in the image, or set `instance.user: root`. Package installations of Docker create the group.
+
 To have the container images of your jobs ready as well, pull them in a [setup script](backends.md#preparing-images-and-tools).
 
 ## Incus containers
@@ -61,7 +63,7 @@ pools:
 
 - `remote` is a Docker host. Without it, arvm uses the local daemon.
 - `settings.runtime` is `sysbox-runc` by default.
-- The image must contain an init, Docker, `bash`, `curl` and `tar`. Nestybox's `systemd-docker` images do, as do images built on them. It can also [contain the Actions runner](backends.md#images-that-contain-the-runner).
+- The image must contain an init, Docker, `bash`, `curl` and `tar`, and should contain `sudo`. Nestybox's `systemd-docker` images do, as do images built on them. It can also [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - `disk_gb` is ignored, because Docker can only limit a container's disk with some storage drivers.
 
 **Ubuntu 25.04 and later:** containers fail to start with `failed to pre-register with sysbox-fs`, because AppArmor only allows FUSE mounts in a few directories. Install `fuse3` and add these lines to `/etc/apparmor.d/local/fusermount3`:
@@ -101,7 +103,7 @@ backends:
       runtime: kata
 ```
 
-- The image must keep running on its own, since the container has no init. An entrypoint such as `sleep infinity` works. It also needs `bash`, `curl` and `tar`, and can [contain the Actions runner](backends.md#images-that-contain-the-runner).
+- The image must keep running on its own, since the container has no init. An entrypoint such as `sleep infinity` works. It also needs `bash`, `curl` and `tar`, should contain `sudo`, and can [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - Do not include Docker in the image. arvm would wait for a daemon that never starts.
 - Use Kata's default QEMU configuration. Docker 26 and later add the network after the VM has started, which Firecracker does not support, so containers have no network with Kata's Firecracker configuration. For Firecracker, use the [`firecracker` backend](firecracker.md).
 

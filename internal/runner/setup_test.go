@@ -197,6 +197,35 @@ func TestSetupScript_LongOutputInLog(t *testing.T) {
 	}
 }
 
+// The output of a script can be in errors that only arvm's log has.
+func TestLongErrorsInLog(t *testing.T) {
+	long := errors.New("the start " + strings.Repeat("x", 1<<20) + " the end")
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	late, cancelLate := context.WithTimeout(context.Background(), 0)
+	defer cancelLate()
+	for message, report := range map[string]func(tt *tracked){
+		"Setting up a runner was interrupted": func(tt *tracked) { tt.m.setupFailed(stopped, "r1", long) },
+		"Setting up a runner failed after it was started": func(tt *tracked) {
+			tt.add("r1", StateBusy, true, 0)
+			tt.m.settingUp["r1"] = true
+			tt.m.setupFailed(context.Background(), "r1", long)
+		},
+		"Stopped a step at its time limit": func(tt *tracked) {
+			_ = tt.m.limitError(context.Background(), late, time.Second, "r1", long)
+		},
+	} {
+		t.Run(message, func(t *testing.T) {
+			tt := newTracked(t)
+			report(tt)
+			log := tt.log.String()
+			if !strings.Contains(log, message) || !strings.Contains(log, "the start") || !strings.Contains(log, "the end") || len(log) > 10<<10 {
+				t.Errorf("Expected a short entry with the start and the end of the error, got %d bytes", len(log))
+			}
+		})
+	}
+}
+
 func TestSetupScript_Limits(t *testing.T) {
 	const limit = 50 * time.Millisecond
 	const want = "setup script took longer than 50ms"
@@ -234,6 +263,29 @@ func TestSetupScript_Limits(t *testing.T) {
 			t.Errorf("Expected the output in the logs, got %+v, %v", logs, err)
 		}
 	})
+	// The installation can use up the time that the script would have had
+	for name, tc := range map[string]struct {
+		result *types.ExecResult
+		want   string
+	}{
+		"output at the limit of all steps":    {stopped, "took longer than 1m0s: setup script failed: signal: killed: context deadline exceeded, output: pulling one\npulling two\nslow network"},
+		"no output at the limit of all steps": {nil, "took longer than 1m0s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt := newTracked(t)
+			tt.b.results = map[string]*types.ExecResult{setupScript: tc.result}
+			tt.hangIn(setupScript)
+			limited, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			cfg := config.InstanceConfig{User: config.DefaultUser, SetupScript: setupFile(t, testSetup)}
+			err := tt.m.prepareInstance(limited, tt.b.asBackend(), "r1", "r1", tt.m.software(config.ProviderGitHub), cfg, func(err error) error {
+				return tt.m.limitError(context.Background(), limited, time.Minute, "r1", err)
+			})
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("Expected the error %q, got %v", tc.want, err)
+			}
+		})
+	}
 	t.Run("output in a base", func(t *testing.T) {
 		bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{withScript(clonePool("p1", "b1"), setupFile(t, testSetup))}})
 		bt.m.limits.setup = limit
@@ -291,7 +343,7 @@ func TestSetupScript_Hash(t *testing.T) {
 	}
 	m := &Manager{runnerVersion: "1.0.0", giteaRunnerVersion: "1.0.0"}
 	hash := func(path, provider string) (string, error) {
-		return (&bases{m: m}).hash(b, baseSpec{types.InstanceSpec{Name: "r", Image: "ubuntu:24.04", Nested: true, SetupScript: path}, provider})
+		return (&bases{m: m}).hash(b, baseSpec{types.InstanceSpec{Name: "r", Image: "ubuntu:24.04", Nested: true, SetupScript: path, User: config.RootUser}, provider})
 	}
 	// The hashes from before there were setup scripts, so that bases are kept
 	for provider, want := range map[string]string{config.ProviderGitHub: "0a2d43a26e68", config.ProviderGitea: "30747af3a412"} {
@@ -401,7 +453,9 @@ func TestSetupScript_CreatesHome(t *testing.T) {
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{withScript(clonePool("p1", "b1"), setupFile(t, "#!/bin/sh\nmkdir '"+home+"'\n"))}})
+	p := withScript(clonePool("p1", "b1"), setupFile(t, "#!/bin/sh\nmkdir '"+home+"'\n"))
+	p.Instance.User = config.RootUser // Others always have a home
+	bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{p}})
 	replace := strings.NewReplacer(runnerLogPath, filepath.Join(dir, "log"), "/home/runner", home, "/root", root,
 		"/etc/environment", filepath.Join(dir, "environment"), "/opt/hostedtoolcache", filepath.Join(dir, "tools"))
 	bt.b.onExec = func(id string, cmd []string, stdin io.Reader) *types.ExecResult {

@@ -19,7 +19,7 @@ The backends on Linux can also be used from another machine through `remote`, ex
 
 ## Image requirements
 
-arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to [contain it](#images-that-contain-the-runner). It must provide `bash`, `curl` and `tar`, and have internet access. [Gitea pools need other tools](gitea.md#images). Commands and jobs run as root, in `/home/runner` if that directory exists and in `/root` otherwise.
+arvm installs the runner into each new instance, or into the base that [runners are cloned from](#cloning-runners-from-a-base), so an image does not have to [contain it](#images-that-contain-the-runner). It must provide `bash`, `curl` and `tar`, and have internet access. [Gitea pools need other tools](gitea.md#images). It should also contain `sudo`, since jobs run as [a normal user](#the-user-that-runs-jobs).
 
 Installing tools in every job is slow. If your jobs need the same packages each time, build an image that contains them, or [install them with cloud-init](#installing-packages-with-cloud-init). On Orbstack, [cloning](#cloning-runners-from-a-base) installs everything only once.
 
@@ -27,7 +27,7 @@ Installing tools in every job is slow. If your jobs need the same packages each 
 
 Without cloning, arvm downloads the Actions runner into every new instance. To avoid that, add the runner to the image. arvm uses it if it has exactly the version that arvm would install, which is [`global.runner_version`](configuration.md#global) or the one that the arvm release pins. There is nothing to set. This section is about GitHub pools. For Gitea pools, see [Images](gitea.md#images).
 
-arvm looks in the directory that it installs the runner into: `/home/runner/actions-runner` if `/home/runner` exists, and `/root/actions-runner` otherwise. The runner's [logs](http-api.md#runner-logs) say what it found:
+arvm looks in the directory that it installs the runner into, which is `actions-runner` in the home of the [user that runs jobs](#the-user-that-runs-jobs), so `/home/runner/actions-runner` by default. With `instance.user: root`, it is `/home/runner/actions-runner` if `/home/runner` exists, and `/root/actions-runner` otherwise. The runner's [logs](http-api.md#runner-logs) say what it found:
 
 | Runner in the image | What arvm does | Line in the logs |
 |---|---|---|
@@ -229,6 +229,7 @@ Only root and the user that runs arvm should be able to write to the script and 
 - **Background processes:** redirect their output, as in `command >/dev/null 2>&1 &`. Otherwise the script may not end before the time limit, for example on Firecracker.
 - **Changes:** arvm reads the file again for each base or runner. With cloning, changed contents lead to a new base for the next runner. arvm refuses to start if it cannot read the file, if it is not a regular file of at most 1 MiB, if its first line does not start with `#!`, or if that line has a Windows line ending.
 - **Disk space:** what the script leaves in a base takes space on your Mac once, and [does not count](#cloning-runners-from-a-base) towards the `disk_gb` of the clones. Without cloning, it takes space for each runner and counts towards its `disk_gb`.
+- **Files for jobs:** jobs run as [another user](#the-user-that-runs-jobs), so put files for them into `/home/runner` and not into `/root`. arvm gives what the script leaves there to that user, and also what is in `/opt/hostedtoolcache`.
 
 ### Variables and the tool cache
 
@@ -237,6 +238,7 @@ The runner and its jobs get the variables in the instance's `/etc/environment`, 
 - arvm reads lines such as `JAVA_HOME=/opt/java`, also with `export` in front or with quotes around the value. It skips all other lines, and does not expand anything such as `$HOME`.
 - They replace variables that the instance already has. In `PATH`, arvm only adds the directories that are missing, in front of the others.
 - Variables that bash does not allow to change, such as `UID`, are skipped.
+- `HOME`, `USER`, `LOGNAME` and `SHELL` always have the values of the [user that runs jobs](#the-user-that-runs-jobs), unless that is root. For other users, arvm removes `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` if the instance sets them to root's session in `/run/user/0`, which these users cannot open. Values in the file are kept.
 
 Actions such as `actions/setup-node` look for tools in the tool cache. It is `/opt/hostedtoolcache`, as on GitHub's own runners, and arvm creates it if necessary. A tool has the directory `<tool>/<version>/<architecture>` there, with an empty file `<architecture>.complete` next to it. Three things choose another directory:
 
@@ -245,6 +247,61 @@ Actions such as `actions/setup-node` look for tools in the tool cache. It is `/o
 - An existing `_work/_tool` in the runner's directory, which the runner then uses.
 
 Gitea's runner works in the same way, but only the variables choose another directory.
+
+## The user that runs jobs
+
+Jobs run as the user `runner`, as on GitHub's own Ubuntu runners. The user can use `sudo` without a password, and Docker without `sudo`. Set `instance.user` of a pool to choose another user, or to `root` to run jobs as root:
+
+```yaml
+pools:
+  - name: linux-x64
+    backend: incus-vms
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: images:ubuntu/24.04
+      user: root
+    max_runners: 4
+    ephemeral: true
+```
+
+**This is not a security feature.** A user with `sudo` can do everything that root can. What a job can reach outside of its instance depends on the [backend](#choosing-a-backend).
+
+Only the runner and its jobs run as this user. arvm still prepares the instance as root, including [`user_data`](#installing-packages-with-cloud-init) and the [setup script](#preparing-images-and-tools). For each new instance, or only once for a [base](#cloning-runners-from-a-base), it does the following:
+
+- **User:** if the image does not have the user, arvm creates it with a home below `/home`, `bash`, and the ID 1001 or the next free one. A user of the image is used as it is, but must have an ID of at least 1000 and a home directly below `/home`. Otherwise the runner fails, since changing the owner of its files could damage the system.
+- **sudo:** arvm writes `/etc/sudoers.d/arvm`. If `sudo` or `setpriv` is missing, it installs the package `sudo` or `util-linux` with `apt-get` or `dnf`. This needs the internet and takes some seconds.
+- **Docker:** if the group `docker` exists, the user becomes a member, also if the setup script installs Docker. With [`nested`](nested-containers.md), the runner fails if there is Docker but no such group.
+- **Files:** the runner is in `actions-runner` in the user's home, or in `gitea-runner` for Gitea. arvm gives this directory to the user, as well as everything in the home and in `/opt/hostedtoolcache` that belongs to root. It does not follow links or enter other file systems. Files that already have the right owner are not touched, so preparing them in the image saves time and disk space.
+
+### What images need
+
+Images need `bash`, `useradd` and `usermod`, and should contain `sudo` and `setpriv`. Ubuntu and Debian have `setpriv`, but not always `sudo`:
+
+| Type | What to know |
+|---|---|
+| `orbstack` | Nothing to prepare. |
+| `incus-container`, `incus-vm` | `images:ubuntu/...` and `images:debian/...` contain `sudo`. |
+| `lxd` | The images on the `ubuntu:` server contain `sudo`. |
+| `docker` | Plain images such as `ubuntu:24.04` and `debian:13` have no `sudo`, so add it in your Dockerfile. `nestybox/ubuntu-jammy-systemd-docker` contains it. The image itself must run as root, without a `USER` line for another user. |
+| `firecracker` | The [example](firecracker.md#images) contains `sudo`. Add it to an ext4 image of your own. |
+
+### Moving from root
+
+Before, all jobs ran as root. These things can break, unless you set `user: root`:
+
+- Steps that need root, such as `apt-get install`, `systemctl`, `mount`, or writing to `/etc` and `/usr/local/bin`. Add `sudo`, as for GitHub's runners. The same applies to programs that open a port below 1024.
+- `sudo` clears most variables. Use `sudo NAME="$NAME" command` for those that a command needs.
+- Files in `/root` that an image, `user_data` or a setup script prepared, such as `.docker/config.json`, `.ssh`, `.npmrc` or caches. Jobs look in `/home/runner`.
+- Paths such as `/root/actions-runner/_work` in workflows.
+- A runner in `/root/actions-runner` of an image is no longer used, so arvm downloads one for each instance. Move it to `/home/runner/actions-runner`.
+- A tool cache of root in another directory than `/opt/hostedtoolcache`. Jobs can read it, but not add to it.
+- Files that a `container:` job or `sudo` creates in the workspace belong to root, so later steps need `sudo` to change them.
+
+Runners now fail with these images:
+
+- Images without `sudo` or `setpriv` where arvm cannot install them, since there is neither `apt-get` nor `dnf`, or no internet.
+- Images whose user `runner` has an ID below 1000, as `useradd --system` creates it, or a home that is not directly below `/home`.
+- Images with Docker but without a group `docker`, with `nested: true`.
 
 ## Orbstack
 
@@ -289,7 +346,7 @@ backends:
 | `clone.base_max_age` | `7d` | Age after which a base is rebuilt, such as `12h` or `7d`. Must be greater than zero. |
 
 - **First runner:** if there is no base, the first runner waits until arvm has built one. That takes as long as setting up a runner without cloning, plus a few seconds. Other runners that need the same base wait too. A build may take 30 minutes, or 60 with a [`setup_script`](#preparing-images-and-tools). If it fails, so do the runners that wait for it. It also fails if the `user_data` or `setup_script` file changes while the base is built, or if Docker does not start with `nested`.
-- **Sharing:** pools share a base if they have the same image, architecture, isolation settings, `nested`, and contents of `user_data` and `setup_script`. Limits can differ, since arvm sets them on each clone. A change to any of the others, or to the runner version, leads to a new base.
+- **Sharing:** pools share a base if they have the same image, architecture, isolation settings, `nested`, `user`, and contents of `user_data` and `setup_script`. Limits can differ, since arvm sets them on each clone. A change to any of the others, or to the runner version, leads to a new base.
 - **Updates:** a base does not change after it was built. Once it is older than `base_max_age`, arvm builds a new one in the background, with the current packages and image. Runners use the old base until then. If the build fails, arvm logs the error, keeps the old base and tries again after an hour at the earliest.
 - **cloud-init:** it does not run again in a clone, so `packages` and `runcmd` only take effect when a base is built, like the `setup_script`. Only what cloud-init runs at every boot, such as `bootcmd`, runs again.
 - **Secrets:** a base never runs a job, and holds no runner registration. It does hold what your `user_data` and `setup_script` put there, and every job can read that.
