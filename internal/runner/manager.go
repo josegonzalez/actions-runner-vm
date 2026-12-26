@@ -1232,6 +1232,11 @@ func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 		}
 	}
 
+	if event.Result == resultSucceeded {
+		if err := m.succeeded(r, event.RunnerName); err != nil {
+			return err
+		}
+	}
 	if r == nil || r.State == string(StateTerminating) {
 		return nil
 	}

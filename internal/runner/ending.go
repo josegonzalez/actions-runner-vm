@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -18,8 +20,11 @@ const maxDiagBytes = 64 << 10
 // runnerDirs are the directories in which GitHub's runner can be, as in startScript.
 var runnerDirs = []string{"/home/runner/actions-runner", "/root/actions-runner"}
 
-// resultAbandoned is the result of a job whose runner stopped reporting to GitHub.
-const resultAbandoned = "abandoned"
+// Results of a job. A job is abandoned if its runner stopped reporting to GitHub.
+const (
+	resultSucceeded = "succeeded"
+	resultAbandoned = "abandoned"
+)
 
 // ending is what arvm knows about how a runner ended, until its record is deleted.
 type ending struct {
@@ -35,6 +40,28 @@ func (m *Manager) lose(id string) {
 	e := m.endings[id]
 	e.lost = true
 	m.endings[id] = e
+}
+
+// succeeded notes that the job of a runner succeeded, so that the runner was not
+// lost and its own logs are not kept. The message can arrive after a check has already
+// deleted the runner, for example if the job ended while arvm was stopped. The caller
+// holds the mutex.
+func (m *Manager) succeeded(r *store.Runner, name string) error {
+	id := naming.RunnerIDPrefix(name)
+	if r != nil {
+		id = r.ID
+		if e, ok := m.endings[id]; ok {
+			e.lost = false
+			m.endings[id] = e
+		}
+	}
+	if id == "" {
+		return nil
+	}
+	if err := m.store.DeleteRunnerLogs(id, logLevelDiag); err != nil {
+		return fmt.Errorf("failed to delete the logs of runner %s: %w", id, err)
+	}
+	return nil
 }
 
 // setUntouched notes whether arvm may have stopped the instance of a runner. The
@@ -79,7 +106,9 @@ done
 killed=0
 if [ -r "$counter" ]; then
   while read -r name value _; do
-    if [ "$name" = oom_kill ]; then killed=$value; fi
+    if [ "$name" = oom_kill ]; then
+      case $value in *[!0-9]*) ;; *) killed=$value ;; esac
+    fi
   done <"$counter"
 fi
 range "$output" "$most"; output_start=$start output_size=$size
@@ -131,14 +160,23 @@ func (m *Manager) saveRemains(ctx context.Context, r *store.Runner) {
 	if left.killed > 0 {
 		text = m.killedText(r, left.killed)
 	}
-	for _, entry := range []struct{ level, text string }{{logLevelInstance, text}, {logLevelDiag, left.diag}} {
-		if entry.text == "" {
-			continue
-		}
-		// The instance is read again if deleting it fails
-		if err := m.store.AddRunnerLogOnce(r.ID, entry.level, entry.text); err != nil {
-			m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to store runner log")
-		}
+	m.addLogOnce(r.ID, logLevelInstance, text)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.endings[r.ID].lost { // Its job can have succeeded in the meantime
+		m.addLogOnce(r.ID, logLevelDiag, left.diag)
+	}
+}
+
+// addLogOnce stores a text in the logs of a runner, unless they have one of that
+// level: the instance is read again if deleting it fails.
+func (m *Manager) addLogOnce(id, level, text string) {
+	if text == "" {
+		return
+	}
+	if err := m.store.AddRunnerLogOnce(id, level, text); err != nil {
+		m.log.Error().Err(err).Str("runner", id).Msg("Failed to store runner log")
 	}
 }
 
@@ -216,10 +254,14 @@ func parseRemains(stdout string, secrets []string) (remains, error) {
 		return remains{}, errUnexpected
 	}
 	for i, field := range fields {
-		var err error
-		if n[i], err = strconv.ParseInt(field, 10, 64); err != nil || n[i] < 0 || n[i] > 1<<50 {
-			return remains{}, errUnexpected
+		number, err := strconv.ParseInt(field, 10, 64)
+		if err != nil || number < 0 || number > 1<<50 {
+			if i != 2 {
+				return remains{}, errUnexpected
+			}
+			number = 0 // Without the count of killed processes, the rest is still useful
 		}
+		n[i] = number
 	}
 	outputSize, runnerSize, workerSize := n[1], n[4], n[6]
 	if outputSize > maxLogBytes || runnerSize > maxDiagBytes || workerSize > maxDiagBytes || outputSize+runnerSize+workerSize != int64(len(rest)) {
@@ -229,12 +271,36 @@ func parseRemains(stdout string, secrets []string) (remains, error) {
 	left := remains{output: newOutput(rest[:outputSize], n[0], 0, secrets), killed: n[2]}
 	rest = rest[outputSize:]
 	for _, log := range []struct{ name, text string }{
-		{"Runner_*.log", newOutput(rest[:runnerSize], n[3], 0, secrets).text},
-		{"Worker_*.log", newOutput(rest[runnerSize:], n[5], 0, secrets).text},
+		{"Runner_*.log", cleanDiag(rest[:runnerSize], n[3], secrets)},
+		{"Worker_*.log", cleanDiag(rest[runnerSize:], n[5], secrets)},
 	} {
 		if strings.TrimSpace(log.text) != "" {
 			left.diag = joinOutput(left.diag, "End of the newest "+log.name+":\n"+log.text)
 		}
 	}
 	return left, nil
+}
+
+// diagSecretRes match what else can be secret in the runner's own logs, which have the
+// message about the job: GitHub's tokens, and the query of an address, which can be
+// signed. The last group is hidden.
+var diagSecretRes = []*regexp.Regexp{
+	regexp.MustCompile(`((?:gh[opusr]|github_pat)_[A-Za-z0-9._-]+)`),
+	regexp.MustCompile(`(?i)https?://[^\s"<>?]*\?([^\s"<>]+)`),
+}
+
+// cleanDiag returns the end of one of the runner's own logs, which begins at start. It
+// is safe to store and to print.
+func cleanDiag(text string, start int64, secrets []string) string {
+	ranges := secretRanges(text, secrets)
+	for _, re := range diagSecretRes {
+		for _, match := range re.FindAllStringSubmatchIndex(text, -1) {
+			ranges = append(ranges, [2]int{match[2], match[3]})
+		}
+	}
+	text = cleanRanges(text, ranges)
+	if start > 0 {
+		text = dropPartialLine(text)
+	}
+	return text
 }

@@ -337,7 +337,8 @@ Each line starts with where it comes from:
 - **Job output:** the output of a job's steps is not in these logs. Read it on GitHub.
 - **After deletion:** the logs stay available until their [retention](configuration.md#storage) ends. The request then returns `404 Not Found`, as for a runner that never existed.
 - **Size:** arvm keeps the last 256 KiB of the output of each script, of the console log and of the Actions runner. A line says so if earlier output was cut. Of each file in `_diag`, it keeps the last 64 KiB.
-- **Who can read them:** everyone who can read runners. In `optional` mode, the default, that is everyone who can reach the API, also [without a token](#authentication). `Worker_*.log` has the job's message with its inputs and variables, though without the secrets that GitHub knows.
+- **Who can read them:** everyone who can read runners. In `optional` mode, the default, that is everyone who can reach the API, also [without a token](#authentication), and that can include [jobs on a Mac with Orbstack](#jobs-on-a-mac-with-orbstack). With [`api.auth.mode: required`](configuration.md#api), they need a token with the [scope](#scopes) `read`.
+- **What `diag` can have:** `Worker_*.log` has the message about the job, also for private repositories: the scripts of its steps, inputs and variables, and the event that started it, for example with commit messages and the text of a pull request. The runner hides the secrets that GitHub knows. arvm also hides GitHub's tokens and everything after the `?` of `http` and `https` addresses, but no other secrets in a script or a text.
 - **No proof:** a job can change these files and the numbers in its instance, so take them as a hint.
 - **Hidden content:** the just-in-time configuration that registers a GitHub runner, and the registration and token of a Gitea runner, are replaced by `*`, and control characters by `?`.
 - **Missing output:** arvm reads the Actions runner's output from the instance, and saves it just before it deletes the instance. If the instance does not answer within 10 seconds, it is deleted without saving.
@@ -376,6 +377,8 @@ Look at the lines that start with `[instance]` and `[diag]` in its logs. For exa
 ```
 
 Nothing inside a stopped container can be read, so there are no `[diag]` lines then.
+
+If the job succeeded after all, for example while arvm was stopped, arvm deletes the `[diag]` lines when GitHub reports that.
 
 ## Metrics
 

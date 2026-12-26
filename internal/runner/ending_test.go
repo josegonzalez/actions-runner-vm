@@ -191,6 +191,18 @@ func TestEnding_Diag(t *testing.T) {
 			}
 		})
 	}
+	t.Run("long log of the listener", func(t *testing.T) {
+		et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{diagDir + "Runner_1.log": long})
+		et.check()
+		et.wantEntries(logLevelDiag, "End of the newest Runner_*.log:\n"+long[len(long)-whole:])
+	})
+	t.Run("both directories", func(t *testing.T) {
+		et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{
+			"/root/actions-runner/_diag/Worker_2.log": "root\n", diagDir + "Worker_1.log": "home\n",
+		})
+		et.check()
+		et.wantEntries(logLevelDiag, "End of the newest Worker_*.log:\nhome\n")
+	})
 	t.Run("other directory", func(t *testing.T) {
 		et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{"/root/actions-runner/_diag/Worker_1.log": "a\n"})
 		et.check()
@@ -221,12 +233,138 @@ func TestEnding_LateMessage(t *testing.T) {
 	et.wantEntries(logLevelDiag, "End of the newest Worker_*.log:\na\n")
 }
 
+// A runner whose job succeeded was not lost, whatever arvm learns first.
+func TestEnding_Succeeded(t *testing.T) {
+	const id, name, other = "0a1b2c3d-7a53-4c0e-9b2e-3d1f4a5b6c7d", "arvm-test-pool-0a1b2c3d", "0a1b2c3e"
+	complete := func(et *endingTest, result string) {
+		et.Helper()
+		if err := et.m.JobCompleted(context.Background(), types.JobEvent{RequestID: 5, RunnerName: name, Result: result}); err != nil {
+			et.Error(err)
+		}
+	}
+	message := func(et *endingTest, result string) {
+		complete(et, result)
+		et.m.wg.Wait()
+	}
+	for title, tc := range map[string]struct {
+		run  func(et *endingTest)
+		kept bool
+	}{
+		"check first":               {func(et *endingTest) { et.check(); message(et, "succeeded") }, false},
+		"check first, other result": {func(et *endingTest) { et.check(); message(et, "failed") }, true},
+		"check first, abandoned":    {func(et *endingTest) { et.check(); message(et, "abandoned") }, true},
+		"message first":             {func(et *endingTest) { message(et, "succeeded"); et.check() }, false},
+		"restart, check first":      {func(et *endingTest) { et.restart(et.gh); et.check(); message(et, "succeeded") }, false},
+		"restart, message first":    {func(et *endingTest) { et.restart(et.gh); message(et, "succeeded"); et.check() }, false},
+		"restart after the check":   {func(et *endingTest) { et.check(); et.restart(et.gh); message(et, "succeeded") }, false},
+		"while the instance cannot be deleted": {func(et *endingTest) {
+			et.b.onDelete = func(context.Context, string) error { return errTest }
+			et.check()
+			message(et, "succeeded")
+			et.b.onDelete = nil
+			if err := et.m.Delete(context.Background(), id); err != nil {
+				et.Error(err)
+			}
+		}, false},
+		"while the instance is read": {func(et *endingTest) {
+			et.b.root = ""
+			et.b.instance.OnRead(func(context.Context) (*types.ExecResult, error) {
+				complete(et, "succeeded")
+				return &types.ExecResult{Stdout: "0 7 0 0 0 0 2\noutput\na\n"}, nil
+			})
+			et.check()
+		}, false},
+	} {
+		t.Run(title, func(t *testing.T) {
+			et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{runnerLogPath: "output\n", diagDir + "Worker_1.log": "a\n"})
+			if _, err := et.s.DB().Exec("UPDATE runners SET id = ?, name = ?", id, name); err != nil {
+				t.Fatal(err)
+			}
+			if err := et.s.AddRunnerLog(other, logLevelDiag, "of another runner", 0); err != nil {
+				t.Fatal(err)
+			}
+			tc.run(et)
+			et.wantGone(id)
+			want := []string{"runner"}
+			if tc.kept {
+				want = []string{"runner", logLevelDiag}
+			}
+			for id, want := range map[string][]string{id: want, other: {logLevelDiag}} {
+				logs, err := et.s.ListRunnerLogs(id, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var levels []string
+				for _, l := range logs {
+					levels = append(levels, l.Level)
+				}
+				if !slices.Equal(levels, want) {
+					t.Errorf("Expected the logs %v of %s, got %v", want, id, levels)
+				}
+			}
+		})
+	}
+}
+
 func TestEnding_HiddenContent(t *testing.T) {
 	jit := "eyIucnVubmVyIjoi" + strings.Repeat("Ab1", 100)
-	et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{diagDir + "Worker_1.log": "jit " + jit + "\n\x1b[31mred\nknown-secret\n"})
-	et.m.jitConfigs.Store("r1", func() []string { return []string{"known-secret"} })
+	for _, log := range []string{"Runner", "Worker"} {
+		t.Run(log, func(t *testing.T) {
+			et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{diagDir + log + "_1.log": "jit " + jit + "\n\x1b[31mred\nknown-secret\n"})
+			et.m.jitConfigs.Store("r1", func() []string { return []string{"known-secret"} })
+			et.check()
+			et.wantEntries(logLevelDiag, "End of the newest "+log+"_*.log:\njit "+strings.Repeat("*", len(jit))+"\n?[31mred\n************\n")
+		})
+	}
+}
+
+func TestCleanDiag(t *testing.T) {
+	hidden := func(text string) string { return strings.Repeat("*", len(text)) }
+	made := strings.Repeat("MadeUp0", 5)
+	for text, want := range map[string]string{
+		`"run": "curl -H 'token ghp_` + made + `'"`:                 `"run": "curl -H 'token ` + hidden("ghp_"+made) + `'"`,
+		"gho_" + made + " ghu_" + made + ",ghr_" + made:             hidden("gho_"+made) + " " + hidden("ghu_"+made) + "," + hidden("ghr_"+made),
+		"ghs_1_" + made + ".a-b." + made + "\n":                     hidden("ghs_1_"+made+".a-b."+made) + "\n",
+		"github_pat_" + made + "_" + made + ")":                     hidden("github_pat_"+made+"_"+made) + ")",
+		"at the end: ghp_Made":                                      "at the end: ********",
+		"https://x:ghp_" + made + "@github.com/o/r":                 "https://x:" + hidden("ghp_"+made) + "@github.com/o/r",
+		`"url": "https://example.com/a?sig=made%2Fup&se=1", "b": 1`: `"url": "https://example.com/a?` + hidden("sig=made%2Fup&se=1") + `", "b": 1`,
+		"HTTP://example.com?a=1#b next?":                            "HTTP://example.com?***** next?",
+		"https://example.com/a/b what?":                             "https://example.com/a/b what?",
+		"high_score ghp github_path is ok?yes":                      "high_score ghp github_path is ok?yes",
+	} {
+		if got := cleanDiag(text, 0, nil); got != want {
+			t.Errorf("Expected %q for %q, got %q", want, text, got)
+		}
+	}
+}
+
+// Only the end of a log is read, which can start within a token.
+func TestEnding_CutToken(t *testing.T) {
+	first := "token ghp_" + strings.Repeat("MadeUp0", 5) + " end\n"
+	rest := "next line\n" + strings.Repeat("x", maxDiagBytes-40) + "\n"
+	et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{diagDir + "Worker_1.log": first + rest})
 	et.check()
-	et.wantEntries(logLevelDiag, "End of the newest Worker_*.log:\njit "+strings.Repeat("*", len(jit))+"\n?[31mred\n************\n")
+	et.wantEntries(logLevelDiag, "End of the newest Worker_*.log:\n"+rest)
+}
+
+// Without a usable counter, everything else is still stored.
+func TestEnding_InvalidCounter(t *testing.T) {
+	for _, value := range []string{"", "many", "-1", `1\n2`, "0x10", "9223372036854775807", "99999999999999999999999"} {
+		t.Run(value, func(t *testing.T) {
+			et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{
+				cgroupCounter: "oom_kill " + value + "\n", runnerLogPath: "output\n", diagDir + "Worker_1.log": "a\n",
+			})
+			et.check()
+			et.wantGone("r1")
+			et.wantEntries(logLevelInstance)
+			et.wantEntries("runner", "output\n")
+			et.wantEntries(logLevelDiag, "End of the newest Worker_*.log:\na\n")
+			if et.warnings() != 0 {
+				t.Errorf("Expected no warning, got %s", et.log)
+			}
+		})
+	}
 }
 
 // A job controls the content, but not where a part ends.
@@ -242,17 +380,17 @@ func TestEnding_ContentLikeSizes(t *testing.T) {
 func TestEnding_InvalidSizes(t *testing.T) {
 	big := strings.Repeat("a\n", maxDiagBytes)
 	for name, answer := range map[string]string{
-		"negative":        "0 7 1 0 -2 0 0\nhello",
-		"output too long": fmt.Sprintf("0 %d 1 0 0 0 0\n%s", maxLogBytes+2, strings.Repeat("a\n", maxLogBytes/2+1)),
-		"log too long":    fmt.Sprintf("0 0 1 0 %d 0 0\n%s", len(big), big),
-		"too much":        "0 5 1 0 0 0 0\nhello and more",
-		"too little":      "0 50 1 0 0 0 0\nhello",
-		"overflow":        "0 9223372036854775807 1 0 9223372036854775807 0 7\nhello",
-		"no number":       "0 5 x 0 0 0 0\nhello",
-		"too few":         "0 5 1\nhello",
-		"too many":        "0 5 1 0 0 0 0 0\nhello",
-		"negative count":  "0 5 -1 0 0 0 0\nhello",
-		"empty":           "",
+		"negative":           "0 7 1 0 -2 0 0\nhello",
+		"output too long":    fmt.Sprintf("0 %d 1 0 0 0 0\n%s", maxLogBytes+2, strings.Repeat("a\n", maxLogBytes/2+1)),
+		"log too long":       fmt.Sprintf("0 0 1 0 %d 0 0\n%s", len(big), big),
+		"other log too long": fmt.Sprintf("0 0 1 0 0 0 %d\n%s", len(big), big),
+		"too much":           "0 5 1 0 0 0 0\nhello and more",
+		"too little":         "0 50 1 0 0 0 0\nhello",
+		"overflow":           "0 9223372036854775807 1 0 9223372036854775807 0 7\nhello",
+		"no number":          "0 5 0 x 0 0 0\nhello",
+		"too few":            "0 5 1\nhello",
+		"too many":           "0 5 1 0 0 0 0 0\nhello",
+		"empty":              "",
 	} {
 		t.Run(name, func(t *testing.T) {
 			et := newEndingTest(t, types.BackendDocker, StateBusy, nil)

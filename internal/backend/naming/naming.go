@@ -56,6 +56,17 @@ func RunnerName(pool, id string) string {
 	return runnerPrefix + pool + "-" + id[:suffixLen]
 }
 
+var runnerNameRe = regexp.MustCompile(fmt.Sprintf(`^%s.+-[0-9a-f]{%d}$`, runnerPrefix, suffixLen))
+
+// RunnerIDPrefix returns the start of the ID of a runner with a name from RunnerName,
+// or nothing if the name is not one.
+func RunnerIDPrefix(name string) string {
+	if !runnerNameRe.MatchString(name) {
+		return ""
+	}
+	return name[len(name)-suffixLen:]
+}
+
 // ValidInstanceName reports whether a backend of the given type accepts name
 // as an instance name. Unknown types accept any name.
 func ValidInstanceName(backendType types.BackendType, name string) bool {
