@@ -44,6 +44,7 @@ func TestIntegrationContainer(t *testing.T) {
 	initialize(t, b)
 
 	spec := types.InstanceSpec{Name: "arvm-it-incus-ct", Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 3, Nested: true}
+	spec = backendtest.WithResources(t, "incus", b, spec)
 	backendtest.Lifecycle(t, b, backendtest.Options{
 		Spec:         spec,
 		CheckNetwork: true,
@@ -58,6 +59,7 @@ func TestIntegrationContainer(t *testing.T) {
 				t.Errorf("Expected security.nesting=true, got %q", got)
 			}
 
+			backendtest.CheckResources(t, "incus", b, spec)
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 
 			// Storage drivers limit containers with quotas, which df may not show
@@ -84,11 +86,13 @@ func TestIntegrationVM(t *testing.T) {
 
 	// Larger than the default of 10 GiB
 	spec := types.InstanceSpec{Name: "arvm-it-incus-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15}
+	spec = backendtest.WithResources(t, "incus", b, spec)
 	backendtest.Lifecycle(t, b, backendtest.Options{
 		Spec:         spec,
 		ReadyTimeout: 5 * time.Minute,
 		CheckNetwork: true,
 		AfterReady: func(t *testing.T) {
+			backendtest.CheckResources(t, "incus", b, spec)
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 			backendtest.CheckRootFilesystem(t, b, spec)
 		},

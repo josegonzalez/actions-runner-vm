@@ -74,6 +74,7 @@ Run it as the user that runs the server and with the same `PATH`, since the chec
 - A `problem` keeps arvm from starting or from getting jobs. A `warning` is a risk. A `skipped` check needs another one that failed, or something that could not be found out.
 - The output can have the names of users, accounts, repositories, backends and scale sets, paths, the IDs of the app and its installation, and the addresses of servers. arvm hides the keys and tokens that it knows or recognizes, but check the output before you post it publicly.
 - A backend that does not work is a `warning` that names its pools if another one works, since arvm then starts without it. It is a `problem` if none works, or if there are enabled pools but none of them has a backend that works. If doctor cannot read the database, it takes the enabled pools from the configuration, without changes by `arvmctl`.
+- A network or profile that a pool uses but its backend does not have is a `warning` that names the pools. See [Networks and profiles](backends.md#networks-and-profiles).
 - As root, it does not open a database that another user can change. The line then says which user to run it as.
 - It does not look at access control lists. If you use them, check who can change the paths in a command before you run it with `sudo`.
 - With a `gitea` section, it lists the runners of `gitea.scope` with the token. It cannot tell whether the token may also create runners.

@@ -64,7 +64,7 @@ func (b *Backend) Name() string {
 // disk_gb is missing because Docker can only limit a container's disk with some
 // storage drivers, and fails to create it with the others.
 func (b *Backend) InstanceSettings() []types.InstanceSetting {
-	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB}
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingNetwork, types.SettingPidsLimit, types.SettingShmMB}
 }
 
 func (b *Backend) dockerArgs(args ...string) []string {
@@ -97,6 +97,20 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	return nil
 }
 
+// Find returns an error if a pool cannot use a network.
+func (b *Backend) Find(ctx context.Context, _ types.InstanceSetting, name string) error {
+	// Docker accepts this for a container, but has no network with the name
+	if name == "default" {
+		return nil
+	}
+	_, err := cli.Output(ctx, b.dockerCmd(ctx, "network", "inspect", "--format", "{{.Name}}", name), cli.ShortAnswer)
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+	}
+	return err
+}
+
 // runArgs builds the docker run arguments for an instance.
 func (b *Backend) runArgs(spec types.InstanceSpec) []string {
 	args := []string{"run", "-d", "--name", spec.Name, "--hostname", spec.Name, "--runtime", b.runtime}
@@ -107,6 +121,15 @@ func (b *Backend) runArgs(spec types.InstanceSpec) []string {
 	}
 	if spec.MemoryMB > 0 {
 		args = append(args, "--memory", fmt.Sprintf("%dm", spec.MemoryMB))
+	}
+	if spec.Network != "" {
+		args = append(args, "--network", spec.Network)
+	}
+	if spec.PidsLimit > 0 {
+		args = append(args, "--pids-limit", fmt.Sprintf("%d", spec.PidsLimit))
+	}
+	if spec.ShmMB > 0 {
+		args = append(args, "--shm-size", fmt.Sprintf("%dm", spec.ShmMB))
 	}
 
 	// Keep the image entrypoint so its init and inner dockerd start

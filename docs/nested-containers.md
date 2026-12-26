@@ -70,7 +70,33 @@ pools:
 - The image must contain an init, Docker, `bash`, `curl` and `tar`, and should contain `sudo`. Nestybox's `systemd-docker` images do, as do images built on them. It can also [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - `disk_gb` is ignored, because Docker can only limit a container's disk with some storage drivers.
 
-**Ubuntu 25.04 and later:** containers fail to start with `failed to pre-register with sysbox-fs`, because AppArmor only allows FUSE mounts in a few directories. Install `fuse3` and add these lines to `/etc/apparmor.d/local/fusermount3`:
+### Network and limits of Docker containers
+
+A pool can use another network than Docker's default one, limit the number of processes, and have a larger `/dev/shm`, which some browser tests need:
+
+```yaml
+pools:
+  - name: browser-tests
+    backend: pi1-docker
+    labels: [self-hosted, linux, browser]
+    instance:
+      image: nestybox/ubuntu-jammy-systemd-docker
+      memory_mb: 4096
+      network: runners
+      pids_limit: 4096
+      shm_mb: 1024
+    max_runners: 2
+    ephemeral: true
+```
+
+- `network` is the name of a network that exists on the Docker host, such as one from `docker network create runners`. It has letters, digits, `_`, `.` and `-`, and starts with a letter or digit. `host` and `none` are errors, since they would remove the isolation or the internet. If the network is missing, creating a runner fails, and [`arvm doctor`](command-reference.md#check-the-setup) finds that before.
+- **DNS in another network:** nested containers use Google's DNS server `8.8.8.8` there, since they cannot use the one that Docker provides. If they need names of your own network, or if it blocks that server, set [`dns`](https://docs.docker.com/reference/cli/dockerd/) in `/etc/docker/daemon.json` of the image.
+- `pids_limit` counts the processes and threads of the runner and its nested containers together. Without it, a job that starts processes without end can affect the whole host.
+- `shm_mb` is for jobs that run in the runner itself. What they write there counts towards `memory_mb`. A job's own container has a separate `/dev/shm` with 64 MB. To change that, set `options: --shm-size=1g` below `container:` in the workflow.
+
+### Sysbox on Ubuntu 25.04 and later
+
+Containers fail to start with `failed to pre-register with sysbox-fs`, because AppArmor only allows FUSE mounts in a few directories. Install `fuse3` and add these lines to `/etc/apparmor.d/local/fusermount3`:
 
 ```text
 mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw) -> /var/lib/sysboxfs/**/,
@@ -108,6 +134,7 @@ backends:
 ```
 
 - The image must keep running on its own, since the container has no init. An entrypoint such as `sleep infinity` works. It also needs `bash`, `curl` and `tar`, should contain `sudo`, and can [contain the Actions runner](backends.md#images-that-contain-the-runner).
+- `pids_limit` and `shm_mb` have no effect. In a test with Kata 4.5.0, a runner could start more processes than allowed, and `/dev/shm` had about half of the VM's memory. The processes of a job still only fill its own VM.
 - Do not include Docker in the image. arvm would wait for a daemon that never starts.
 - Use Kata's default QEMU configuration. Docker 26 and later add the network after the VM has started, which Firecracker does not support, so containers have no network with Kata's Firecracker configuration. For Firecracker, use the [`firecracker` backend](firecracker.md).
 
@@ -176,7 +203,7 @@ steps:
 | `orbstack` with `isolate_network`, the default | Another machine in the network, or a container of the same Orbstack at the container's own address. This address can change when the container is created again, and its name `<name>.orb.local` does not work. Not on the Mac itself or in another Orbstack machine |
 | `orbstack` with `isolate_network: "false"` | Also on the Mac, as `http://host.orb.internal:<port>`, or in another Orbstack machine. Jobs can then [reach other servers on the Mac](backends.md#isolated-machines) too, so a mirror alone is no good reason for this setting |
 | `incus-vm`, `incus-container`, `lxd` | The host, with the address of its bridge, or another machine |
-| `docker` with Sysbox | The host, with the address of its Docker bridge, or another machine |
+| `docker` with Sysbox | The host, with the address of the bridge of the pool's [network](#network-and-limits-of-docker-containers), or another machine |
 | `docker` with Kata Containers | No effect, since Docker does not run in these containers |
 | `firecracker` | The host, with an address that the VMs can route to, or another machine |
 

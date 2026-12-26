@@ -788,6 +788,47 @@
                   "null"
                 ]
               },
+              "network": {
+                "pattern": "^$|^[^:-][^:]*$",
+                "description": "Network that exists on the backend's host, instead of the default one. Only for the Incus types, lxd and docker, where host and none are not allowed.",
+                "examples": [
+                  "runners"
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "profiles": {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[^:-][^:]*$",
+                  "examples": [
+                    "default"
+                  ]
+                },
+                "description": "Profiles that replace the default profile, later ones win. They must have a root disk. Only for the Incus types and lxd.",
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "pids_limit": {
+                "minimum": 0,
+                "description": "Most processes and threads in the runner's container. Not limited by default. Only docker uses it.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "shm_mb": {
+                "minimum": 0,
+                "description": "Size of /dev/shm in MB. Defaults to Docker's own default. Only docker uses it.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "user_data": {
                 "description": "Path of a cloud-init file that sets up each runner, or the base it is cloned from. docker ignores it.",
                 "type": [

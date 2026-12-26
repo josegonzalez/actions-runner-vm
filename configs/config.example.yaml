@@ -153,6 +153,10 @@ pools:
   #   instance:
   #     image: images:ubuntu/22.04
   #     nested: true  # allow Docker inside the container
+  #     # network: runners  # instead of the default one, for Incus, LXD and Docker
+  #     # profiles: [default, gpu]  # instead of the default one, for Incus and LXD
+  #     # pids_limit: 4096  # most processes, only for Docker
+  #     # shm_mb: 1024  # size of /dev/shm, only for Docker
   #   max_runners: 2
   #   ephemeral: true
   # - name: pi2-runners

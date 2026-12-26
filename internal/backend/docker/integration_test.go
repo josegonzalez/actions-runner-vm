@@ -15,6 +15,7 @@ package docker
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -63,6 +64,68 @@ func TestIntegrationContainer(t *testing.T) {
 	})
 }
 
+// checkLimits checks the limits that a container of the spec has, both in Docker and in
+// the container.
+func checkLimits(t *testing.T, b *Backend, spec types.InstanceSpec) {
+	t.Helper()
+	output, err := exec.Command("docker", "inspect", "--format", "{{.HostConfig.PidsLimit}} {{.HostConfig.ShmSize}}", spec.Name).Output()
+	if err != nil {
+		t.Fatalf("docker inspect: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(output)), fmt.Sprintf("%d %d", spec.PidsLimit, spec.ShmMB<<20); got != want {
+		t.Errorf("Expected limits of %s, got %s", want, got)
+	}
+
+	if got := backendtest.MustExecInt(t, b, spec.Name, "sh", "-c", "df -m /dev/shm | tail -1 | awk '{print $2}'"); got != int64(spec.ShmMB) {
+		t.Errorf("Expected %d MB in /dev/shm, got %d", spec.ShmMB, got)
+	}
+	// The processes end by themselves
+	script := fmt.Sprintf("i=0; while [ $i -lt %d ]; do sleep 20 >/dev/null 2>&1 & i=$((i+1)); done", spec.PidsLimit+50)
+	result, err := b.Exec(t.Context(), spec.Name, []string{"sh", "-c", script}, nil)
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if result.ExitCode == 0 {
+		t.Errorf("Expected starting more than %d processes to fail", spec.PidsLimit)
+	}
+	time.Sleep(25 * time.Second)
+}
+
+func TestIntegrationNetworkAndLimits(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_DOCKER_IMAGE")
+	b := integrationBackend(t, os.Getenv("ARVM_IT_DOCKER_RUNTIME"))
+	const network = "arvm-it"
+	if err := b.Find(t.Context(), types.SettingNetwork, network); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("Expected no network yet, got %v", err)
+	}
+	if output, err := exec.Command("docker", "network", "create", network).CombinedOutput(); err != nil {
+		t.Fatalf("docker network create: %v, output: %s", err, output)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "network", "rm", network).Run() })
+	for _, name := range []string{network, "bridge", "default"} {
+		if err := b.Find(t.Context(), types.SettingNetwork, name); err != nil {
+			t.Errorf("Expected the network %s, got %v", name, err)
+		}
+	}
+
+	spec := types.InstanceSpec{Name: "arvm-it-network", Image: image, CPUs: 2, MemoryMB: 2048, Network: network, PidsLimit: 1000, ShmMB: 1024}
+	backendtest.Lifecycle(t, b, backendtest.Options{
+		Spec:         spec,
+		CheckNetwork: true,
+		AfterReady: func(t *testing.T) {
+			output, err := exec.Command("docker", "inspect", "--format", "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}", spec.Name).Output()
+			if err != nil || strings.TrimSpace(string(output)) != network {
+				t.Errorf("Expected only the network %s, got %q, %v", network, output, err)
+			}
+			checkLimits(t, b, spec)
+			// Docker has its own DNS server at a local address in such a network, which
+			// nested containers cannot use
+			t.Logf("DNS of a nested container: %s", backendtest.MustExec(t, b, spec.Name, "docker", "run", "--rm", "alpine", "cat", "/etc/resolv.conf"))
+			backendtest.MustExec(t, b, spec.Name, "docker", "run", "--rm", "alpine", "wget", "-q", "-O", "/dev/null", "https://github.com")
+		},
+	})
+}
+
 // The image does not start as a runner, so that the container is not created by arvm.
 func TestIntegrationWithoutBash(t *testing.T) {
 	backendtest.RequireEnv(t, "ARVM_IT_DOCKER_IMAGE")
@@ -93,8 +156,9 @@ func TestIntegrationKata(t *testing.T) {
 	b := integrationBackend(t, runtime)
 
 	name := "arvm-it-kata"
+	spec := types.InstanceSpec{Name: name, Image: image, CPUs: 2, MemoryMB: 2048, PidsLimit: 200, ShmMB: 256}
 	backendtest.Lifecycle(t, b, backendtest.Options{
-		Spec:         types.InstanceSpec{Name: name, Image: image, CPUs: 2, MemoryMB: 2048},
+		Spec:         spec,
 		CheckNetwork: true,
 		CheckLogs:    true,
 		AfterReady: func(t *testing.T) {
@@ -112,6 +176,10 @@ func TestIntegrationKata(t *testing.T) {
 			if err := exec.Command("pgrep", "-f", "^/opt/kata/bin/qemu-system").Run(); err != nil {
 				t.Errorf("Expected a QEMU process on the host: %v", err)
 			}
+
+			// Kata accepts both limits, but does not apply them. The docs say so
+			t.Logf("/dev/shm: %s", backendtest.MustExec(t, b, name, "df", "-m", "/dev/shm"))
+			t.Logf("Most processes: %s", backendtest.MustExec(t, b, name, "sh", "-c", "cat /sys/fs/cgroup/pids.max || true"))
 		},
 	})
 }

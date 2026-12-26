@@ -33,6 +33,7 @@ type Coordinator struct {
 	backends        map[string]types.Backend
 	maintainers     []maintainer
 	checkers        map[string]checker
+	finders         map[string]finder
 	log             *logging.Logger
 	initializeLimit time.Duration
 
@@ -61,12 +62,20 @@ type checker interface {
 	Check(ctx context.Context) error
 }
 
+// finder is a backend whose pools can use networks or profiles that must exist.
+type finder interface {
+	// Find returns an error if a pool cannot use a name as its instance.network or as
+	// one of its instance.profiles. It changes nothing.
+	Find(ctx context.Context, setting types.InstanceSetting, name string) error
+}
+
 // NewCoordinator creates a new backend coordinator. The operations on its
 // backends are counted in m.
 func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *logging.Logger) (*Coordinator, error) {
 	c := &Coordinator{
 		backends:        make(map[string]types.Backend),
 		checkers:        make(map[string]checker),
+		finders:         make(map[string]finder),
 		log:             log,
 		initializeLimit: InitializeLimit,
 		states:          make(map[string]state),
@@ -92,6 +101,9 @@ func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *log
 		}
 		if ck, ok := backend.(checker); ok {
 			c.checkers[cfg.Name] = ck
+		}
+		if f, ok := backend.(finder); ok {
+			c.finders[cfg.Name] = f
 		}
 		c.backends[cfg.Name] = Instrument(backend, m)
 	}
@@ -162,6 +174,16 @@ func (c *Coordinator) Check(ctx context.Context, name string) error {
 		return err
 	}
 	return backend.Initialize(ctx)
+}
+
+// Find returns an error if the pools of a backend cannot use a name for a setting, which
+// is instance.network or instance.profiles. A backend that ignores the setting has none.
+func (c *Coordinator) Find(ctx context.Context, backend string, setting types.InstanceSetting, name string) error {
+	f, ok := c.finders[backend]
+	if !ok || !slices.Contains(c.backends[backend].InstanceSettings(), setting) {
+		return nil
+	}
+	return f.Find(ctx, setting, name)
 }
 
 // initialize makes one attempt to initialize a backend.
@@ -320,6 +342,10 @@ func ignoredSettings(supported []types.InstanceSetting, instance config.Instance
 		{types.SettingMemoryMB, instance.MemoryMB > 0},
 		{types.SettingDiskGB, instance.DiskGB > 0},
 		{types.SettingUserData, instance.UserData != ""},
+		{types.SettingNetwork, instance.Network != ""},
+		{types.SettingProfiles, len(instance.Profiles) > 0},
+		{types.SettingPidsLimit, instance.PidsLimit > 0},
+		{types.SettingShmMB, instance.ShmMB > 0},
 	} {
 		if s.set && !slices.Contains(supported, s.name) {
 			ignored = append(ignored, s.name)

@@ -27,7 +27,12 @@ type InstanceSpec struct {
 	CPUs     int
 	MemoryMB int
 	DiskGB   int
-	UserData string // Path of a cloud-init file, only used by backends that support it
+	// The next four are only used by backends that support them
+	Network   string
+	Profiles  []string // Instead of the default one, later ones win
+	PidsLimit int
+	ShmMB     int
+	UserData  string // Path of a cloud-init file, only used by backends that support it
 	// SetupScript is the path of a script that prepares the instance. It does not
 	// concern backends, since the runner manager runs it.
 	SetupScript string
@@ -47,11 +52,15 @@ type InstanceSpec struct {
 type InstanceSetting string
 
 const (
-	SettingArch     InstanceSetting = "instance.arch"
-	SettingCPUs     InstanceSetting = "instance.cpus"
-	SettingMemoryMB InstanceSetting = "instance.memory_mb"
-	SettingDiskGB   InstanceSetting = "instance.disk_gb"
-	SettingUserData InstanceSetting = "instance.user_data"
+	SettingArch      InstanceSetting = "instance.arch"
+	SettingCPUs      InstanceSetting = "instance.cpus"
+	SettingMemoryMB  InstanceSetting = "instance.memory_mb"
+	SettingDiskGB    InstanceSetting = "instance.disk_gb"
+	SettingUserData  InstanceSetting = "instance.user_data"
+	SettingNetwork   InstanceSetting = "instance.network"
+	SettingProfiles  InstanceSetting = "instance.profiles"
+	SettingPidsLimit InstanceSetting = "instance.pids_limit"
+	SettingShmMB     InstanceSetting = "instance.shm_mb"
 )
 
 // InstanceStatus represents the status of an instance.
