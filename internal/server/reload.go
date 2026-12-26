@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -13,13 +14,14 @@ type reloadFile struct {
 	requests <-chan os.Signal
 	running  *config.Config
 	load     func() (*config.Config, error)
+	slow     time.Duration // After this, the log says that reading takes long
 }
 
 // ReloadOn makes Run read the configuration again after each signal in requests, once
 // the server has started. running is what load returned for the start. It must be called
 // before Run.
 func (s *Server) ReloadOn(requests <-chan os.Signal, running *config.Config, load func() (*config.Config, error)) {
-	s.reload = &reloadFile{requests, running, load}
+	s.reload = &reloadFile{requests, running, load, 10 * time.Second}
 }
 
 // watchReloads handles the requests to reload until ctx is done.
@@ -39,16 +41,24 @@ func (s *Server) watchReloads(ctx context.Context) {
 			cfg, err := s.reload.load()
 			done <- result{cfg, err}
 		}()
-		select {
-		case <-ctx.Done(): // Reading a file can take forever, and must not delay the end
-			return
-		case r := <-done:
-			if r.err != nil {
-				s.log.Error().Err(r.err).Msg("Cannot reload the configuration, so the settings stay as they were")
-				continue
+		var r result
+		slow := time.After(s.reload.slow)
+		for waiting := true; waiting; {
+			select {
+			case <-ctx.Done(): // Reading a file can take forever, and must not delay the end
+				return
+			case <-slow:
+				s.log.Warn().Dur("after", s.reload.slow).
+					Msg("Reading the configuration for a reload takes long, for example since its folder does not answer. No other reload starts before it ends")
+			case r = <-done:
+				waiting = false
 			}
-			s.applyReload(r.cfg)
 		}
+		if r.err != nil {
+			s.log.Error().Err(r.err).Msg("Cannot reload the configuration, so the settings stay as they were")
+			continue
+		}
+		s.applyReload(r.cfg)
 	}
 }
 

@@ -2,9 +2,12 @@ package config
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -137,5 +140,55 @@ func TestCompare_EverySetting(t *testing.T) {
 	}
 	if settings < 40 {
 		t.Errorf("Expected more settings, got %d", settings)
+	}
+}
+
+func TestLoad_Files(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name string, size int) string {
+		path := filepath.Join(dir, name)
+		data := parseSample + "#" + strings.Repeat("x", size-len(parseSample)-1)
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	largest, tooLarge := file("largest.yaml", 1<<20), file("large.yaml", 1<<20+1)
+	link := filepath.Join(dir, "link.yaml")
+	if err := os.Symlink(largest, link); err != nil {
+		t.Fatal(err)
+	}
+	pipe := filepath.Join(dir, "pipe.yaml")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(dir, "folder.yaml")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, load := range []func(string) (*Config, error){Load, Reload} {
+		for _, path := range []string{largest, link} {
+			if _, err := load(path); err != nil {
+				t.Errorf("%s: %v", path, err)
+			}
+		}
+		if _, err := load(tooLarge); err == nil || !strings.Contains(err.Error(), "large.yaml is larger than 1 MiB") {
+			t.Errorf("Expected an error about the size, got %v", err)
+		}
+	}
+	for _, path := range []string{pipe, folder} {
+		if _, err := Reload(path); err == nil || !strings.Contains(err.Error(), "is not a regular file, so it can only be read when arvm starts") {
+			t.Errorf("%s: expected an error about the kind of file, got %v", path, err)
+		}
+	}
+
+	written := make(chan error, 1)
+	go func() { written <- os.WriteFile(pipe, []byte(parseSample), 0o600) }()
+	if cfg, err := Load(pipe); err != nil || len(cfg.Pools) != 1 {
+		t.Errorf("Expected the pipe to work at the start, got %v", err)
+	}
+	if err := <-written; err != nil {
+		t.Error(err)
 	}
 }

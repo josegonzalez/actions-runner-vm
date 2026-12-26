@@ -144,6 +144,11 @@ func TestServe_Reload(t *testing.T) {
 	}
 	p.signal(t, syscall.SIGHUP)
 	p.waitFor(t, "failed to load config: ")
+	if err := syscall.Mkfifo(p.config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.signal(t, syscall.SIGHUP)
+	p.waitFor(t, "is not a regular file")
 	p.signal(t, syscall.SIGTERM)
 	p.waitForEnd(t)
 }

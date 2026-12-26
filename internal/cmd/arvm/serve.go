@@ -100,7 +100,7 @@ var stdinIsTerminal = func() bool { return isatty.IsTerminal(os.Stdin.Fd()) }
 
 // readConfig reads the configuration again, and checks it as for the start.
 func readConfig(path string) (*config.Config, error) {
-	cfg, err := config.Load(path)
+	cfg, err := config.Reload(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}

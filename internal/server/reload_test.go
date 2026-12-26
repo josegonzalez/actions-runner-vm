@@ -44,6 +44,12 @@ type reloadTest struct {
 
 func startReloads(t *testing.T, parts *recorder) *reloadTest {
 	t.Helper()
+	return startSlowReloads(t, parts, time.Hour)
+}
+
+// startSlowReloads is startReloads with another time until reading takes long.
+func startSlowReloads(t *testing.T, parts *recorder, slow time.Duration) *reloadTest {
+	t.Helper()
 	rt := &reloadTest{log: &syncBuffer{}, signals: make(chan os.Signal, 1), files: make(chan func() (*config.Config, error), 10)}
 	like := newTestServer(t, "127.0.0.1:0")
 	if err := like.store.Close(); err != nil {
@@ -58,6 +64,10 @@ func startReloads(t *testing.T, parts *recorder) *reloadTest {
 	parts.use(srv)
 	loaded := *like.cfg
 	srv.ReloadOn(rt.signals, &loaded, func() (*config.Config, error) { return (<-rt.files)() })
+	if srv.reload.slow != 10*time.Second {
+		t.Errorf("Expected a warning after 10 seconds, got %s", srv.reload.slow)
+	}
+	srv.reload.slow = slow
 
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
@@ -241,6 +251,62 @@ func TestReload_Blocked(t *testing.T) {
 	if strings.Contains(rt.log.String(), "third") {
 		t.Errorf("Expected no reload after the end:\n%s", rt.log)
 	}
+}
+
+// The log says so while reading a file takes long, once for each reload.
+func TestReload_Slow(t *testing.T) {
+	const long = "takes long"
+	rt := startSlowReloads(t, &recorder{}, 20*time.Millisecond)
+	release := make(chan struct{})
+	rt.files <- func() (*config.Config, error) { <-release; return nil, errors.New("late") }
+	rt.signals <- syscall.SIGHUP
+	rt.waitFor(t, func() bool { return strings.Contains(rt.log.String(), long) })
+	time.Sleep(60 * time.Millisecond)
+	if text := rt.log.String(); strings.Count(text, long) != 1 || strings.Contains(text, "late") {
+		t.Errorf("Expected one warning, got:\n%s", text)
+	}
+	close(release)
+	rt.waitFor(t, func() bool { return strings.Contains(rt.log.String(), "late") })
+
+	rt.reload(t, rt.changed(func(cfg *config.Config) { cfg.Pools[0].MaxRunners = 9 }))
+	rt.waitFor(t, func() bool { return rt.srv.poolMgr.Get(rt.srv.cfg.Pools[0].Name).Config.MaxRunners == 9 })
+}
+
+// The cleanup that runs already uses the new times.
+func TestReload_Retention(t *testing.T) {
+	rt := startReloads(t, &recorder{})
+	keep := func(days int) {
+		t.Helper()
+		rt.reload(t, rt.changed(func(cfg *config.Config) {
+			cfg.Logging.RunnerLogs.RetentionDays, cfg.Logging.JobHistory.RetentionDays = days, days
+		}))
+		rt.waitFor(t, func() bool { r := rt.srv.retention.Load(); return r != nil && r.JobHistory.RetentionDays == days })
+	}
+	keep(30)
+	defer rt.srv.startCleanup(t.Context(), 5*time.Millisecond)()
+	db := rt.srv.store.DB()
+	for _, days := range []int{10, 40} {
+		at := time.Now().AddDate(0, 0, -days)
+		if _, err := db.Exec("INSERT INTO jobs (github_job_id, pool_id, status, completed_at) VALUES (?, 'p1', 'completed', ?)", days, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO runner_logs (runner_id, message, timestamp) VALUES ('r1', 'text', ?)", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() (jobs, logs int) {
+		if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM jobs), (SELECT COUNT(*) FROM runner_logs)").Scan(&jobs, &logs); err != nil {
+			t.Fatal(err)
+		}
+		return jobs, logs
+	}
+	wantLeft := func(want int) {
+		t.Helper()
+		rt.waitFor(t, func() bool { jobs, logs := left(); return jobs == want && logs == want })
+	}
+	wantLeft(1) // Only those that are 40 days old are gone
+	keep(5)
+	wantLeft(0)
 }
 
 // A signal during the start waits until the server runs.

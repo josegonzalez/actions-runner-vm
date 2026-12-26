@@ -112,7 +112,7 @@ For a [few settings](configuration.md#reload-settings-without-a-restart), such a
 sudo systemctl reload arvm
 ```
 
-It only sends a signal, so look at the log for the result.
+It only sends a signal, so [look at the log](configuration.md#reload-settings-without-a-restart) for the result. With `log_level: warn` or `error`, no message means that it worked. In the first moments of a start, the signal ends arvm, and systemd starts it again.
 
 If you installed an earlier version of arvm, update the program and restart it before you copy the new service file, since older versions end at this signal. Then make systemd read the file:
 

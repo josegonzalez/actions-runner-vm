@@ -4,10 +4,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
@@ -293,12 +295,46 @@ var ErrUnsupportedFormat = errors.New("unsupported config format")
 // Load reads and parses a configuration file. Its extension gives the format.
 // If the file is in the user's config directory, data_dir defaults to the
 // user's data directory.
-func Load(path string) (*Config, error) {
+func Load(path string) (*Config, error) { return load(path, os.O_RDONLY) }
+
+// Reload is like Load, but refuses anything that is not a regular file. Reading a pipe
+// again would wait for someone to write to it.
+func Reload(path string) (*Config, error) { return load(path, os.O_RDONLY|syscall.O_NONBLOCK) }
+
+// maxFileSize is far above the size of any configuration. A large file would take a
+// lot of memory.
+const maxFileSize = 1 << 20
+
+// readFile reads a configuration file. With O_NONBLOCK in flags, it must be a regular one.
+func readFile(path string, flags int) ([]byte, error) {
+	f, err := os.OpenFile(path, flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if flags&syscall.O_NONBLOCK != 0 {
+		if info, err := f.Stat(); err != nil {
+			return nil, err
+		} else if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file, so it can only be read when arvm starts", path)
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFileSize {
+		return nil, fmt.Errorf("%s is larger than 1 MiB", path)
+	}
+	return data, nil
+}
+
+func load(path string, flags int) (*Config, error) {
 	if path == "" {
 		return nil, fmt.Errorf("config path is required")
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := readFile(path, flags)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
