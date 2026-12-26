@@ -100,9 +100,9 @@ func TestUser_WithoutCloning(t *testing.T) {
 			want       []string
 		}{
 			// The same as before there was a choice
-			{"root", config.RootUser, true, testSetup, []string{"docker", "install,9.9.9", "setup", "start"}},
-			{"runner", "runner", true, testSetup, []string{"docker,runner", "user,runner,nested", "install,9.9.9,,runner", "setup", "owner,runner," + dir, "start,,runner"}},
-			{"neither Docker nor a script", "ubuntu", false, "", []string{"user,ubuntu", "install,9.9.9,,ubuntu", "owner,ubuntu," + dir, "start,,ubuntu"}},
+			{"root", config.RootUser, true, testSetup, []string{"docker", "install,9.9.9", "setup", "start,,,,container"}},
+			{"runner", "runner", true, testSetup, []string{"docker,runner", "user,runner,nested", "install,9.9.9,,runner", "setup", "owner,runner," + dir, "start,,runner,,container"}},
+			{"neither Docker nor a script", "ubuntu", false, "", []string{"user,ubuntu", "install,9.9.9,,ubuntu", "owner,ubuntu," + dir, "start,,ubuntu,,container"}},
 		} {
 			t.Run(provider+" "+tc.name, func(t *testing.T) {
 				tt, id, commands := commandsOf(t, tc.user, provider, tc.nested, tc.setup, nil)
@@ -125,7 +125,7 @@ func TestUser_FailsWithoutCloning(t *testing.T) {
 		tt, id, commands := commandsOf(t, "runner", config.ProviderGitHub, false, "", map[string]*types.ExecResult{script: {ExitCode: 1, Stdout: "output", Stderr: "the reason"}})
 		tt.want(id, StateFailed, false)
 		tt.wantMessage(id, want)
-		if slices.Contains(commands, "start,,runner") {
+		if slices.ContainsFunc(commands, func(c string) bool { return strings.HasPrefix(c, "start") }) {
 			t.Errorf("Expected no start, got %q", commands)
 		}
 	}

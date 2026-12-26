@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"strings"
 	"time"
 
@@ -68,6 +69,29 @@ type jobResponse struct {
 	AssignedAt  time.Time `json:"assigned_at,omitzero"`
 	StartedAt   time.Time `json:"started_at,omitzero"`
 	CompletedAt time.Time `json:"completed_at,omitzero"`
+	Resources   resources `json:"resources,omitzero"`
+}
+
+// resources is what a job used. Each number is left out if it is not known.
+type resources struct {
+	CPUSeconds   *float64 `json:"cpu_seconds,omitempty"`
+	MemoryPeakMB *int64   `json:"memory_peak_mb,omitempty"`
+	DiskUsedMB   *int64   `json:"disk_used_mb,omitempty"`
+	DiskEndMB    *int64   `json:"disk_end_mb,omitempty"`
+}
+
+func newResources(u store.JobUsage) resources {
+	r := resources{
+		MemoryPeakMB: store.WholeMB(u.MemoryPeakBytes),
+		DiskUsedMB:   store.WholeMB(u.DiskUsedBytes),
+		DiskEndMB:    store.WholeMB(u.DiskEndBytes),
+	}
+	if u.CPUSeconds.Valid {
+		// Whole microseconds first, since 312.4 is a little more as a float
+		seconds := math.Ceil(math.Round(u.CPUSeconds.Float64*1e6)/1e5) / 10
+		r.CPUSeconds = &seconds
+	}
+	return r
 }
 
 func newJobResponse(j *store.Job, runURL string) jobResponse {
@@ -93,6 +117,7 @@ func newJobResponse(j *store.Job, runURL string) jobResponse {
 		AssignedAt:  j.AssignedAt.Time,
 		StartedAt:   j.StartedAt.Time,
 		CompletedAt: j.CompletedAt.Time,
+		Resources:   newResources(j.Usage),
 	}
 }
 

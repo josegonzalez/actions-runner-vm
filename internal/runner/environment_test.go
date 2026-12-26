@@ -124,7 +124,7 @@ func (st *startTest) asUser(t *testing.T, bin string) {
 		t.Fatal(err)
 	}
 	st.script = strings.ReplaceAll(st.script, `cd "$ARVM_HOME/gitea-runner"`, `cd "$ARVM_HOME"`)
-	st.args = []string{"start", "", "tester"}
+	st.args = []string{"start", "", "tester", "", "container"}
 }
 
 // Everyone on the host can see the arguments of processes in a container. The runner must
@@ -143,14 +143,25 @@ func TestStartScript_Arguments(t *testing.T) {
 					return path
 				}
 				calls, pids := filepath.Join(st.dir, "calls"), filepath.Join(st.dir, "pids")
+				measured := filepath.Join(st.dir, "measured")
 				for _, name := range []string{"nohup", "env", "sh", "setpriv"} {
 					path := filepath.Join(bin, name)
 					run := "exec '" + real(name) + `' "$@"`
 					if data, err := os.ReadFile(path); err == nil {
 						_, run, _ = strings.Cut(string(data), "\n")
 					}
-					writeScript(t, path, `echo "`+name+` $*" >>'`+calls+"'\necho $$ >>'"+pids+"'\n"+run)
+					writeScript(t, path, `echo "`+name+` $*" >>'`+calls+`'
+case "$*" in *arvm-usage*) ;; *) echo $$ >>'`+pids+`' ;; esac
+`+run)
 				}
+				// The script that measures the job is the only other process
+				const clean = "env -i PATH="
+				usageBin := t.TempDir()
+				writeScript(t, filepath.Join(usageBin, "bash"), "{ printf '%s\\n' \"$@\"; echo ==; /usr/bin/env; } >'"+measured+".new'; mv '"+measured+".new' '"+measured+"'")
+				if !strings.Contains(st.script, clean) {
+					t.Fatal("Expected that the measuring script starts without variables")
+				}
+				st.script = strings.Replace(st.script, clean, clean+usageBin+":", 1)
 				writeScript(t, filepath.Join(st.dir, st.runner), "echo $$ >>'"+pids+`'; /usr/bin/env -0 >variables; echo "home $HOME"; mv variables started`)
 				st.env = []string{"PATH=" + bin + ":/usr/bin:/bin:/usr/sbin"} // chown is there on a Mac
 				// Root must not start these
@@ -176,7 +187,30 @@ func TestStartScript_Arguments(t *testing.T) {
 				}
 				ids, err := os.ReadFile(pids)
 				if list := strings.Fields(string(ids)); err != nil || len(list) < 2 || len(slices.Compact(list)) != 1 {
-					t.Errorf("Expected a single process, got %q, %v", ids, err)
+					t.Fatalf("Expected a single process, got %q, %v", ids, err)
+				}
+				waitFor(t, func() bool { return exists(t, measured) })
+				data, err = os.ReadFile(measured)
+				if err != nil {
+					t.Fatal(err)
+				}
+				args, env, _ := strings.Cut(string(data), "\n==\n")
+				// It waits for the process of the runner
+				if want := "\narvm-usage\ncontainer\n" + strings.Fields(string(ids))[0]; !strings.Contains(args+"\n", want+"\n") {
+					t.Errorf("Expected %q in the arguments, got %q", want, args)
+				}
+				if strings.Contains(args, "s3cret") || slices.Contains(strings.Split(args, "\n"), "config") {
+					t.Errorf("Expected no values and no credentials in the arguments, got %q", args)
+				}
+				for line := range strings.Lines(env) {
+					switch name, _, _ := strings.Cut(line, "="); name {
+					case "PATH", "LC_ALL", "PWD", "SHLVL", "_":
+					default:
+						t.Errorf("Expected no other variables for the measuring script, got %q", line)
+					}
+				}
+				if strings.Contains(env, other) || !strings.Contains(env, "PATH="+usageBin) {
+					t.Errorf("Expected a PATH without the pool's, got %q", env)
 				}
 			})
 		}

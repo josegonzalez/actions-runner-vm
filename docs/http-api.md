@@ -292,7 +292,12 @@ If arvm listens on an address other than localhost and the mode is `none` or `op
   "queued_at": "2026-12-18T23:08:10Z",
   "assigned_at": "2026-12-18T23:08:11Z",
   "started_at": "2026-12-18T23:10:31Z",
-  "completed_at": "2026-12-18T23:14:02Z"
+  "completed_at": "2026-12-18T23:14:02Z",
+  "resources": {
+    "cpu_seconds": 312.4,
+    "memory_peak_mb": 2950,
+    "disk_used_mb": 4100
+  }
 }
 ```
 
@@ -312,10 +317,24 @@ If arvm listens on an address other than localhost and the mode is `none` or `op
 | `status` | `in_progress`, `completed`, or `unknown` if the runner is gone but arvm [got no message that the job is over](architecture.md#jobs-without-an-end). |
 | `result` | Result that the provider reported, such as `succeeded`. Left out until the job completes. |
 | `queued_at`, `assigned_at`, `started_at`, `completed_at` | When the job was queued, assigned to arvm, started and completed. Gitea jobs have no `assigned_at`. `started_at` is the time that the provider reports. If it reports none, it is the time when arvm got the message, and it is left out if arvm missed that message. Older versions always used the time of the message. |
+| `resources` | What the job used, see [below](#resources-of-a-job). |
 
 Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs. Jobs with the status `unknown` have no `result` and no `completed_at` either.
 
 `github_job_id` and `github_run_id` hold the IDs of the job's provider, whichever it is. Two providers can give different jobs the same ID, so use them together with `provider`.
+
+### Resources of a job
+
+`resources` has what a job used, to [choose the limits](backends.md#choose-limits) of its pool. arvm saves it when the job is over, and leaves out each number that it does not know, or all of `resources`, as for jobs of older versions.
+
+| Field | Description |
+|-------|-------------|
+| `cpu_seconds` | CPU time in seconds, rounded up to one decimal place. |
+| `memory_peak_mb` | The most memory in use at one time. |
+| `disk_used_mb` | The most disk space in use at one time, apart from what was in use when the runner started. Only for VMs. |
+| `disk_end_mb` | The same at the end of the job, instead of `disk_used_mb`. Only for Orbstack. |
+
+Memory and disk are in MB of 1024 KB, as in `memory_mb`, and rounded up. A job can change its own numbers, so do not rely on them for anything but choosing limits.
 
 ## Usage fields
 

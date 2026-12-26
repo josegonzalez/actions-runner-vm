@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -684,8 +685,9 @@ func TestCopyActions_Provisioning(t *testing.T) {
 					order = append(order, "start")
 					want := tc.args
 					if want == nil {
-						want = []string{"start", "", p.Instance.User}
+						want = []string{"start", "", p.Instance.User, ""}
 					}
+					want = append(want, jobusage.Kind(at.b.asBackend().Type()))
 					if !slices.Equal(e.cmd[3:], want) || !strings.HasPrefix(e.stdin, "secret\n") {
 						t.Errorf("Expected the arguments %q, got %q", want, e.cmd[3:])
 					}
@@ -774,7 +776,7 @@ func TestCopyActions_Cloning(t *testing.T) {
 			}
 			copied = append(copied, id)
 		case startScript:
-			started = append(started, id+" "+cmd[len(cmd)-1])
+			started = append(started, id+" "+cmd[6])
 		}
 		return nil
 	}

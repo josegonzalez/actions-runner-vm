@@ -67,6 +67,7 @@ func TestIntegrationVM(t *testing.T) {
 			backendtest.CheckRootFilesystem(t, b, spec)
 			backendtest.CheckNetworkLimit(t, "lxc", spec.Name)
 			backendtest.CheckDiskSpeed(t, b, spec.Name)
+			backendtest.CheckUsage(t, b, spec.Name, false)
 		},
 	})
 	backendtest.CheckDiskTooSmall(t, b, spec)

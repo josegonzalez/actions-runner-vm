@@ -405,6 +405,26 @@ func TestRunnerKeys(t *testing.T) {
 	}
 }
 
+func TestResources(t *testing.T) {
+	number := func(n int64) sql.NullInt64 { return sql.NullInt64{Int64: n, Valid: true} }
+	seconds := func(n float64) sql.NullFloat64 { return sql.NullFloat64{Float64: n, Valid: true} }
+	for _, tc := range []struct {
+		usage store.JobUsage
+		want  string
+	}{
+		{store.JobUsage{}, `{}`},
+		{store.JobUsage{CPUSeconds: seconds(312.41), MemoryPeakBytes: number(3092368588)}, `{"cpu_seconds":312.5,"memory_peak_mb":2950}`},
+		{store.JobUsage{CPUSeconds: seconds(312.4), DiskUsedBytes: number(4100 << 20)}, `{"cpu_seconds":312.4,"disk_used_mb":4100}`},
+		{store.JobUsage{CPUSeconds: seconds(8.3)}, `{"cpu_seconds":8.3}`}, // 8300000.000000001 as microseconds
+		{store.JobUsage{CPUSeconds: seconds(0), DiskEndBytes: number(0)}, `{"cpu_seconds":0,"disk_end_mb":0}`},
+	} {
+		got, err := json.Marshal(newResources(tc.usage))
+		if err != nil || string(got) != tc.want {
+			t.Errorf("Expected %s, got %s, %v", tc.want, got, err)
+		}
+	}
+}
+
 func TestJobKeys(t *testing.T) {
 	srv, s := setupTestServer(t)
 	defer s.Close()
@@ -428,8 +448,13 @@ func TestJobKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	usage := store.JobUsage{MemoryPeakBytes: sql.NullInt64{Int64: 1, Valid: true}}
+	if err := s.SetJobUsage("value", usage); err != nil {
+		t.Fatal(err)
+	}
+
 	want := [][]string{
-		{"assigned_at", "completed_at", "github_job_id", "github_run_id", "id", "job_name", "labels", "pool_id", "provider", "queued_at", "repository", "result", "runner_id", "started_at", "status", "workflow"},
+		{"assigned_at", "completed_at", "github_job_id", "github_run_id", "id", "job_name", "labels", "pool_id", "provider", "queued_at", "repository", "resources", "result", "runner_id", "started_at", "status", "workflow"},
 		{"github_job_id", "id", "pool_id", "provider", "queued_at", "status"},
 	}
 	if got := getKeys(t, srv, "/api/v1/jobs"); !reflect.DeepEqual(got, want) {

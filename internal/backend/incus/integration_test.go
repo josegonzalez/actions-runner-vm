@@ -82,6 +82,7 @@ func TestIntegrationContainer(t *testing.T) {
 			if got := backendtest.MustExec(t, b, spec.Name, "cat", "/sys/fs/cgroup/io.max"); !strings.Contains(got, "rbps=20000000 wbps=20000000") {
 				t.Errorf("Expected a limit of 20 MB/s, got %q", got)
 			}
+			backendtest.CheckUsage(t, b, spec.Name, false)
 
 			// Storage drivers limit containers with quotas, which df may not show
 			backendtest.MustExec(t, b, spec.Name, "fallocate", "-l", "1G", "/root/fits")
@@ -120,6 +121,7 @@ func TestIntegrationVM(t *testing.T) {
 			backendtest.CheckRootFilesystem(t, b, spec)
 			backendtest.CheckNetworkLimit(t, "incus", spec.Name)
 			backendtest.CheckDiskSpeed(t, b, spec.Name)
+			backendtest.CheckUsage(t, b, spec.Name, false)
 		},
 	})
 	backendtest.CheckDiskTooSmall(t, b, spec)

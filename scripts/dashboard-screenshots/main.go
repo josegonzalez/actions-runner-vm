@@ -112,15 +112,16 @@ func main() {
 		workflow, job, status string
 		result                string
 		age                   time.Duration
+		usage                 []int64 // CPU seconds, MB of memory and MB of disk
 	}
 	jobs := []js{
-		{41822931, "r-7f3a2c", "linux-large", "acme/api", "build", "test (ubuntu, go 1.25)", "in_progress", "", 13 * time.Minute},
-		{41822977, "r-91be04", "linux-large", "acme/api", "build", "integration", "in_progress", "", 8 * time.Minute},
-		{41823102, "r-0a8f55", "linux-small", "acme/web", "ci", "lint", "in_progress", "", 5 * time.Minute},
-		{41820455, "", "linux-small", "acme/web", "ci", "unit", "completed", "success", 47 * time.Minute},
-		{41819812, "", "linux-large", "acme/api", "release", "publish", "completed", "success", 2 * time.Hour},
-		{41818090, "", "linux-small", "acme/docs", "deploy", "build-site", "completed", "failure", 5 * time.Hour},
-		{41815533, "", "pi-arm64", "acme/firmware", "build", "arm64", "completed", "success", 9 * time.Hour},
+		{41822931, "r-7f3a2c", "linux-large", "acme/api", "build", "test (ubuntu, go 1.25)", "in_progress", "", 13 * time.Minute, nil},
+		{41822977, "r-91be04", "linux-large", "acme/api", "build", "integration", "in_progress", "", 8 * time.Minute, nil},
+		{41823102, "r-0a8f55", "linux-small", "acme/web", "ci", "lint", "in_progress", "", 5 * time.Minute, nil},
+		{41820455, "", "linux-small", "acme/web", "ci", "unit", "completed", "success", 47 * time.Minute, []int64{960, 2950, 4100}},
+		{41819812, "", "linux-large", "acme/api", "release", "publish", "completed", "success", 2 * time.Hour, []int64{2100, 6210, 8930}},
+		{41818090, "", "linux-small", "acme/docs", "deploy", "build-site", "completed", "failure", 5 * time.Hour, []int64{420, 1180, 640}},
+		{41815533, "", "pi-arm64", "acme/firmware", "build", "arm64", "completed", "success", 9 * time.Hour, []int64{1980, 3420, 5270}},
 	}
 	for _, x := range jobs {
 		q := now.Add(-x.age)
@@ -134,6 +135,12 @@ func main() {
 			j.Result = ns(x.result)
 		}
 		must(s.UpdateJob(j))
+		if x.usage != nil {
+			number := func(mb int64) sql.NullInt64 { return sql.NullInt64{Int64: mb << 20, Valid: true} }
+			_, err := s.DB().Exec("UPDATE jobs SET cpu_seconds = ?, memory_peak_bytes = ?, disk_end_bytes = ? WHERE id = ?",
+				x.usage[0], number(x.usage[1]), number(x.usage[2]), j.ID)
+			must(err)
+		}
 	}
 
 	// Older jobs, only for the usage

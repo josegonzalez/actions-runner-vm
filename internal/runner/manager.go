@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
@@ -820,11 +821,11 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	if m.jobLogDetails && p.Provider != config.ProviderGitea {
 		info = setupInfo(p.Name, b.Type(), p.Instance.Image)
 	}
-	startArgs := withUser(info, p.Instance.User)
+	actions := ""
 	if m.copyActions(limited, b, instance.ID, id, p) {
-		startArgs = append(startArgs, make([]string, 2-len(startArgs))...)
-		startArgs = append(startArgs, actionsPath)
+		actions = actionsPath
 	}
+	m.saveDiskStart(ctx, b, id, instance.ID)
 
 	// Register last, since GitHub expects the runner to connect soon after
 	register := func(ctx context.Context) (*types.JITConfig, error) { return jit(ctx, name) }
@@ -851,7 +852,8 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return err
 	}
 
-	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded, variables, startArgs...); err != nil {
+	args := startArgs(info, p.Instance.User, actions, b.Type())
+	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded, variables, args...); err != nil {
 		// Its output can contain the JIT config, which is forgotten if the runner
 		// has been deleted since
 		err = m.limitError(ctx, limited, installLimit, id, err, secrets...)
@@ -1175,7 +1177,8 @@ const runnerLogPath = "/var/log/arvm-runner.log"
 // The runner also starts if that file cannot be written. Its second argument is the user
 // that runs the runner, or root without one. Root opens the log first. If the first
 // argument is not empty, it is written to .setup_info, which the runner prints in the log of its
-// job. The runner starts without that too. The third one is for cachedActionsScript. It gets the variables of /etc/environment and
+// job. The runner starts without that too. The third one is for cachedActionsScript,
+// and the last one for the script that measures the job. It gets the variables of /etc/environment and
 // of its pool last, so that they do not change those of the script, and /opt/hostedtoolcache as its tool
 // cache unless something else was chosen, also with the runner's own .env file. It prefers the files of a migrated registration
 // to its new one, so those that an image has are deleted.
@@ -1206,15 +1209,22 @@ fi
   ARVM_VARIABLES+=(RUNNER_TOOL_CACHE=/opt/hostedtoolcache)
 fi
 (start_program ./run.sh) >"$RUNNER_LOG" 2>&1 </dev/null &
+` + jobusage.Start + jobusage.Worker + ` &
 `
 
-// startRunner runs a start script. variables are the lines of jobVariables, and args the
-// arguments of the script.
-func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig, variables string, args ...string) error {
-	cmd := []string{"bash", "-c", sw.start}
-	if len(args) > 0 {
-		cmd = append(append(cmd, "start"), args...)
+// startArgs returns the arguments of a start script. info is what GitHub's runner shows
+// about its setup, and actions the directory for cachedActionsScript, if there is one.
+func startArgs(info, user, actions string, t types.BackendType) []string {
+	if user == config.RootUser {
+		user = ""
 	}
+	return []string{info, user, actions, jobusage.Kind(t)}
+}
+
+// startRunner runs a start script. variables are the lines of jobVariables, and args are
+// from startArgs.
+func (m *Manager) startRunner(ctx context.Context, b types.Backend, instanceID string, sw software, jitConfig, variables string, args ...string) error {
+	cmd := append([]string{"bash", "-c", sw.start, "start"}, args...)
 	result, err := b.Exec(ctx, instanceID, cmd, startInput(jitConfig, variables))
 	if err != nil {
 		return fmt.Errorf("start script failed: %w", err)

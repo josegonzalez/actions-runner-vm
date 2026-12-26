@@ -43,6 +43,7 @@ case "$1" in
   stop) echo stopped >"$machines/$2" ;;
   rename) mv "$machines/$2" "$machines/$3" ;;
   delete) rm "$machines/$2" ;;
+  info) cat "$FAKE_ORB/info" ;;
   config|run|version) ;;
   *) exit 64 ;;
 esac
@@ -104,6 +105,34 @@ func TestOrbVariables(t *testing.T) {
 			t.Errorf("%s: expected only the short list of variables, got %q", name, names.FindAllString(got, -1))
 		}
 	}
+}
+
+func TestDiskUse(t *testing.T) {
+	o := newOrbTest(t, "m1")
+	if !o.b.MeasuresDisk() {
+		t.Error("Expected that it measures disks")
+	}
+	for answer, want := range map[string]int64{
+		`{"record": {"name": "m1"}, "disk_size": 435478528, "ip4": "192.168.139.64"}`: 435478528,
+		`{"disk_size": 0}`: 0, `{"record": {}}`: -1, `{"disk_size": -5}`: -1, `{"disk_size": "5"}`: -1, `none`: -1,
+	} {
+		o.write("info", answer)
+		size, err := o.b.DiskUse(t.Context(), "m1")
+		if want < 0 && err == nil || want >= 0 && (err != nil || size != want) {
+			t.Errorf("Expected %d for %s, got %d, %v", want, answer, size, err)
+		}
+	}
+	o.write("fail", "info")
+	if _, err := o.b.DiskUse(t.Context(), "m1"); err == nil || !strings.Contains(err.Error(), "cannot info") {
+		t.Errorf("Expected the error of orb, got %v", err)
+	}
+	o.write("fail", "")
+	o.write("calls", "")
+	o.write("info", `{"disk_size": 1}`)
+	if _, err := o.b.DiskUse(t.Context(), "m1"); err != nil {
+		t.Fatal(err)
+	}
+	o.want("info m1 -f json")
 }
 
 // orbTest is a backend that uses the fake orb command.

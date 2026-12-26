@@ -271,7 +271,7 @@ func TestEnding_Succeeded(t *testing.T) {
 			et.b.root = ""
 			et.b.instance.OnRead(func(context.Context) (*types.ExecResult, error) {
 				complete(et, "succeeded")
-				return &types.ExecResult{Stdout: "0 7 0 0 0 0 2\noutput\na\n"}, nil
+				return &types.ExecResult{Stdout: "0 7 0 0 0 0 2\n\noutput\na\n"}, nil
 			})
 			et.check()
 		}, false},
@@ -391,16 +391,16 @@ func TestEnding_ContentLikeSizes(t *testing.T) {
 func TestEnding_InvalidSizes(t *testing.T) {
 	big := strings.Repeat("a\n", maxDiagBytes)
 	for name, answer := range map[string]string{
-		"negative":           "0 7 1 0 -2 0 0\nhello",
-		"output too long":    fmt.Sprintf("0 %d 1 0 0 0 0\n%s", maxLogBytes+2, strings.Repeat("a\n", maxLogBytes/2+1)),
-		"log too long":       fmt.Sprintf("0 0 1 0 %d 0 0\n%s", len(big), big),
-		"other log too long": fmt.Sprintf("0 0 1 0 0 0 %d\n%s", len(big), big),
-		"too much":           "0 5 1 0 0 0 0\nhello and more",
-		"too little":         "0 50 1 0 0 0 0\nhello",
-		"overflow":           "0 9223372036854775807 1 0 9223372036854775807 0 7\nhello",
+		"negative":           "0 7 1 0 -2 0 0\n\nhello",
+		"output too long":    fmt.Sprintf("0 %d 1 0 0 0 0\n\n%s", maxLogBytes+2, strings.Repeat("a\n", maxLogBytes/2+1)),
+		"log too long":       fmt.Sprintf("0 0 1 0 %d 0 0\n\n%s", len(big), big),
+		"other log too long": fmt.Sprintf("0 0 1 0 0 0 %d\n\n%s", len(big), big),
+		"too much":           "0 5 1 0 0 0 0\n\nhello and more",
+		"too little":         "0 50 1 0 0 0 0\n\nhello",
+		"overflow":           "0 9223372036854775807 1 0 9223372036854775807 0 7\n\nhello",
 		"no number":          "0 5 0 x 0 0 0\nhello",
-		"too few":            "0 5 1\nhello",
-		"too many":           "0 5 1 0 0 0 0 0\nhello",
+		"too few":            "0 5 1\n\nhello",
+		"too many":           "0 5 1 0 0 0 0 0\n\nhello",
 		"empty":              "",
 	} {
 		t.Run(name, func(t *testing.T) {
