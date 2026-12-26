@@ -32,7 +32,10 @@ chmod 0700 "$DIR/setup"
 // variables of the user that runs the jobs come last, so that nothing replaces them.
 // The tool cache is looked up with sh, since bash runs the file in BASH_ENV first.
 // Directories in PATH are only added, since an image can have more than its file.
-const environmentScript = `read_environment() {
+const environmentScript = `find_tool_cache() {
+  ARVM_TOOL_CACHE="$(env "${ARVM_VARIABLES[@]}" sh -c 'printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}"')"
+}
+read_environment() {
   local LINE NAME VALUE DIR FILE_PATH MISSING
   ARVM_VARIABLES=()
   if [ -f /etc/environment ] && [ -r /etc/environment ]; then
@@ -59,7 +62,7 @@ const environmentScript = `read_environment() {
     case ":$PATH:$MISSING" in *":$DIR:"*) ;; *) MISSING+="$DIR:" ;; esac
   done
   if [ -n "$MISSING" ]; then ARVM_VARIABLES+=("PATH=$MISSING$PATH"); fi
-  ARVM_TOOL_CACHE="$(env "${ARVM_VARIABLES[@]}" sh -c 'printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}"')"
+  find_tool_cache
 }
 # The runner's user gets the tool cache if it does not exist yet
 make_tool_cache() {

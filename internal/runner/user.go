@@ -127,8 +127,9 @@ fi
 // them. Files of root in the home are from an image or a setup script. The second argument
 // is the runner's directory in the home. A link in place of a directory can point to
 // anything, so its target must already be the user's. In the target of the runner's
-// directory, the user only gets what changed since userScript wrote its file for sudo,
-// which is what arvm and the setup script wrote. The rest can belong to something else.
+// directory, the user only gets what was written or changed since userScript wrote its file
+// for sudo, by arvm, the setup script or anything else. The rest can belong to something
+// else, so the script fails if the user cannot write to a directory that jobs need.
 const ownerScript = `#!/bin/bash
 set -e
 ` + findUserScript + `
@@ -152,6 +153,17 @@ fi
 # Jobs can also use a tool cache in which they cannot write, if the image chooses it
 CHECKED=("$ARVM_HOME" "$ARVM_HOME/$2")
 cd "$ARVM_HOME/$2"
+if [ "$2" = actions-runner ]; then
+  CHECKED+=("$ARVM_HOME/$2/_diag" "$ARVM_HOME/$2/_work")
+  # GitHub's runner replaces its variables with those in this file
+  if [ -f .env ]; then
+    while IFS= read -r LINE || [ -n "$LINE" ]; do
+      LINE="${LINE%$'\r'}"
+      case "$LINE" in RUNNER_TOOL_CACHE=* | RUNNER_TOOLSDIRECTORY=* | AGENT_TOOLSDIRECTORY=*) ARVM_VARIABLES+=("$LINE") ;; esac
+    done <.env
+    find_tool_cache
+  fi
+fi
 case "${ARVM_TOOL_CACHE%/}" in
   /opt/hostedtoolcache) CHECKED+=(/opt/hostedtoolcache) ;;
   "") [ "$2" = actions-runner ] && own_tool_cache || CHECKED+=(/opt/hostedtoolcache) ;;
