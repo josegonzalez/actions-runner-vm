@@ -165,7 +165,10 @@ if [ "$2" = actions-runner ]; then
   fi
 fi
 case "${ARVM_TOOL_CACHE%/}" in
-  /opt/hostedtoolcache) CHECKED+=(/opt/hostedtoolcache) ;;
+  /opt/hostedtoolcache)
+    make_tool_cache || true # The error follows below
+    CHECKED+=(/opt/hostedtoolcache)
+    ;;
   "") [ "$2" = actions-runner ] && own_tool_cache || CHECKED+=(/opt/hostedtoolcache) ;;
 esac
 for DIR in "${CHECKED[@]}"; do
@@ -175,6 +178,11 @@ for DIR in "${CHECKED[@]}"; do
   echo "$1 cannot write to $DIR$LINK, which belongs to $(stat -L -c '%U (ID %u)' "$DIR"). Give it to $1 in the image, or set instance.user to root" >&2
   exit 1
 done
+# The runners create the tool cache at the start of each job, which fails without it
+if [ -n "$ARVM_TOOL_CACHE" ] && ! OUTPUT="$("${ARVM_RUN[@]}" mkdir -p -- "$ARVM_TOOL_CACHE" 2>&1)"; then
+  echo "$1 cannot create the tool cache $ARVM_TOOL_CACHE: $OUTPUT. Create it in the image and give it to $1, or set instance.user to root" >&2
+  exit 1
+fi
 `
 
 // withUser returns the arguments of a script for its first optional one and the user that

@@ -243,10 +243,12 @@ The runner and its jobs get the variables in the instance's `/etc/environment`, 
 Actions such as `actions/setup-node` look for tools in the tool cache. It is `/opt/hostedtoolcache`, as on GitHub's own runners, and arvm creates it if necessary. A tool has the directory `<tool>/<version>/<architecture>` there, with an empty file `<architecture>.complete` next to it. Three things choose another directory:
 
 - One of the variables `RUNNER_TOOL_CACHE`, `RUNNER_TOOLSDIRECTORY` and `AGENT_TOOLSDIRECTORY`, in this order.
-- One of them in the file `.env` in the runner's directory.
+- One of them in the file `.env` in the runner's directory. It replaces the variable of the instance with the same name.
 - An existing `_work/_tool` in the runner's directory, which the runner then uses.
 
 Gitea's runner works in the same way, but only the variables choose another directory.
+
+If the chosen directory does not exist, the user that runs jobs must be able to create it, since runners do that for each job. Otherwise the runner fails with an error that says so. arvm creates `/opt/hostedtoolcache` itself, also if one of the variables names it.
 
 ## The user that runs jobs
 
@@ -304,6 +306,7 @@ Runners now fail with these images:
 - Images whose user `runner` has an ID below 1000, as `useradd --system` creates it, or a home that is not directly below `/home`.
 - Images with Docker but without a group `docker`, with `nested: true`.
 - Images in which the home of the user, the runner's directory in it or `/opt/hostedtoolcache` belongs to another normal user, so that the user cannot write there. The same applies to `_diag` and `_work` if the runner's directory or one of them is a link. `/opt/hostedtoolcache` does not matter if the image [chooses another tool cache](#variables-and-the-tool-cache).
+- Images that choose a tool cache that does not exist and that the user cannot create.
 
 ## Orbstack
 
