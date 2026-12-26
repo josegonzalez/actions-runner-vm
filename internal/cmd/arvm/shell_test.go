@@ -13,6 +13,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
@@ -129,7 +130,7 @@ func TestShell_Runner(t *testing.T) {
 			t.Errorf("Unexpected answer %q, %v", out, err)
 		}
 	}
-	want := append([]string{"docker", "exec", "-it", "machine"}, openShell...)
+	want := append([]string{"docker", "exec", "-it", "machine"}, shell.Open...)
 	if len(st.started) != 2 || !slices.Equal(st.started[0], want) || !slices.Equal(st.started[1], want) {
 		t.Errorf("Expected %q twice, got %q", want, st.started)
 	}

@@ -52,9 +52,6 @@ func init() {
 	shellCmd.Flags().BoolVar(&shellPrint, "print", false, "print the command for a shell instead of running it")
 }
 
-// openShell runs in the machine without a command.
-var openShell = []string{"sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash; exec sh"}
-
 // shellStates are the states in which a runner's machine can be used.
 var shellStates = map[runner.State]bool{
 	runner.StateProvisioning: true,
@@ -77,7 +74,7 @@ func runShell(cmd *cobra.Command, args []string) error {
 
 	command, terminal := args[1:], hasTerminal()
 	if len(command) == 0 {
-		command = openShell
+		command = shell.Open
 		// Who prints the command for a shell opens that later, with a terminal
 		terminal = terminal || shellPrint
 	}

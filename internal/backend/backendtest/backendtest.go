@@ -197,6 +197,13 @@ func Status(t *testing.T, b types.Backend, id string) types.InstanceStatus {
 // checkCommand runs the command that a person uses, with and without a terminal.
 func checkCommand(t *testing.T, b types.Backend, name string) {
 	t.Helper()
+	// Without an open input, script would send the end of a file, which a terminal shows
+	input, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = input.Close(); _ = writer.Close() }()
+
 	inInstance := []string{"sh", "-c", `[ -t 0 ] && echo terminal; printf '<%s>' "$@"; id -u; exit 3`, "sh", "it's a", "$HOME", "-x"}
 	for terminal, want := range map[bool]string{false: "<it's a><$HOME><-x>0", true: "terminal\n<it's a><$HOME><-x>0"} {
 		words, err := b.Command(name, inInstance, terminal)
@@ -208,7 +215,9 @@ func checkCommand(t *testing.T, b types.Backend, name string) {
 			words = []string{"script", "-qec", shell.Join(words...), "/dev/null"}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		output, err := exec.CommandContext(ctx, words[0], words[1:]...).Output()
+		cmd := exec.CommandContext(ctx, words[0], words[1:]...)
+		cmd.Stdin = input
+		output, err := cmd.Output()
 		cancel()
 		var exit *exec.ExitError
 		got := strings.TrimSpace(strings.ReplaceAll(string(output), "\r\n", "\n"))
