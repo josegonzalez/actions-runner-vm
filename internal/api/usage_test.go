@@ -62,9 +62,6 @@ func TestDashboardUsage(t *testing.T) {
 	}
 	check("/usage", []string{"There are no jobs.", "arvm has no older ones", "Usage</a>"}, []string{note})
 
-	if err := s.SetSetting("job_history_since", time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339)); err != nil {
-		t.Fatal(err)
-	}
 	long := "o/" + strings.Repeat("a", 100)
 	addUsedJob(t, s, long, "test-pool", 90*time.Second)
 	addUsedJob(t, s, "o/<b>", "gone", time.Second)

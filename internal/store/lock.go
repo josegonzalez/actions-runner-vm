@@ -111,7 +111,7 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 	if err := s.markJobsWithoutRunner(); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
-	if _, err := s.JobHistorySince(); err != nil {
+	if err := s.startJobHistory(); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	return s, nil

@@ -16,38 +16,72 @@ const settingJobHistorySince = "job_history_since"
 const maxJobTime = 100 * 24 * time.Hour
 
 // JobHistorySince returns the time since when the database has all jobs that ended. Older
-// ones were deleted, or arvm did not run yet. It saves the time if that did not happen yet.
+// ones were deleted, or arvm did not run yet.
 func (s *Store) JobHistorySince() (time.Time, error) {
 	now := time.Now()
-	value, found, err := s.GetSetting(settingJobHistorySince)
-	if err == nil && found {
-		var since time.Time
-		// The clock was wrong if the time is in the future
-		if since, err = time.Parse(time.RFC3339Nano, value); err == nil && !since.After(now) {
-			return since, nil
-		}
+	since, found, err := s.savedJobHistory()
+	// A saved time in the future says that the clock is wrong, or was. It stays, since it is
+	// right again once a clock that is behind is corrected
+	if err != nil || found && !since.After(now) {
+		return since, err
 	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to load the start of the job history: %w", err)
+	since, found, err = s.firstJobEnd()
+	if err != nil || found && !since.After(now) {
+		return since, err
 	}
-
-	// Older versions did not save it. Nothing says how long they kept jobs, so only the
-	// time since the first one is sure
-	var first sql.NullString
-	if err := s.db.QueryRow(`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MIN(julianday(completed_at))) FROM jobs`).Scan(&first); err != nil {
-		return time.Time{}, fmt.Errorf("failed to find the first job: %w", err)
-	}
-	since, err := time.Parse(time.RFC3339Nano, first.String)
-	if err != nil || since.After(now) {
-		since = now
-	}
-	return since, s.saveJobHistory(since)
+	return now, nil
 }
 
-// shortenJobHistory saves that jobs from before the cutoff are deleted.
+func (s *Store) savedJobHistory() (since time.Time, found bool, err error) {
+	value, found, err := s.GetSetting(settingJobHistorySince)
+	if err == nil && found {
+		since, err = time.Parse(time.RFC3339Nano, value)
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to load the start of the job history: %w", err)
+	}
+	return since, found, nil
+}
+
+func (s *Store) firstJobEnd() (end time.Time, found bool, err error) {
+	var first sql.NullString
+	if err := s.db.QueryRow(`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', MIN(julianday(completed_at))) FROM jobs`).Scan(&first); err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to find the first job: %w", err)
+	}
+	end, err = time.Parse(time.RFC3339Nano, first.String)
+	return end, err == nil, nil
+}
+
+// startJobHistory saves since when the database has all jobs, if it is not saved yet.
+func (s *Store) startJobHistory() error {
+	_, found, err := s.GetSetting(settingJobHistorySince)
+	if err != nil {
+		return fmt.Errorf("failed to load the start of the job history: %w", err)
+	}
+	if found {
+		return nil
+	}
+	// Older versions did not save it. Nothing says how long they kept jobs, so only the
+	// time since the first one is sure, also if the clock is behind now
+	since, found, err := s.firstJobEnd()
+	if err != nil {
+		return err
+	}
+	if !found {
+		since = time.Now()
+	}
+	return s.saveJobHistory(since)
+}
+
+// shortenJobHistory saves that jobs from before the cutoff are deleted. It never makes the
+// saved time earlier, whatever the clock says.
 func (s *Store) shortenJobHistory(cutoff time.Time) error {
 	// If the saved time cannot be read, the cutoff replaces it
-	if since, err := s.JobHistorySince(); err == nil && !since.Before(cutoff) {
+	since, found, err := s.savedJobHistory()
+	if err == nil && !found {
+		since, err = s.JobHistorySince()
+	}
+	if err == nil && !since.Before(cutoff) {
 		return nil
 	}
 	return s.saveJobHistory(cutoff)

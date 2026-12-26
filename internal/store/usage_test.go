@@ -122,22 +122,40 @@ func TestJobHistorySince(t *testing.T) {
 	cleanup(s, 30)
 	check(s, "after a raised retention", now.AddDate(0, 0, -15))
 
-	// The clock was ahead when the time was saved
-	future := now.AddDate(3, 0, 0).UTC().Format(time.RFC3339Nano)
-	if err := s.SetSetting(settingJobHistorySince, future); err != nil {
+	// A saved time in the future does not count, but nothing replaces it. For the store, it
+	// is the same whether the clock was ahead then or is behind now
+	set := func(at time.Time) string {
+		t.Helper()
+		value := at.UTC().Format(time.RFC3339Nano)
+		if err := s.SetSetting(settingJobHistorySince, value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	future := set(now.AddDate(3, 0, 0))
+	check(s, "saved in the future", now.AddDate(0, 0, -10))
+	_ = s.Close()
+	s = open()
+	cleanup(s, 15)
+	cleanup(s, 5) // Deletes the job
+	check(s, "saved in the future, without jobs", now)
+	if saved, _, _ := s.GetSetting(settingJobHistorySince); saved != future {
+		t.Errorf("Expected the saved time to stay %s, got %s", future, saved)
+	}
+	set(now.AddDate(0, 0, -20))
+	check(s, "right again", now.AddDate(0, 0, -20))
+
+	// An older version with jobs, started while the clock is behind
+	mustExec(t, s, `INSERT INTO jobs (github_job_id, pool_id, status, completed_at) VALUES (1, 'p', 'completed', ?)`, now.AddDate(3, 0, 0))
+	if err := s.DeleteSetting(settingJobHistorySince); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
 	s = open()
-	if saved, _, _ := s.GetSetting(settingJobHistorySince); saved == future {
-		t.Error("Expected a new time to be saved")
-	}
-	check(s, "saved in the future", now.AddDate(0, 0, -10))
-	mustExec(t, s, `UPDATE jobs SET completed_at = ?`, now.AddDate(3, 0, 0))
-	if err := s.DeleteSetting(settingJobHistorySince); err != nil {
-		t.Fatal(err)
-	}
 	check(s, "first job in the future", now)
+	if saved, _, _ := s.GetSetting(settingJobHistorySince); saved < now.AddDate(2, 0, 0).Format(time.RFC3339Nano) {
+		t.Errorf("Expected the end of the first job to be saved, got %s", saved)
+	}
 
 	if err := s.SetSetting(settingJobHistorySince, "bad"); err != nil {
 		t.Fatal(err)
