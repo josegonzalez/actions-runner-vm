@@ -106,9 +106,15 @@ Keep `&&` between the first two commands, so that arvm is not stopped if waiting
 
 arvm stays paused after the restart until you resume it. If the service starts with the host, `resume` is enough. Otherwise, start it first. Stopping the service does not wait for jobs by itself.
 
-arvm reads its configuration only at startup. `systemctl reload` is not supported: it returns an error and leaves the server running.
+For a [few settings](configuration.md#reload-settings-without-a-restart), such as `log_level` and `max_runners`, a reload is enough:
 
-If you installed an earlier version of the service file, a reload still stops the server. Copy the new file and make systemd read it:
+```bash
+sudo systemctl reload arvm
+```
+
+It only sends a signal, so [look at the log](configuration.md#reload-settings-without-a-restart) for the result. With `log_level: warn` or `error`, no message means that it worked. In the first moments of a start, the signal ends arvm, and systemd starts it again.
+
+If you installed an earlier version of arvm, update the program and restart it before you copy the new service file, since older versions end at this signal. Then make systemd read the file:
 
 ```bash
 sudo cp configs/systemd/arvm.service /etc/systemd/system/

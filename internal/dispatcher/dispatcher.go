@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -26,7 +27,7 @@ type Demand struct {
 
 // Dispatcher creates the runners that groups of pools need.
 type Dispatcher struct {
-	maxRunners    int
+	maxRunners    atomic.Int64
 	runnerCreator RunnerCreator
 	poolMgr       *pool.Manager
 	log           *logging.Logger
@@ -37,14 +38,19 @@ type Dispatcher struct {
 
 // New creates a new dispatcher. maxRunners caps active runners across all pools.
 func New(maxRunners int, runnerCreator RunnerCreator, poolMgr *pool.Manager, log *logging.Logger) *Dispatcher {
-	return &Dispatcher{
-		maxRunners:    maxRunners,
+	d := &Dispatcher{
 		runnerCreator: runnerCreator,
 		poolMgr:       poolMgr,
 		log:           log,
 		demand:        make(map[string]Demand),
 	}
+	d.SetMaxRunners(maxRunners)
+	return d
 }
+
+// SetMaxRunners changes the limit of active runners across all pools. Runners above it
+// stay.
+func (d *Dispatcher) SetMaxRunners(maxRunners int) { d.maxRunners.Store(int64(maxRunners)) }
 
 // Capacity returns how many jobs a group can run at once, which is 0 while arvm is
 // paused. It excludes disabled pools, free places on backends that do not work and
@@ -74,7 +80,7 @@ func (d *Dispatcher) Capacity(g pool.Group) (int, error) {
 		active += count
 	}
 
-	return max(0, min(limit, active+d.maxRunners-total)), nil
+	return max(0, min(limit, active+int(d.maxRunners.Load())-total)), nil
 }
 
 // Converge records a group's demand and creates the runners missing to meet it
@@ -132,7 +138,7 @@ func (d *Dispatcher) selectPool(pools []config.PoolConfig) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to count active runners: %w", err)
 	}
-	if total >= d.maxRunners {
+	if total >= int(d.maxRunners.Load()) {
 		return "", nil
 	}
 

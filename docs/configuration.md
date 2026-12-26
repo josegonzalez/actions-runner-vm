@@ -1,8 +1,8 @@
 # Configuration
 
-arvm reads one file. Its extension selects the format: `.yaml`, `.yml`, `.toml` or `.json`. The setting names are the same in all three formats, and these docs use YAML.
+arvm reads one file of at most 1 MiB. Its extension selects the format: `.yaml`, `.yml`, `.toml` or `.json`. The setting names are the same in all three formats, and these docs use YAML.
 
-arvm reads the file once, at startup, so restart it after a change. It refuses to start if the file has a mistake, such as an unknown setting. Check a file before you use it:
+arvm reads the file at startup, so restart it after a change. It can also [reload a few settings](#reload-settings-without-a-restart) while it runs. It refuses to start if the file has a mistake, such as an unknown setting. Check a file before you use it:
 
 ```bash
 arvmctl config validate config.yaml
@@ -51,6 +51,33 @@ pools:
     instance:
       image: ubuntu:24.04
 ```
+
+## Reload settings without a restart
+
+`arvm serve` reads its file again when it gets the signal `SIGHUP`. With the [service](systemd.md):
+
+```bash
+sudo arvmctl config validate /etc/arvm/config.yaml
+sudo systemctl reload arvm
+journalctl -u arvm -n 20
+```
+
+Without it, send the signal with `kill -HUP` and the process ID of arvm. These settings can be reloaded:
+
+| Section | Settings | Applies |
+|---------|----------|---------|
+| `global` | `log_level` | At once |
+| `global` | `max_concurrent_runners` | Within about 10 seconds, for new runners |
+| `pools` | `max_runners`, `min_runners` | Within about 10 seconds, for new runners |
+| `logging` | `retention_days` of `runner_logs` and `job_history` | At the next cleanup, once an hour |
+
+- **All or nothing:** if the file has a mistake, or if any other setting changed too, nothing changes. The log says why, and names the settings that need a restart. Adding, removing or renaming a pool or a backend needs one too.
+- **Check the log:** `systemctl reload` only sends the signal, so it also reports success if arvm refuses the file. The log has each changed setting with its old and new value if `log_level` is `info` or lower, before or after the reload. With `warn` or `error` both times, no message means that it worked, since these levels still log a refused file. `fatal` logs neither.
+- **The file** must be a regular one, or a link to one. If arvm was started with a pipe, it refuses to reload. If reading takes longer than 10 seconds, for example since a network folder does not answer, the log says so, and no other reload starts before that ends.
+- **Lower limits** stop no job and delete no runner. Runners above them stay until they have had a job, or until you delete them.
+- **Pools that a command disabled** stay disabled, and a [pause](command-reference.md#pause) goes on.
+- **Other files** that the configuration names, such as the private key, certificates or the Gitea token, are not read again and need a restart. `user_data` and `setup_script` need neither, since arvm reads them for each runner or base.
+- **In a terminal,** this signal means that the terminal was closed, so arvm shuts down instead. With `nohup`, it ignores the signal.
 
 ## Editor support
 

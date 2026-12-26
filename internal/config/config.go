@@ -4,10 +4,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
@@ -15,7 +17,9 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
-// Config represents the complete application configuration.
+// Config represents the complete application configuration. The tag reload:"true" marks
+// the settings that a running server can change, see Compare. Server.Reload must apply
+// each of them.
 type Config struct {
 	// Limits and settings for the whole server
 	Global GlobalConfig `yaml:"global" toml:"global" json:"global"`
@@ -46,13 +50,13 @@ type Config struct {
 // GlobalConfig contains global settings.
 type GlobalConfig struct {
 	// The least severe messages to log
-	LogLevel string `yaml:"log_level" toml:"log_level" json:"log_level" jsonschema:"enum=trace,enum=debug,enum=info,enum=warn,enum=warning,enum=error,enum=fatal,default=info"`
+	LogLevel string `yaml:"log_level" toml:"log_level" json:"log_level" jsonschema:"enum=trace,enum=debug,enum=info,enum=warn,enum=warning,enum=error,enum=fatal,default=info" reload:"true"`
 	// Where arvm keeps its state. Defaults to $XDG_DATA_HOME/arvm or
 	// ~/.local/share/arvm if the configuration file is in the user's config
 	// directory, and to /var/lib/arvm otherwise
 	DataDir string `yaml:"data_dir" toml:"data_dir" json:"data_dir"`
 	// Maximum runners across all pools
-	MaxConcurrentRunners int `yaml:"max_concurrent_runners" toml:"max_concurrent_runners" json:"max_concurrent_runners" jsonschema:"minimum=0,default=50"`
+	MaxConcurrentRunners int `yaml:"max_concurrent_runners" toml:"max_concurrent_runners" json:"max_concurrent_runners" jsonschema:"minimum=0,default=50" reload:"true"`
 	// How many runners are provisioned at once
 	DispatchConcurrency int `yaml:"dispatch_concurrency" toml:"dispatch_concurrency" json:"dispatch_concurrency" jsonschema:"minimum=0,default=50"`
 	// The Actions runner version to install, such as 2.339.1. Defaults to the
@@ -151,9 +155,9 @@ type PoolConfig struct {
 	// What each instance looks like
 	Instance InstanceConfig `yaml:"instance" toml:"instance" json:"instance" jsonschema:"required"`
 	// Maximum runners in the pool
-	MaxRunners int `yaml:"max_runners" toml:"max_runners" json:"max_runners" jsonschema:"minimum=0,default=10"`
+	MaxRunners int `yaml:"max_runners" toml:"max_runners" json:"max_runners" jsonschema:"minimum=0,default=10" reload:"true"`
 	// Runners kept waiting for a job. They count towards max_runners
-	MinRunners int `yaml:"min_runners" toml:"min_runners" json:"min_runners" jsonschema:"minimum=0,default=0"`
+	MinRunners int `yaml:"min_runners" toml:"min_runners" json:"min_runners" jsonschema:"minimum=0,default=0" reload:"true"`
 	// Has no effect other than a warning at startup unless it is true. Runners
 	// are always deleted after one job
 	Ephemeral bool `yaml:"ephemeral" toml:"ephemeral" json:"ephemeral" jsonschema:"default=false"`
@@ -277,7 +281,7 @@ type LoggingConfig struct {
 // RetentionConfig defines retention settings.
 type RetentionConfig struct {
 	// Days to keep them
-	RetentionDays int `yaml:"retention_days" toml:"retention_days" json:"retention_days" jsonschema:"minimum=0"`
+	RetentionDays int `yaml:"retention_days" toml:"retention_days" json:"retention_days" jsonschema:"minimum=0" reload:"true"`
 }
 
 // ErrUnsupportedFormat is returned for a configuration format other than
@@ -291,12 +295,46 @@ var ErrUnsupportedFormat = errors.New("unsupported config format")
 // Load reads and parses a configuration file. Its extension gives the format.
 // If the file is in the user's config directory, data_dir defaults to the
 // user's data directory.
-func Load(path string) (*Config, error) {
+func Load(path string) (*Config, error) { return load(path, os.O_RDONLY) }
+
+// Reload is like Load, but refuses anything that is not a regular file. Reading a pipe
+// again would wait for someone to write to it.
+func Reload(path string) (*Config, error) { return load(path, os.O_RDONLY|syscall.O_NONBLOCK) }
+
+// maxFileSize is far above the size of any configuration. A large file would take a
+// lot of memory.
+const maxFileSize = 1 << 20
+
+// readFile reads a configuration file. With O_NONBLOCK in flags, it must be a regular one.
+func readFile(path string, flags int) ([]byte, error) {
+	f, err := os.OpenFile(path, flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if flags&syscall.O_NONBLOCK != 0 {
+		if info, err := f.Stat(); err != nil {
+			return nil, err
+		} else if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file, so it can only be read when arvm starts", path)
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFileSize {
+		return nil, fmt.Errorf("%s is larger than 1 MiB", path)
+	}
+	return data, nil
+}
+
+func load(path string, flags int) (*Config, error) {
 	if path == "" {
 		return nil, fmt.Errorf("config path is required")
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := readFile(path, flags)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}

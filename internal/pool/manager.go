@@ -233,6 +233,18 @@ func (m *Manager) Get(name string) *Pool {
 	return &pool
 }
 
+// SetLimits changes how many runners the pools have to those in pools. It leaves other
+// settings and unknown pools as they are, and removes no runner.
+func (m *Manager) SetLimits(pools []config.PoolConfig) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cfg := range pools {
+		if p := m.pools[cfg.Name]; p != nil {
+			p.Config.MaxRunners, p.Config.MinRunners = cfg.MaxRunners, cfg.MinRunners
+		}
+	}
+}
+
 // List returns all pool names.
 func (m *Manager) List() []string {
 	m.mu.RLock()

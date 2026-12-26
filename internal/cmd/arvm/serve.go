@@ -15,6 +15,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/server"
 	"github.com/josegonzalez/actions-runner-vm/internal/shell"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -30,10 +31,23 @@ func init() {
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
-	cfg, log, err := serveConfig(cmd)
+	// First, since this signal ends the program until then. It has a channel of its own,
+	// so that it cannot take the place of one that stops arvm. If it is ignored, for
+	// example with nohup, it stays so
+	hangup, stopSignals := make(chan os.Signal, 1), []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		if stdinIsTerminal() {
+			stopSignals = append(stopSignals, syscall.SIGHUP) // The terminal was closed
+		} else {
+			signal.Notify(hangup, syscall.SIGHUP)
+		}
+	}
+
+	started, err := serveConfig(cmd)
 	if err != nil {
 		return err
 	}
+	cfg, log := started.cfg, started.log
 
 	// Create context with cancellation
 	ctx, cancel := context.WithCancel(context.Background())
@@ -41,7 +55,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Handle shutdown signals
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sigCh, stopSignals...)
 
 	// Create the user's data directory, if the configuration defaults to it
 	if err := cfg.CreateDataDir(); err != nil {
@@ -53,6 +67,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create server: %w", err)
 	}
+
+	srv.ReloadOn(hangup, started.loaded, func() (*config.Config, error) { return readConfig(started.path) })
 
 	// Start server in goroutine
 	errCh := make(chan error, 1)
@@ -79,22 +95,46 @@ func runServe(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// stdinIsTerminal can be replaced in tests.
+var stdinIsTerminal = func() bool { return isatty.IsTerminal(os.Stdin.Fd()) }
+
+// readConfig reads the configuration again, and checks it as for the start.
+func readConfig(path string) (*config.Config, error) {
+	cfg, err := config.Reload(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load config: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	return cfg, nil
+}
+
+// serveSetup is what the server starts with.
+type serveSetup struct {
+	cfg    *config.Config
+	loaded *config.Config // As it is in the file, without the mode of setAuthMode
+	path   string         // Of the file
+	log    *logging.Logger
+}
+
 // serveConfig returns the configuration of the server and its logger.
-func serveConfig(cmd *cobra.Command) (*config.Config, *logging.Logger, error) {
+func serveConfig(cmd *cobra.Command) (*serveSetup, error) {
 	cfg, path, err := loadConfig(cmd)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// The errors from here on are not about how the command is used
 	cmd.SilenceUsage = true
 	if err := cfg.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("invalid config: %w", err)
+		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
 	log := logging.New(cfg.Global.LogLevel)
 	log.Info().Str("config", path).Msg("Starting arvm server")
+	loaded := *cfg
 	setAuthMode(cfg, path, serveOS, log)
-	return cfg, log, nil
+	return &serveSetup{cfg, &loaded, path, log}, nil
 }
 
 // serveOS can be replaced in tests.
