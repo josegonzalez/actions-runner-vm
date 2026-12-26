@@ -56,6 +56,9 @@ func startSlowReloads(t *testing.T, parts *recorder, slow time.Duration) *reload
 		t.Fatal(err)
 	}
 	like.cfg.Global.LogLevel = "info"
+	// As in a configuration that was loaded. With 0 days, the first cleanup, which can be
+	// late, would delete all that a test adds
+	like.cfg.Logging.RunnerLogs.RetentionDays, like.cfg.Logging.JobHistory.RetentionDays = 30, 30
 	srv, err := New(like.cfg, logging.NewWithOutput("info", rt.log))
 	if err != nil {
 		t.Fatal(err)
@@ -305,7 +308,6 @@ func TestReload_Retention(t *testing.T) {
 		}))
 		rt.waitFor(t, func() bool { r := rt.srv.retention.Load(); return r != nil && r.JobHistory.RetentionDays == days })
 	}
-	keep(30)
 	defer rt.srv.startCleanup(t.Context(), 5*time.Millisecond)()
 	db := rt.srv.store.DB()
 	for _, days := range []int{10, 40} {
