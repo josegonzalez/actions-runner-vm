@@ -150,8 +150,12 @@ func (lt *listenerTest) JobCompleted(_ context.Context, event types.JobEvent) er
 	return lt.event(event, "completed "+event.Result)
 }
 
-func (lt *listenerTest) JobGivenBack(event types.JobEvent) error {
-	return lt.event(event, "given back")
+func (lt *listenerTest) JobGivenBack(runner string, event types.JobEvent, forget bool) error {
+	what := "given back by " + runner
+	if !forget {
+		what += ", record kept"
+	}
+	return lt.event(event, what)
 }
 
 func (lt *listenerTest) event(event types.JobEvent, what string) error {
@@ -207,6 +211,7 @@ func (lt *listenerTest) storeJob(id int64, runner string) {
 	lt.Helper()
 	job := &store.Job{Provider: config.ProviderGitea, GitHubJobID: id, PoolID: "a", Status: "in_progress", QueuedAt: time.Now()}
 	job.Repository.String, job.Repository.Valid = "o/r", true
+	job.GitHubRunID.Int64, job.GitHubRunID.Valid = 5, true
 	if err := lt.store.CreateJob(job); err != nil {
 		lt.Fatal(err)
 	}
@@ -217,16 +222,16 @@ func (lt *listenerTest) storeJob(id int64, runner string) {
 }
 
 func (lt *listenerTest) queued(id int64, labels ...string) {
-	lt.api.jobs[id] = Job{ID: id, Status: JobQueued, Labels: labels, Repository: "o/r"}
+	lt.api.jobs[id] = Job{ID: id, Status: JobQueued, Labels: labels, Repository: "o/r", RunID: 5}
 }
 
 func (lt *listenerTest) running(id, runnerID int64, runnerName string, labels ...string) {
-	lt.api.jobs[id] = Job{ID: id, Status: JobInProgress, Labels: labels, Repository: "o/r", RunnerID: runnerID, RunnerName: runnerName}
+	lt.api.jobs[id] = Job{ID: id, Status: JobInProgress, Labels: labels, Repository: "o/r", RunID: 5, RunnerID: runnerID, RunnerName: runnerName}
 }
 
 // completed ends a job as Gitea does, which forgets the name of its runner.
 func (lt *listenerTest) completed(id, runnerID int64, conclusion string) {
-	lt.api.jobs[id] = Job{ID: id, Status: JobCompleted, Conclusion: conclusion, Repository: "o/r", RunnerID: runnerID}
+	lt.api.jobs[id] = Job{ID: id, Status: JobCompleted, Conclusion: conclusion, Repository: "o/r", RunID: 5, RunnerID: runnerID}
 }
 
 func (lt *listenerTest) poll() {
@@ -1106,6 +1111,11 @@ func TestListener_ManyJobs(t *testing.T) {
 	})
 }
 
+// keepsJobs fails to record that jobs left their runners.
+type keepsJobs struct{ *listenerTest }
+
+func (keepsJobs) JobGivenBack(string, types.JobEvent, bool) error { return errServer }
+
 func TestListener_GivenBack(t *testing.T) {
 	start := func(t *testing.T) *listenerTest {
 		lt := newListenerTest(t, giteaPool("a", "linux"))
@@ -1115,7 +1125,7 @@ func TestListener_GivenBack(t *testing.T) {
 		lt.poll()
 		return lt
 	}
-	const started, back = "7 on 42 started", "7 on 42 given back"
+	const started, back = "7 on 42 started", "7 on 42 given back by r1"
 	t.Run("waits again", func(t *testing.T) {
 		lt := start(t)
 		lt.queued(7, "linux")
@@ -1201,19 +1211,112 @@ func TestListener_GivenBack(t *testing.T) {
 		lt.storeJob(7, "r1")
 		lt.queued(7, "windows")
 		lt.poll()
+		lt.wantEvents("7 on 0 given back by r1")
 		if len(lt.l.tracked) != 0 {
 			t.Error("Expected the job not to be tracked")
 		}
 	})
-	t.Run("same ID on another runner after a restart", func(t *testing.T) {
+	// The runner that a job had was deleted, so that nothing says which ID it had
+	restarted := func(t *testing.T) *listenerTest {
 		lt := newListenerTest(t, giteaPool("a", "linux"))
 		lt.storeJob(7, "r1")
 		lt.runner("r2", "a", 43, "idle")
+		return lt
+	}
+	const left = "7 on 0 given back by r1"
+	t.Run("has another runner after a restart", func(t *testing.T) {
+		lt := restarted(t)
 		lt.running(7, 43, "r2", "linux")
+		lt.eventErr = errServer
 		lt.poll()
-		lt.wantEvents("7 on 43 started")
+		lt.eventErr = nil
+		lt.poll()
+		lt.wantEvents(left, "7 on 43 started")
 		lt.wantDemand(demands{"linux": {Assigned: 1, Running: 1}})
 	})
+	t.Run("waits again after a restart", func(t *testing.T) {
+		lt := restarted(t)
+		lt.queued(7, "linux")
+		lt.poll()
+		lt.wantEvents(left)
+		lt.wantDemand(demands{"linux": {Assigned: 1}})
+	})
+	t.Run("completed on another runner after a restart", func(t *testing.T) {
+		lt := restarted(t)
+		lt.completed(7, 43, "success")
+		lt.l.jobs = keepsJobs{lt}
+		lt.poll()
+		lt.wantEvents() // Otherwise the job would have two records
+		lt.l.jobs = lt
+		lt.poll()
+		lt.wantEvents(left, "7 on 43 completed succeeded")
+	})
+	t.Run("has the runner whose ID was not known", func(t *testing.T) {
+		lt := restarted(t)
+		lt.runner("r1", "a", 42, "busy")
+		lt.running(7, 42, "r1", "linux")
+		job := lt.api.jobs[7]
+		known := job
+		known.RunnerID = 0
+		if lt.l.hasLeft(&trackedJob{stored: true, runner: "r1", job: known}, job) {
+			t.Error("Expected the job to be on the same runner")
+		}
+	})
+	// These may be about the runner that is gone
+	t.Run("may not have moved", func(t *testing.T) {
+		lt := restarted(t)
+		lt.running(7, 42, "", "linux")
+		lt.poll()
+		lt.wantEvents()
+		lt.completed(7, 0, "cancelled")
+		lt.poll()
+		lt.wantEvents("7 on 0 completed canceled")
+	})
+	// Gitea was installed again
+	for name, change := range map[string]func(job *Job){
+		"run":         func(job *Job) { job.RunID = 3 },
+		"unknown run": func(job *Job) { job.RunID = 0 },
+		"repository":  func(job *Job) { job.Repository = "o/other" },
+	} {
+		t.Run("same ID in another "+name, func(t *testing.T) {
+			lt := start(t)
+			lt.running(7, 43, "r2", "linux")
+			job := lt.api.jobs[7]
+			change(&job)
+			lt.api.jobs[7] = job
+			lt.poll()
+			lt.wantEvents(started, back+", record kept", "7 on 43 started")
+			lt.wantDemand(demands{"linux": {Assigned: 1, Running: 1}})
+		})
+		t.Run("same ID in another "+name+" after a restart", func(t *testing.T) {
+			lt := restarted(t)
+			lt.running(7, 43, "r2", "linux")
+			job := lt.api.jobs[7]
+			change(&job)
+			lt.api.jobs[7] = job
+			lt.poll()
+			lt.wantEvents("7 on 43 started")
+			lt.wantDemand(demands{"linux": {Assigned: 1, Running: 1}})
+		})
+	}
+}
+
+func TestJob_Same(t *testing.T) {
+	job := Job{ID: 7, Repository: "o/r", RunID: 5}
+	for _, tt := range []struct {
+		a, b Job
+		want bool
+	}{
+		{job, job, true},
+		{job, Job{ID: 7, Repository: "o/r", RunID: 6}, false},
+		{job, Job{ID: 7, Repository: "o/s", RunID: 5}, false},
+		{Job{ID: 7, Repository: "o/r"}, Job{ID: 7, Repository: "o/r"}, false},
+		{Job{ID: 7, RunID: 5}, Job{ID: 7, RunID: 5}, false},
+	} {
+		if got := tt.a.same(tt.b); got != tt.want {
+			t.Errorf("%+v and %+v: expected %t, got %t", tt.a, tt.b, tt.want, got)
+		}
+	}
 }
 
 func TestListener_SlowLookups(t *testing.T) {
@@ -1313,7 +1416,7 @@ func (w *world) JobStarted(event types.JobEvent) error {
 	return nil
 }
 
-func (w *world) JobGivenBack(event types.JobEvent) error {
+func (w *world) JobGivenBack(_ string, event types.JobEvent, _ bool) error {
 	if r, same := w.event(event, "return"); same {
 		w.set(r.ID, "idle", 0)
 	}

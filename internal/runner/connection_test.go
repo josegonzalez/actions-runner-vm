@@ -687,6 +687,38 @@ func TestIdleOffline_Outage(t *testing.T) {
 	}
 }
 
+// A runner that GitHub can never remove does not keep an idle one from being replaced.
+// During an outage, that only takes one more request in each round.
+func TestIdleOffline_StuckRemoval(t *testing.T) {
+	testConnection(t, func(t *testing.T, ct *connectionTest) {
+		ct.add("a", StateTerminating, true, time.Hour)
+		ct.idle("r1")
+		ct.idle("r2")
+		ct.gh.onRemove = func(_ context.Context, name string) (types.Removal, error) {
+			if name == "a" {
+				return "", context.DeadlineExceeded
+			}
+			return types.RemovalDone, nil
+		}
+		ct.gh.onConnection = func(context.Context, string) (types.Connection, error) { return "", errUnreachable }
+		for i := range 3 {
+			ct.check()
+			ct.wantAsked(i + 1)
+		}
+		ct.gh.onExists = func(context.Context, string) (bool, error) { return false, errUnreachable }
+		ct.check()
+		ct.wantAsked(3)
+		ct.gh.onExists = nil
+		ct.connections("offline")
+		for range 30 {
+			ct.check()
+		}
+		ct.wantGone("r1")
+		ct.wantGone("r2")
+		ct.want("a", StateTerminating, true)
+	})
+}
+
 // All requests need a token, so one invalid answer is enough for a round.
 func TestIdleOffline_NoToken(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

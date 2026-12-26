@@ -301,27 +301,31 @@ func (g *giteaProvider) hasStoredJob(ctx context.Context, name string, id int64)
 	return false, unsure
 }
 
-// JobGivenBack frees the runner of a job that Gitea took back from it, since the runner
-// did not get the answer with the job. The runner can take another job, and the check of
-// idle runners notices if it is gone. The job is stored again when it starts.
-func (m *Manager) JobGivenBack(event types.JobEvent) error {
+// JobGivenBack forgets that a runner had a job, since Gitea took the job back from it.
+// Gitea does that if the runner did not get the answer with the job. With
+// forget, the record of the job is deleted, and the job is stored again when it starts.
+// If arvm still has the runner, it can take another job, and the check of idle runners
+// notices if it is gone.
+func (m *Manager) JobGivenBack(runner string, event types.JobEvent, forget bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, err := m.runnerOf(event)
+	if forget {
+		job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, runner)
+		if err != nil {
+			return fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
+		}
+		if job != nil && !job.CompletedAt.Valid {
+			if err := m.store.DeleteJob(job.ID); err != nil {
+				return fmt.Errorf("failed to delete job %d: %w", event.RequestID, err)
+			}
+		}
+	}
+	r, err := m.store.GetRunner(runner)
 	if err != nil {
-		return fmt.Errorf("failed to load runner %s: %w", event.RunnerName, err)
+		return fmt.Errorf("failed to load runner %s: %w", runner, err)
 	}
 	if r == nil || r.State != string(StateBusy) || r.CurrentJobID.Int64 != event.RequestID {
 		return nil
-	}
-	job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
-	if err != nil {
-		return fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
-	}
-	if job != nil && !job.CompletedAt.Valid {
-		if err := m.store.DeleteJob(job.ID); err != nil {
-			return fmt.Errorf("failed to delete job %d: %w", event.RequestID, err)
-		}
 	}
 	r.State = string(StateIdle)
 	r.CurrentJobID = sql.NullInt64{}

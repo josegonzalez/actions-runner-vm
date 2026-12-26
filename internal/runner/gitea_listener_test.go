@@ -2,12 +2,15 @@ package runner
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -167,4 +170,137 @@ func TestGiteaListener_OfflineRunner(t *testing.T) {
 		}
 	}
 	gt.wantGone("r1")
+}
+
+// A job that moves to another runner has one record and counts once, also if arvm lost
+// its first runner or was restarted in between.
+func TestGiteaListener_MovedJob(t *testing.T) {
+	onRunner := func(id int64, name string) gitea.Job {
+		return gitea.Job{ID: 7, RunID: 3, Status: gitea.JobInProgress, Labels: []string{"linux"}, RunnerID: id, RunnerName: name}
+	}
+	ended := func(id int64) gitea.Job {
+		return gitea.Job{ID: 7, RunID: 3, Status: gitea.JobCompleted, Conclusion: "success", RunnerID: id}
+	}
+	for _, tc := range []struct {
+		name            string
+		ended           bool // On r1
+		deleted         bool // r1
+		restart         bool // Before arvm notices the move
+		endedDuringStop bool // On r2
+		want            []string
+	}{
+		{name: "runner exists", want: []string{"r2"}},
+		{name: "runner was deleted", deleted: true, want: []string{"r2"}},
+		{name: "runner exists, restart", restart: true, want: []string{"r2"}},
+		{name: "runner was deleted, restart", deleted: true, restart: true, want: []string{"r2"}},
+		{name: "runner was deleted, ended during a restart", deleted: true, restart: true, endedDuringStop: true, want: []string{"r2"}},
+		{name: "ended before", ended: true, want: []string{"r1", "r2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gt := newGiteaTest(t)
+			gt.both("r1", 42, StateIdle, "online", time.Hour)
+			gt.both("r2", 43, StateIdle, "online", time.Hour)
+			counted := 0.0
+			count := func() {
+				counted += metricstest.Gather(t, gt.m.metrics)[`arvm_jobs_completed_total{pool="test-pool",result="succeeded"}`]
+			}
+			restart := func(l *gitea.Listener) *gitea.Listener {
+				l.Stop()
+				gt.m.wg.Wait()
+				count()
+				gt.replaceManager(Providers{GitHub: gt.gh, Gitea: gt.g})
+				return gt.listen()
+			}
+			polled := func(l *gitea.Listener) {
+				for range 2 { // The first one may have started before a change
+					last := l.LastResponse()
+					gt.eventually("a poll", func() bool { return l.LastResponse().After(last) })
+				}
+			}
+
+			gt.setJob(onRunner(42, "r1"))
+			l := gt.listen()
+			gt.eventually("the job on r1", func() bool { return gt.m.Get("r1").State == StateBusy })
+			if tc.ended {
+				gt.setJob(ended(42))
+				gt.eventually("the end of r1", func() bool { return gt.m.Get("r1") == nil })
+			}
+			l.Stop()
+			if tc.deleted {
+				if err := gt.s.DeleteRunner("r1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.endedDuringStop {
+				gt.setJob(ended(43))
+			} else {
+				gt.setJob(onRunner(43, "r2"))
+			}
+			if tc.restart {
+				l = restart(l)
+			} else if err := l.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.endedDuringStop {
+				gt.eventually("the job on r2", func() bool { return gt.m.Get("r2").State == StateBusy })
+				gt.setJob(ended(43))
+			}
+			gt.eventually("the end of r2", func() bool { return gt.m.Get("r2") == nil })
+			polled(restart(l))
+
+			var on []string
+			for _, job := range gt.jobs() {
+				on = append(on, job.RunnerID.String)
+				if job.Status != "completed" || job.Result.String != "succeeded" {
+					t.Errorf("Expected each job to have succeeded, got %+v", job)
+				}
+			}
+			if count(); !slices.Equal(on, tc.want) || int(counted) != len(tc.want) {
+				t.Errorf("Expected jobs on %q that count once each, got %q and %v in the metrics", tc.want, on, counted)
+			}
+		})
+	}
+}
+
+// After Gitea was installed again, another job can have the ID of an earlier one. The
+// record of that one is kept, and its runner does not stay busy.
+func TestGiteaListener_OtherJobWithSameID(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("deleted=%v, restart=%v", deleted, restart), func(t *testing.T) {
+				gt := newGiteaTest(t)
+				gt.both("r1", 42, StateIdle, "online", time.Hour)
+				gt.both("r2", 43, StateIdle, "online", time.Hour)
+				gt.setJob(gitea.Job{ID: 7, RunID: 3, Status: gitea.JobInProgress, Labels: []string{"linux"}, RunnerID: 42, RunnerName: "r1"})
+				l := gt.listen()
+				gt.eventually("the job on r1", func() bool { return gt.m.Get("r1").State == StateBusy })
+				l.Stop()
+				if deleted {
+					gt.must(gt.s.DeleteRunner("r1"))
+				}
+				other := gitea.Job{ID: 7, RunID: 99, Repository: "x/other", Status: gitea.JobInProgress, Labels: []string{"linux"}, RunnerID: 43, RunnerName: "r2"}
+				gt.g.mu.Lock()
+				gt.g.jobs[7] = other
+				gt.g.mu.Unlock()
+				if restart {
+					gt.m.wg.Wait()
+					gt.replaceManager(Providers{GitHub: gt.gh, Gitea: gt.g})
+					gt.listen()
+				} else {
+					gt.must(l.Start(context.Background()))
+				}
+				gt.eventually("the job on r2", func() bool { return gt.m.Get("r2").State == StateBusy })
+				var got []string
+				for _, job := range gt.jobs() {
+					got = append(got, job.RunnerID.String+" "+job.Repository.String)
+				}
+				if want := []string{"r1 o/r", "r2 x/other"}; !slices.Equal(got, want) {
+					t.Errorf("Expected %q, got %q", want, got)
+				}
+				if !deleted {
+					gt.want("r1", StateIdle, true)
+				}
+			})
+		}
+	}
 }

@@ -66,8 +66,9 @@ type JobTracker interface {
 	JobStarted(event types.JobEvent) error
 	JobCompleted(ctx context.Context, event types.JobEvent) error
 	// JobGivenBack is called if a job that started waits for a runner again, or has
-	// another one now
-	JobGivenBack(event types.JobEvent) error
+	// another one now. runner is the ID of arvm's runner that it left, which may be gone. With
+	// forget, the record of the job is not needed any more, since the job itself moved
+	JobGivenBack(runner string, event types.JobEvent, forget bool) error
 }
 
 // Listener asks Gitea for jobs, since Gitea does not send them. It passes on the
@@ -132,6 +133,32 @@ func (t *trackedJob) ours() bool { return t.runner != "" || t.stored }
 func (t *trackedJob) givenBack(job Job) bool {
 	return t.stored && t.job.RunnerID != 0 && job.RunnerID != t.job.RunnerID &&
 		(job.RunnerID != 0 || job.Status != JobInProgress)
+}
+
+// same reports whether a job with the same ID is this one for sure. After Gitea was
+// installed again, it can be another one.
+func (j Job) same(other Job) bool {
+	return j.Repository != "" && j.Repository == other.Repository && j.RunID != 0 && j.RunID == other.RunID
+}
+
+// hasLeft is like givenBack, but also works if the runner was gone when arvm started.
+// Its ID in Gitea is not known then, so only a job that waits, or that another runner of
+// arvm has, has left it for sure. The caller holds stateMu.
+func (l *Listener) hasLeft(t *trackedJob, job Job) bool {
+	if !t.stored || t.runner == "" || t.job.RunnerID != 0 {
+		return t.givenBack(job)
+	}
+	if !t.job.same(job) {
+		return false
+	}
+	if job.RunnerID == 0 {
+		return job.Status != JobInProgress && job.Status != JobCompleted
+	}
+	r, err := l.runnerOf(job)
+	if err != nil {
+		l.log.Error().Err(err).Int64("job_id", job.ID).Msg("Failed to load the runner of a job")
+	}
+	return r != nil && r.ID != t.runner
 }
 
 // NewListener creates a listener for the pools of Gitea. Jobs are also tracked
@@ -472,10 +499,10 @@ func (l *Listener) noteIncomplete(lists ...*JobList) (complete bool) {
 // otherwise seem to be busy forever. The caller holds stateMu.
 func (l *Listener) giveBack(job Job) {
 	t := l.tracked[job.ID]
-	if t == nil || !t.givenBack(job) {
+	if t == nil || !l.hasLeft(t, job) {
 		return
 	}
-	if err := l.jobs.JobGivenBack(jobEvent(t.job)); err != nil {
+	if err := l.jobs.JobGivenBack(t.runner, jobEvent(t.job), t.job.same(job)); err != nil {
 		// The next poll tries again
 		l.log.Error().Err(err).Int64("job_id", job.ID).Msg("Failed to record that a job left its runner")
 		return
@@ -493,7 +520,7 @@ func (l *Listener) giveBack(job Job) {
 // pool can run it. The caller holds stateMu and has called giveBack.
 func (l *Listener) see(groups []pool.Group, job Job) (hasPool bool) {
 	t := l.tracked[job.ID]
-	if t != nil && t.givenBack(job) {
+	if t != nil && l.hasLeft(t, job) {
 		return true // That could not be recorded
 	}
 	if t == nil || (t.stored && job.RunnerID == 0 && job.Status != JobInProgress) {
@@ -590,7 +617,7 @@ func (l *Listener) lookUp(parent, runnerCtx context.Context, m missingJob) (aske
 	}
 	switch {
 	case err == nil && job.Status == JobCompleted:
-		if t.givenBack(*job) {
+		if l.hasLeft(t, *job) {
 			if l.tracked[m.id] != nil {
 				break // That could not be recorded, so the next poll tries again
 			}
