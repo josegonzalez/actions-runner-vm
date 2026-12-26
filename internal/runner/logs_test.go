@@ -476,6 +476,13 @@ func TestStartScript_MigratedRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Also if it is a directory
+	if err := os.Remove(filepath.Join(dir, ".runner_migrated")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".runner_migrated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	writeScript(t, filepath.Join(dir, "run.sh"), "ls -A >found\nmv found started")
 	script := strings.NewReplacer(runnerLogPath, filepath.Join(dir, "log"), "/home/runner/actions-runner", dir).Replace(startScript)
 	cmd := exec.Command("bash", "-c", script)

@@ -797,17 +797,21 @@ case "$(uname -m)" in
 esac
 RUNNER_TARBALL="actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
 cd /home/runner 2>/dev/null || cd /root
-mkdir -p actions-runner
+if ! OUTPUT="$({ mkdir -p actions-runner && cd actions-runner; } 2>&1)"; then
+  echo "could not create the directory $PWD/actions-runner: $OUTPUT" >&2
+  exit 1
+fi
 cd actions-runner
 # Images can set the variable, which adds the runner's log to the version. The shell
 # must start the file itself, since env runs one for another architecture with sh
 runner_version() { (unset ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT; ./bin/Runner.Listener --version); }
 if [ -e bin/Runner.Listener ]; then
+  for NODE in externals/*/bin/node; do [ ! -e "$NODE" ] || break; done
   if ! INSTALLED_VERSION="$(runner_version 2>/dev/null)"; then
     echo "Replacing an Actions runner that does not start with ${RUNNER_VERSION}"
   elif [ "$INSTALLED_VERSION" != "$RUNNER_VERSION" ]; then
     echo "Replacing Actions runner ${INSTALLED_VERSION} with ${RUNNER_VERSION}"
-  elif [ ! -x run.sh ] || [ ! -f run-helper.sh.template ] || [ ! -x bin/Runner.Worker ] || ! compgen -G "externals/*/bin/node" >/dev/null; then
+  elif [ ! -x run.sh ] || [ ! -f run-helper.sh.template ] || [ ! -x bin/Runner.Worker ] || [ ! -e "$NODE" ]; then
     echo "Replacing an incomplete Actions runner with ${RUNNER_VERSION}"
   else
     echo "Actions runner ${RUNNER_VERSION} is already installed"
@@ -884,7 +888,7 @@ export RUNNER_ALLOW_RUNASROOT=1
 RUNNER_LOG=` + runnerLogPath + `
 { : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
 cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
-rm -f .runner_migrated .credentials_migrated
+rm -rf .runner_migrated .credentials_migrated
 if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
 fi

@@ -1021,9 +1021,18 @@ func TestInstallScript_NoDirectory(t *testing.T) {
 				if err := prepare(filepath.Join(it.root, name)); err != nil {
 					t.Fatal(err)
 				}
+				// The mkdir of some systems does not name the directory
+				if real, err := exec.LookPath("mkdir"); err != nil {
+					t.Fatal(err)
+				} else if err := os.Remove(filepath.Join(it.bin, "mkdir")); err != nil {
+					t.Fatal(err)
+				} else {
+					it.command(t, "mkdir", real+` "$@" 2>/dev/null || { echo Already exists >&2; exit 1; }`)
+				}
 				downloads, _, stderr, err := it.run(t)
-				if err == nil || !strings.Contains(stderr, name) || len(downloads) != 0 {
-					t.Errorf("Expected an error about %s and no download, got %v, %q, %v", name, err, stderr, downloads)
+				want := "could not create the directory " + filepath.Join(it.root, name) + ": Already exists\n"
+				if err == nil || stderr != want || len(downloads) != 0 {
+					t.Errorf("Expected %q and no download, got %v, %q, %v", want, err, stderr, downloads)
 				}
 				for _, file := range []string{"bin/tool", "externals/file"} {
 					if !exists(t, filepath.Join(it.root, file)) {
