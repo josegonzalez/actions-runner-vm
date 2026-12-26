@@ -619,7 +619,7 @@ If the restore is killed or the power fails, the database is either the old or t
 
 The files of a damaged database belong together: `state.db.before-restore-<time>` and those with the same name and `-wal`, `-shm` or `-journal` at the end. If a restore was killed while it renamed them, the next one gives the rest a name with another time, so look at both.
 
-A killed command can leave files such as `state.db.restore-1234` and `state.db.check-1234`, or files with `.tmp-1234` in their name, which you can delete once `state.db` is there again. A killed backup also leaves an empty file with the name of the backup, which `restore` refuses.
+A killed command can leave files such as `state.db.restore-1234` and `state.db.check-1234`, or files with `.tmp-1234` in their name. There can also be files with the same name and `-wal`, `-shm` or `-journal` at the end. All of them can have content of the database, and you can delete them once `state.db` is there again. A killed backup also leaves an empty file with the name of the backup, which `restore` refuses.
 
 ## See also
 

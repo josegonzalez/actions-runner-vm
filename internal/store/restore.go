@@ -19,6 +19,9 @@ import (
 // ErrInUse means that another process uses a database that is to be replaced.
 var ErrInUse = errors.New("another process uses the database, so stop it and try again")
 
+// ErrUnfinished means that a database cannot be read before an unfinished change is undone.
+var ErrUnfinished = errors.New("it has an unfinished change")
+
 // swapTimeout is how many milliseconds a restore waits for other processes.
 var swapTimeout = 5000
 
@@ -79,6 +82,9 @@ func Restore(ctx context.Context, path string, lock *FileLock, backup string, op
 	}
 	if r.current != nil && !r.current.Mode().IsRegular() {
 		return result, fmt.Errorf("%s is not a regular file", path)
+	}
+	if err := checkOtherFiles(path); err != nil {
+		return result, err
 	}
 
 	// The copy is checked instead of the backup, which could change until then
@@ -182,7 +188,7 @@ func (r *restore) changes(backup *Contents) (changes Changes) {
 	if r.current == nil {
 		return changes
 	}
-	if err := checkEmpty(r.path); err != nil {
+	if err := CheckEmpty(r.path); err != nil {
 		return Changes{Unreadable: err}
 	}
 	var runners []*Runner
@@ -194,6 +200,9 @@ func (r *restore) changes(backup *Contents) (changes Changes) {
 	}
 	if err == nil {
 		revoked, err = c.revokedTokens(r.ctx)
+	}
+	if isUnfinished(err) {
+		err = ErrUnfinished
 	}
 	if err != nil {
 		return Changes{Unreadable: err}
@@ -227,7 +236,7 @@ func (r *restore) replace() error {
 	if r.current == nil {
 		return r.replaceMoved(name)
 	}
-	if checkEmpty(r.path) != nil {
+	if CheckEmpty(r.path) != nil {
 		return r.replaceMoved(name)
 	}
 
@@ -238,6 +247,7 @@ func (r *restore) replace() error {
 	}
 	defer old.close()
 	version, err := r.keep(old, name)
+	undone := false
 	if primaryCode(err) == sqlitelib.SQLITE_READONLY {
 		// SQLite must undo an unfinished change first, as at the next start. If that
 		// fails, it has already changed the files, so a copy shows whether it works
@@ -245,6 +255,7 @@ func (r *restore) replace() error {
 			if err := recoverDatabase(r.ctx, r.path); err != nil {
 				return fmt.Errorf("failed to undo an unfinished change in the current database, although that worked with a copy: %w", err)
 			}
+			undone = true
 			if version, err = r.keep(old, name); err != nil && !isDamage(err) {
 				return fmt.Errorf("failed to copy the current database, in which only an unfinished change was undone: %w", err)
 			}
@@ -258,7 +269,11 @@ func (r *restore) replace() error {
 		return keepError(err)
 	}
 	r.result.Copy = name
-	return r.replaceHealthy(old, version)
+	err = r.replaceHealthy(old, version)
+	if err != nil && undone && !r.result.Restored {
+		err = fmt.Errorf("%w. An unfinished change in the current database was already undone", err)
+	}
+	return err
 }
 
 func keepError(err error) error {
@@ -389,12 +404,30 @@ func sameState(a, b fs.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// checkEmpty returns an error if the database at path is empty, but has files with changes.
-// SQLite takes it for a new database and deletes them, even if it only reads.
-func checkEmpty(path string) error {
+// CheckEmpty returns an error if the database at path is empty, but has files of an earlier
+// one. SQLite takes it for a new database and deletes them, even if it only reads.
+func CheckEmpty(path string) error {
 	info, err := os.Stat(path)
-	if err == nil && info.Size() == 0 && (hasContent(path+"-journal") || missing(path+"-wal") != nil) {
-		return fmt.Errorf("%w: %s is empty, but has a -wal or -journal file", errDamaged, path)
+	if err == nil && info.Size() == 0 && (hasContent(path+"-journal") || missing(path+"-wal") != nil || missing(path+"-shm") != nil) {
+		return fmt.Errorf("%w: %s is empty, but has a -wal, -shm or -journal file", errDamaged, path)
+	}
+	return nil
+}
+
+// checkOtherFiles returns an error if a file that SQLite keeps for the database at path is
+// something else, such as a named pipe. SQLite would wait for that forever.
+func checkOtherFiles(path string) error {
+	for _, suffix := range FileSuffixes[1:] {
+		info, err := os.Lstat(path + suffix)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path+suffix)
+		}
 	}
 	return nil
 }
@@ -524,7 +557,7 @@ func (r *restore) replaceHealthy(old *conn, version int64) error {
 	}
 	for _, suffix := range FileSuffixes[1:] {
 		if _, err := os.Lstat(r.path + suffix); err == nil {
-			return fmt.Errorf("%s still exists: %w", r.path+suffix, ErrInUse)
+			return fmt.Errorf("%s still exists: %w. If no process does, move this file to another directory", r.path+suffix, ErrInUse)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

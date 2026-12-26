@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -180,6 +181,19 @@ func TestRestore_CheckOfCopy(t *testing.T) {
 		}
 		rt.wantNoTemporary()
 	})
+	t.Run("replaced by a link", func(t *testing.T) {
+		rt := newRestoreTest(t, cases[0])
+		onStep(t, "copy to check -journal", func() {
+			other := filepath.Join(t.TempDir(), "other")
+			if err := errors.Join(os.Rename(rt.path+"-journal", other), os.Symlink(other, rt.path+"-journal")); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if _, err := rt.restore(t.Context(), RestoreOptions{}); !errors.Is(err, syscall.ELOOP) {
+			t.Errorf("Expected not to follow a link, got %v", err)
+		}
+		rt.wantNoTemporary()
+	})
 	t.Run("message", func(t *testing.T) {
 		for want, times := range map[string]int{"which is unchanged": 1, "although that worked with a copy": 2} {
 			rt := newRestoreTest(t, cases[0])
@@ -247,4 +261,87 @@ func TestBackup_Leftovers(t *testing.T) {
 			}
 		}
 	}
+}
+
+// SQLite would wait for a named pipe forever.
+func TestLeftovers_NoRegularFile(t *testing.T) {
+	for _, suffix := range FileSuffixes[1:] {
+		rt := newRestoreTest(t, restoreCase{setup: func(t *testing.T, path string) { newDatabase(t, path, "previous") }})
+		if err := syscall.Mkfifo(rt.path+suffix, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := "state.db" + suffix + " is not a regular file"
+		if _, err := rt.restore(t.Context(), RestoreOptions{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Expected %q from the restore, got %v", want, err)
+		}
+		if _, _, err := Backup(t.Context(), rt.path, filepath.Join(t.TempDir(), "backup")); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Expected %q from the backup, got %v", want, err)
+		}
+	}
+}
+
+func TestLeftovers_EmptyDatabase(t *testing.T) {
+	for _, suffix := range FileSuffixes[1:] {
+		rt := newRestoreTest(t, restoreCase{setup: func(t *testing.T, path string) {
+			writeTestFile(t, path, nil)
+			writeTestFile(t, path+suffix, []byte("left"))
+		}})
+		if _, _, err := Backup(t.Context(), rt.path, filepath.Join(t.TempDir(), "backup")); err == nil || !strings.Contains(err.Error(), "is empty, but has") {
+			t.Errorf("Expected an error about state.db%s, got %v", suffix, err)
+		}
+		result, err := rt.restore(t.Context(), RestoreOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Moved) != 2 || !strings.HasSuffix(result.Moved[1], suffix) || string(readTestFile(t, result.Moved[1])) != "left" {
+			t.Errorf("Expected to keep state.db%s, got %+v", suffix, result)
+		}
+		rt.wantRestored()
+	}
+}
+
+// A database that is not in WAL mode does not use these files, so SQLite leaves them.
+func TestRestore_StrayFile(t *testing.T) {
+	created := interrupted(t)
+	for _, unfinished := range []bool{false, true} {
+		rt := newRestoreTest(t, restoreCase{setup: func(t *testing.T, path string) {
+			writeTestFile(t, path, created.database)
+			writeTestFile(t, path+"-journal", created.file)
+			if !unfinished {
+				if err := recoverDatabase(t.Context(), path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeTestFile(t, path+"-shm", []byte("stray"))
+		}})
+		_, err := rt.restore(t.Context(), RestoreOptions{})
+		if !errors.Is(err, ErrInUse) || !strings.Contains(err.Error(), "If no process does, move this file to another directory") {
+			t.Fatalf("Expected to be told what to do, got %v", err)
+		}
+		if strings.Contains(err.Error(), "was already undone") != unfinished {
+			t.Errorf("Expected to be told about an undone change: %v, got %v", unfinished, err)
+		}
+		if err := os.Remove(rt.path + "-shm"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.restore(t.Context(), RestoreOptions{}); err != nil {
+			t.Error(err)
+		}
+		rt.wantRestored()
+	}
+}
+
+func TestRestore_ConfirmUnfinished(t *testing.T) {
+	cases := journalCases(t)
+	rt := newRestoreTest(t, cases[0])
+	_, err := rt.restore(t.Context(), RestoreOptions{Confirm: func(_ *Contents, changes Changes) (bool, error) {
+		if !errors.Is(changes.Unreadable, ErrUnfinished) {
+			t.Errorf("Expected an unfinished change, got %v", changes.Unreadable)
+		}
+		return false, nil
+	}})
+	if err != nil {
+		t.Error(err)
+	}
+	rt.wantUnchanged(cases[0])
 }

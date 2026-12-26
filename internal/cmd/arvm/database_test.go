@@ -703,6 +703,14 @@ func TestPrintRestore_Runners(t *testing.T) {
 	if !strings.Contains(out.String(), "revoked since the backup work again. Their number is unknown") {
 		t.Errorf("Unexpected output %s", out.String())
 	}
+
+	out.Reset()
+	if err := printRestore(&out, "f", &store.Contents{}, store.Changes{Unreadable: store.ErrUnfinished}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "The current database has an unfinished change") || strings.Contains(out.String(), "cannot be read") {
+		t.Errorf("Unexpected output %s", out.String())
+	}
 }
 
 func TestDatabaseErrors_Clean(t *testing.T) {

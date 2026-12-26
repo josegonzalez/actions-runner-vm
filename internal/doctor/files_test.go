@@ -1023,3 +1023,24 @@ func TestDatabase_PausedWithoutTime(t *testing.T) {
 		t.Errorf("Expected a pause without a time, got %+v", found)
 	}
 }
+
+// SQLite would take it for a new database and delete the other file.
+func TestDatabase_EmptyWithSideFile(t *testing.T) {
+	for suffix, left := range map[string]string{"-wal": "", "-shm": "", "-journal": "left"} {
+		s := newSetup(t)
+		db, dir := s.database(s.server(), 0)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		file := s.write(filepath.Join(dir, "state.db"), "", 0o600)
+		s.write(file+suffix, left, 0o600)
+		s.run()
+		before := snapshot(t, s.home)
+		o := s.check()
+		if fix := o.expect(Problem, "database", "is empty, but has a -wal, -shm or -journal file").fix; !strings.Contains(fix, "arvm database restore") {
+			t.Errorf("Expected to be told to restore a backup, got %s", fix)
+		}
+		o.only("database")
+		expectSame(t, before, snapshot(t, s.home))
+	}
+}
