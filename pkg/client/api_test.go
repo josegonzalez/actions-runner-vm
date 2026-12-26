@@ -453,3 +453,27 @@ func TestAPI_Tokens(t *testing.T) {
 		})
 	}
 }
+
+// The server does not cut the list of jobs, which can be long on a busy one.
+func TestAPI_ListJobs_Large(t *testing.T) {
+	c, s := setupAPI(t)
+	const count, size = 200, 100 << 10
+	for i := range count {
+		job := &store.Job{
+			GitHubJobID: int64(i + 1), PoolID: "linux", Status: "completed", QueuedAt: time.Now(),
+			JobName: sql.NullString{String: strings.Repeat("n", size), Valid: true},
+		}
+		if err := s.CreateJob(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := c.ListJobs(context.Background(), time.Hour, "")
+	if err != nil || len(jobs) != count {
+		t.Fatalf("Expected %d jobs, got %d, %v", count, len(jobs), err)
+	}
+	for _, j := range jobs {
+		if len(j.JobName) != size {
+			t.Fatalf("Expected whole names, got %d bytes", len(j.JobName))
+		}
+	}
+}

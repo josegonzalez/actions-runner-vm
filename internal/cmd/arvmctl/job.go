@@ -1,6 +1,7 @@
 package arvmctl
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
@@ -43,8 +44,16 @@ func runJobList(cmd *cobra.Command, args []string) error {
 	c := client.New(serverURL, apiToken)
 	jobs, err := c.ListJobs(cmd.Context(), since, jobListPool)
 	if err != nil {
-		return fmt.Errorf("failed to list jobs: %w", err)
+		return listJobsError(err)
 	}
 
 	return jsonoutput.Write(cmd.OutOrStdout(), jobs)
+}
+
+func listJobsError(err error) error {
+	err = fmt.Errorf("failed to list jobs: %w", err)
+	if errors.Is(err, client.ErrAnswerTooLarge) {
+		err = fmt.Errorf("%w. Use a shorter --since, or --pool for the jobs of one pool", err)
+	}
+	return err
 }
