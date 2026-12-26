@@ -1154,7 +1154,7 @@ func (m *Manager) JobStarted(event types.JobEvent) error {
 	if event.StartedAt.IsZero() {
 		event.StartedAt = time.Now()
 	}
-	job, err := m.saveJob(r, event)
+	job, err := m.saveJob(r, event, true)
 	if err != nil {
 		return err
 	}
@@ -1197,8 +1197,8 @@ func (m *Manager) gotJob(id string) {
 // are other jobs, also with the same ID. Without the repository and the run, a job of
 // the same runner comes first, and one that ended on another runner is another job. The
 // IDs of Gitea's jobs start again as those of its runners, so they only stand for one
-// job together with the runner.
-func (m *Manager) storedJob(r *store.Runner, event types.JobEvent) (*store.Job, error) {
+// job together with the runner. starts is set if the event says that the job runs now.
+func (m *Manager) storedJob(r *store.Runner, event types.JobEvent, starts bool) (*store.Job, error) {
 	switch {
 	case event.Provider != config.ProviderGitea:
 		unknown := r != nil && event.Repository == "" && event.RunID == 0
@@ -1217,9 +1217,15 @@ func (m *Manager) storedJob(r *store.Runner, event types.JobEvent) (*store.Job, 
 		return job, err
 	case r != nil:
 		job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
-		if job != nil && job.CompletedAt.Valid && !job.Result.Valid && (event.Repository != "" && event.Repository != job.Repository.String ||
-			event.RunID != 0 && event.RunID != job.GitHubRunID.Int64) {
-			return nil, err // That one ended when another job got its ID
+		if job == nil || !job.CompletedAt.Valid || job.Result.Valid {
+			return job, err
+		}
+		// It may have ended since another job got its ID. The end of a job is not about
+		// another one if only the name of the repository changed
+		otherRun := event.RunID != 0 && event.RunID != job.GitHubRunID.Int64
+		otherName := event.Repository != "" && event.Repository != job.Repository.String
+		if otherRun || otherName && (starts || event.RunID == 0) {
+			return nil, err
 		}
 		return job, err
 	}
@@ -1227,8 +1233,8 @@ func (m *Manager) storedJob(r *store.Runner, event types.JobEvent) (*store.Job, 
 }
 
 // saveJob returns the record of a job, creating it if needed.
-func (m *Manager) saveJob(r *store.Runner, event types.JobEvent) (*store.Job, error) {
-	job, err := m.storedJob(r, event)
+func (m *Manager) saveJob(r *store.Runner, event types.JobEvent, starts bool) (*store.Job, error) {
+	job, err := m.storedJob(r, event, starts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
 	}
@@ -1299,10 +1305,10 @@ func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 
 	var job *store.Job
 	if r != nil {
-		job, err = m.saveJob(r, event)
+		job, err = m.saveJob(r, event, false)
 		m.gotJob(r.ID)
 	} else {
-		job, err = m.storedJob(nil, event)
+		job, err = m.storedJob(nil, event, false)
 	}
 	if err != nil {
 		return err

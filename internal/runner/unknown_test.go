@@ -370,7 +370,7 @@ func TestJobStartsBeforeRecordIsDeleted(t *testing.T) {
 		t.Errorf("Expected the record to stay while something else holds the mutex, got %v", err)
 		r = &store.Runner{ID: "r1", PoolID: "test-pool"}
 	}
-	if _, err := tt.m.saveJob(r, types.JobEvent{RequestID: 5, RunnerName: "r1"}); err != nil {
+	if _, err := tt.m.saveJob(r, types.JobEvent{RequestID: 5, RunnerName: "r1"}, true); err != nil {
 		t.Error(err)
 	}
 	tt.m.mu.Unlock()

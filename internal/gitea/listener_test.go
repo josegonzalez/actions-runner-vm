@@ -1322,6 +1322,26 @@ func TestListener_GivenBack(t *testing.T) {
 			}
 		}
 	})
+	// The IDs of the runners start again too
+	t.Run("same ID in another run, completed on a runner with the same ID", func(t *testing.T) {
+		lt := start(t)
+		lt.completed(7, 42, "success")
+		job := lt.api.jobs[7]
+		job.RunID = 3
+		lt.api.jobs[7] = job
+		lt.poll()
+		lt.poll()
+		lt.wantEvents(started, back+", record kept")
+	})
+	t.Run("same ID in another run, completed on another runner of arvm", func(t *testing.T) {
+		lt := start(t)
+		lt.completed(7, 43, "success")
+		job := lt.api.jobs[7]
+		job.RunID = 3
+		lt.api.jobs[7] = job
+		lt.poll()
+		lt.wantEvents(started, back+", record kept", "7 on 43 completed succeeded")
+	})
 }
 
 func TestJob_Same(t *testing.T) {
