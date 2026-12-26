@@ -67,11 +67,17 @@ func named(text string) []part {
 		}
 
 		if start > value {
-			if !strings.ContainsAny(between, `"'`) && afterQuote.MatchString(text[start:min(len(text), start+maxFlag)]) && inQuotes(text[value:start], value) {
+			unsure := !strings.ContainsAny(between, `"'`) && afterQuote.MatchString(text[start:min(len(text), start+maxFlag)])
+			if unsure && inQuotes(text[value:start], value) {
 				continue
 			}
 			value := quotedValue(text[start:], text[value:start])
 			if harmlessQuoted.MatchString(value) || pathValue.MatchString(value) {
+				continue
+			}
+			if unsure {
+				// The quote may end a text after all, so names in the value count too
+				parts = append(parts, part{start, start + len(value), true})
 				continue
 			}
 			hidden = start + len(value)

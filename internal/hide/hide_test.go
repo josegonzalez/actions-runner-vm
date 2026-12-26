@@ -122,6 +122,12 @@ func TestSecrets_Names(t *testing.T) {
 		"echo \"a\npassword=\"}x\" b":             "echo \"a\npassword=\"" + Hidden + "\" b",
 		`"run": "PASSWORD=\" x\" make", "b": "c"`: `"run": "PASSWORD=\"` + Hidden + `\" make", "b": "c"`,
 
+		"it's\rpassword=' x y' b": "it's\rpassword='" + Hidden + "' b",
+		// The quote ends a text after all, and a secret follows
+		`don't stop; grep 'password=' f; TOKEN="it's secret" make`:      `don't stop; grep 'password='` + Hidden + `" make`,
+		`it's; grep 'token: ' f; --password "it's secret" --name a`:     `it's; grep 'token: '` + Hidden + `" --name a`,
+		`5" disk; grep "password=" f; API_KEY='a "quoted" secret' make`: `5" disk; grep "password="` + Hidden + `' make`,
+
 		// A part that is replaced, joined with a longer one that is only removed
 		`password=ahttps://host/?b='" c`:                    `password=` + Hidden + `" c`,
 		"bearer 0123456789abcdeftoken 0123456789abcdef-x y": "bearer " + Hidden + " y",
@@ -167,17 +173,19 @@ func TestSecrets_Keys(t *testing.T) {
 		"the end is\n" + lines + "Zz0=\n-----END PRIVATE KEY-----\nb":                           "the end is\n" + Hidden + "\nb",
 		"grep '-----BEGIN KEY-----' a; make --all; grep '-----END KEY-----' b":                  "grep '" + Hidden + "' b",
 		// Without the word, what is between the marks must look like a key
-		"-----BEGINRSAPRIVATEKEY-----\nMadeUp\n-----END-----\n-----END A----- b":            Hidden + " b",
-		"-----BEGIN A-----\nMadeUp\n-----END KEY----- b":                                    Hidden + " b",
-		"-----BEGIN PGP MESSAGE-----\n\n" + lines + "-----END PGP MESSAGE----- b":           Hidden + " b",
-		"-----BEGINNING OF LOG-----\n[date] " + lines + "Zz0=\n-----ENDING----- b":          Hidden + " b",
-		"-----BEGINNING OF LOG-----\n" + key + "\n-----ENDING----- b":                       Hidden + "\n-----ENDING----- b",
-		"grep '-----BEGIN A-----' a; make --all":                                            "grep '" + Hidden + "' a; make --all",
-		"make --all; grep '-----END A-----' b":                                              "make --all; grep '-----END A-----' b",
-		`grep -q -- "-----BEGIN" a && make && grep -- "-----END" b`:                         `grep -q -- "-----BEGIN" a && make && grep -- "-----END" b`,
-		`"` + strings.ReplaceAll(strings.ReplaceAll(key, "/", `\/`), "\n", `\\n`) + `\\nb"`: `"` + Hidden + `\\nb"`,
-		strings.TrimSuffix(key, "Zz0=\n-----END RSA PRIVATE KEY-----") + "next line":        Hidden + "\nnext line",
-		"\"" + strings.ReplaceAll(key, "\n", " ") + "\" b":                                  "\"" + Hidden + "\" b",
+		"-----BEGINRSAPRIVATEKEY-----\nMadeUp\n-----END-----\n-----END A----- b":             Hidden + " b",
+		"-----BEGIN A-----\nMadeUp\n-----END KEY----- b":                                     Hidden + " b",
+		"-----BEGIN PGP MESSAGE-----\n\n" + lines + "-----END PGP MESSAGE----- b":            Hidden + " b",
+		"-----BEGINNING OF LOG-----\n[date] " + lines + "Zz0=\n-----ENDING----- b":           Hidden + " b",
+		"-----BEGINNING OF LOG-----\n" + key + "\n-----ENDING----- b":                        Hidden + "\n-----ENDING----- b",
+		"grep '-----BEGIN A-----' a; make --all":                                             "grep '" + Hidden + "' a; make --all",
+		"make --all; grep '-----END A-----' b":                                               "make --all; grep '-----END A-----' b",
+		`grep -q -- "-----BEGIN" a && make && grep -- "-----END" b`:                          `grep -q -- "-----BEGIN" a && make && grep -- "-----END" b`,
+		`"` + strings.ReplaceAll(strings.ReplaceAll(key, "/", `\/`), "\n", `\\n`) + `\\nb"`:  `"` + Hidden + `\\nb"`,
+		strings.TrimSuffix(key, "Zz0=\n-----END RSA PRIVATE KEY-----") + "next line":         Hidden + "\nnext line",
+		"\"" + strings.ReplaceAll(key, "\n", " ") + "\" b":                                   "\"" + Hidden + "\" b",
+		"-----BEGIN A-----\n" + strings.Repeat("a", 41) + "\n-----END A----- b":              Hidden + " b",
+		"-----BEGIN A-----\n" + strings.Repeat(`aaaa\/%2B\u003d`, 6) + "\n-----END A----- b": Hidden + " b",
 		// Marks that do not belong together
 		"-----BEGIN A-----\n" + lines + long + "-----END A-----":                Hidden + "\n" + long + "-----END A-----",
 		long + lines + "-----END A-----\nb":                                     long + Hidden + "\nb",
@@ -186,6 +194,25 @@ func TestSecrets_Keys(t *testing.T) {
 	} {
 		if got := Secrets(text); got != want {
 			t.Errorf("Expected %q for %q, got %q", want, text, got)
+		}
+	}
+}
+
+// The marks of OpenVPN have small letters, and its lines are short.
+func TestSecrets_StaticKeys(t *testing.T) {
+	line := strings.Repeat("0a1b2c3d", 4)
+	begin, lines, end := "-----BEGIN OpenVPN Static key V1-----\n", strings.Repeat(line+"\n", 16), "-----END OpenVPN Static key V1-----"
+	for name, key := range map[string]string{
+		"complete": begin + lines + end, "without an end": begin + lines, "without a start": lines + end, "cut in a line": begin + lines[:100],
+		"without spaces": strings.ReplaceAll(begin+lines+end, " ", ""), "encoded spaces": strings.ReplaceAll(begin+lines+end, " ", "%20"),
+	} {
+		for _, text := range []string{
+			"a\n" + key + "\nb", strings.ReplaceAll("a\n"+key+"\nb", "\n", `\n`), strings.ReplaceAll("a\n"+key+"\nb", "\n", "\r\n"),
+			"-----BEGIN LOG-----\n" + key + "\n-----END LOG-----", "-----BEGINNING OF LOG-----\n" + key + "\n-----ENDING-----", "-----BEGIN log-----\n" + key + "\n-----END log-----",
+		} {
+			if got := Secrets(text); strings.Contains(got, line[:8]) {
+				t.Errorf("%s: expected nothing of the key in %q, got %q", name, text, got)
+			}
 		}
 	}
 }
@@ -369,6 +396,9 @@ func TestSecrets_Readable(t *testing.T) {
 		`grep "password=" a.txt && echo "done"`,
 		`echo "Password:" && read x && make all`,
 		`"echo \"token:\"\nmake\necho \"b\""`,
+		`grep "password=" a.txt; grep "token=" b.txt; grep "secret=" c.txt`,
+		strings.Repeat("a", 41) + " -----BEGIN LOG-----\nStarted\n-----END LOG----- " + strings.Repeat("a", 41),
+		"-----BEGIN log-----\nStarted the job, done\n-----END log-----\n-----Ending of Log-----",
 		`echo "a" 'b' && grep "my password=" a.txt; grep 'token=' "b"`,
 		"password=%PASSWORD% token=*** secret=%TOKEN%-x",
 		"-----BEGINNING OF LOG-----\nChecked out 0123456789abcdef0123456789abcdef01234567 in /home/runner/work/arvm/arvm\n-----ENDING-----",
@@ -405,6 +435,7 @@ func TestSecrets_Fast(t *testing.T) {
 		{"", "-----BEGIN A-----\n"}, {"", "-----BEGIN A-----\na "}, {"", "aaaaaaaaaaaaaaaaaaaaaa -----END A-----"}, {"", "token=$"}, {"", "token=$T&"}, {"", "token: a,"}, {"", "token=/"},
 		{"token='${", ` token="${}"`}, {"", `token="`}, {"", "token"}, {"token", " "}, {"token=", `\`}, {"", `token=\`}, {"", "token=;"}, {"", "password=read;"},
 		{"", `token=" `}, {`"`, `token=" `}, {"", `'token=" `}, {"", "-----BEGIN A-----aaaa -----END A-----"},
+		{"", "-----BEGIN a key "}, {"-----BEGIN ", "key"}, {"", "-----BEGIN a key-----\naaaaaaaaaaaaaaaaaaaaaa "}, {"'", `token=' "`}, {"", `token=' token=" `},
 	} {
 		// Four times the length may take more than four times as long, since package regexp
 		// is faster with short texts, but not the 16 times of a search that starts again

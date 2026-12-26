@@ -1,9 +1,6 @@
 package hide
 
-import (
-	"regexp"
-	"strings"
-)
+import "regexp"
 
 // maxKey is longer than the lines of any usual key.
 const maxKey = 16 << 10
@@ -16,6 +13,7 @@ const (
 	keyQuote = `\\*["'],?(?:[ \t]*\+)?`
 	keySpace = `(?:[ \t?]|` + keyBreak + `|` + keyColor + `|` + keyQuote + `)*`
 	keyChar  = `(?:[A-Za-z0-9+/=]|\\+/|\\+u00(?:2[bBfF]|3[dD])|%2[bBfF]|%3[dD])`
+	anyLabel = `(?:[A-Za-z0-9 +]|%20|\\+u0020)*`
 	// keyPrefix is what can stand before each line, such as the time.
 	keyPrefix = `(?:[^\r\n\\]*[ \t])?`
 	keyHeader = `(?:Proc-Type|DEK-Info|Comment|Version|Hash|Charset|MessageID): [^\r\n\\"%]*(?:[\r\n]` + keyPrefix + `)?`
@@ -28,11 +26,13 @@ const (
 )
 
 var (
-	// The spaces of a mark can be encoded
-	keyMark = regexp.MustCompile(`-----(BEGIN|END)(?:[A-Z0-9 +]|%20|\\+u0020)+-----`)
+	// The spaces of a mark can be encoded. Small letters are only in those of some keys,
+	// such as the static ones of OpenVPN
+	keyMark = regexp.MustCompile(`-----(BEGIN|END)(?:(?:[A-Z0-9 +]|%20|\\+u0020)+|` + anyLabel + `(?i:key)` + anyLabel + `)-----`)
+	keyWord = regexp.MustCompile(`(?i)key`)
 	// The groups end with the key. A shorter line needs something that ends it
 	afterBegin = longest(`^(?:(` + keyLines + keyLast + `)(?:` + keyBreak + `|` + keyQuote + `)|(` + keyLines + `(?:` + keyLast + `)?` + keyStop + `)|(` + keyLines + `))`)
-	// Without the word KEY in the marks, such as around a log, a line as long as this one
+	// Without the word key in the marks, such as around a log, a line as long as this one
 	// says that it is a key. The ID of a commit is shorter
 	keyLine   = regexp.MustCompile(keyChar + `{41}`)
 	beforeEnd = longest(`(?:` + keyPrefix + keyChar + `{20,}` + keySpace + `)+(?:` + keyPrefix + keyChar + `+` + keySpace + `)?` + keyStop)
@@ -70,7 +70,7 @@ func keys(text string) []part {
 		}
 		if end < len(marks) && marks[end][0]-after <= maxKey {
 			done = marks[end][1]
-			isKey := i+1 < end || strings.Contains(text[start:after], "KEY") || strings.Contains(text[marks[end][0]:done], "KEY")
+			isKey := i+1 < end || keyWord.MatchString(text[start:after]) || keyWord.MatchString(text[marks[end][0]:done])
 			if isKey || keyLine.MatchString(text[after:marks[end][0]]) {
 				parts = append(parts, part{start, done, true})
 			}
