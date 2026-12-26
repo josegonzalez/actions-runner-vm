@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -350,6 +351,32 @@ func TestVMConfig(t *testing.T) {
 	}
 	if len(vm.Drives) != 1 || !vm.Drives[0].IsRootDevice || vm.Drives[0].IsReadOnly || vm.Drives[0].PathOnHost != filepath.Join(b.instanceDir("r1"), "rootfs.ext4") {
 		t.Errorf("Unexpected drives: %+v", vm.Drives)
+	}
+}
+
+// A person's own configuration and keys are not used, and their known hosts not changed.
+func TestCommand(t *testing.T) {
+	b := &Backend{dataDir: t.TempDir()}
+	if _, err := b.Command("r1", []string{"ls"}, true); err == nil {
+		t.Error("Expected an error for an unknown instance")
+	}
+	if err := os.MkdirAll(b.instanceDir("r1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMeta(b.instanceDir("r1"), &meta{GuestIP: "172.16.0.2"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, terminal := range []bool{true, false} {
+		got, err := b.Command("r1", []string{"echo", "it's a"}, terminal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(got, " ")
+		if !strings.HasPrefix(text, "ssh -F /dev/null -o IdentitiesOnly=yes ") || slices.Contains(got, "-t") != terminal ||
+			!strings.Contains(text, " -i "+b.keyPath()+" ") || !strings.Contains(text, " -o UserKnownHostsFile=/dev/null ") ||
+			!strings.HasSuffix(text, ` root@172.16.0.2 -- 'echo' 'it'\''s a'`) {
+			t.Errorf("Unexpected command with terminal %t: %q", terminal, got)
+		}
 	}
 }
 

@@ -21,7 +21,8 @@ import (
 // ErrNotFound means that a runner neither exists nor has logs.
 var ErrNotFound = errors.New("runner not found")
 
-// Log levels say where an entry comes from. store.LogLevelRunner is another.
+// Log levels say where an entry comes from. store.LogLevelRunner and
+// store.LogLevelShell are others.
 const (
 	logLevelSetup   = "setup"
 	logLevelError   = "error"

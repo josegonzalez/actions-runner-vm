@@ -388,3 +388,36 @@ func TestCheck(t *testing.T) {
 		t.Errorf("Expected 3 backends with a check, got %v", c.checkers)
 	}
 }
+
+// A person's command goes to the tool of the backend.
+func TestCommand(t *testing.T) {
+	for _, tt := range []struct {
+		cfg            config.BackendConfig
+		terminal, pipe string
+	}{
+		{config.BackendConfig{Type: "docker"}, "docker exec -it r1", "docker exec -i r1"},
+		{config.BackendConfig{Type: "docker", Remote: "ssh://pi@pi1"}, "docker -H ssh://pi@pi1 exec -it r1", "docker -H ssh://pi@pi1 exec -i r1"},
+		{config.BackendConfig{Type: "incus-vm"}, "incus exec r1 -t --", "incus exec r1 --"},
+		{config.BackendConfig{Type: "incus-container", Remote: "far", Project: "ci"}, "incus --project ci exec far:r1 -t --", "incus --project ci exec far:r1 --"},
+		{config.BackendConfig{Type: "lxd"}, "lxc exec r1 -t --", "lxc exec r1 --"},
+		{config.BackendConfig{Type: "lxd", Remote: "far", Project: "ci"}, "lxc --project ci exec far:r1 -t --", "lxc --project ci exec far:r1 --"},
+		{config.BackendConfig{Type: "orbstack"}, "orb run -m r1 -u root --", "orb run -m r1 -u root --"},
+	} {
+		tt.cfg.Name = "b1"
+		c, err := NewCoordinator([]config.BackendConfig{tt.cfg}, metrics.New(), logging.New("fatal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := c.Configured("b1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for terminal, want := range map[bool]string{true: tt.terminal, false: tt.pipe} {
+			command := []string{"echo", "it's a", "-x"}
+			got, err := b.Command("r1", command, terminal)
+			if err != nil || !slices.Equal(got, append(strings.Fields(want), command...)) {
+				t.Errorf("%s with terminal %t: expected %s and the command, got %q, %v", tt.cfg.Type, terminal, want, got, err)
+			}
+		}
+	}
+}

@@ -722,6 +722,9 @@ func (s *Store) DeleteSetting(key string) error {
 // one such entry, see SaveRunnerOutput.
 const LogLevelRunner = "runner"
 
+// LogLevelShell marks that someone started a shell or a command in the instance.
+const LogLevelShell = "shell"
+
 // RunnerLog is a log entry of a runner. Its message can have many lines.
 type RunnerLog struct {
 	ID        int64

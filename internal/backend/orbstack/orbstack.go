@@ -289,6 +289,12 @@ func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin i
 	return cli.Run(ctx, cmd, stdin)
 }
 
+// Command returns the orb command that runs another one for a person.
+// orb finds out by itself whether it has a terminal.
+func (b *Backend) Command(id string, cmdArgs []string, terminal bool) ([]string, error) {
+	return append(append([]string{"orb"}, runArgs(id, "--")...), cmdArgs...), nil
+}
+
 func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 

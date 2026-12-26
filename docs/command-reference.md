@@ -12,6 +12,7 @@ Run `arvm` on the machine that has access to your backends.
 | `arvm doctor` | [Check the setup](#check-the-setup) and print how to fix what is wrong. |
 | `arvm token create` | Create an API token directly in the server's database. Use it for the [first token](http-api.md#create-the-first-token), as the user that runs the server. Run as root, it gives the database files it creates to the owner of the directory that holds the database, which must already exist. |
 | `arvm token list` | List the API tokens in the server's database as JSON, with the same [fields](http-api.md#token-fields) as the API. The server can be running. It never shows the tokens themselves. Run as root, it handles the files it creates like `token create`. |
+| `arvm shell <runner>` | [Open a shell](#open-a-shell-in-a-runner) or run a command in the instance of a runner, given by its ID or name. |
 | `arvm scale-set prune` | Delete the [scale sets](#unused-scale-sets) on GitHub that no pool uses, after a question. |
 | `arvm database backup <file>` | Copy the server's database to a new file. The server can be running. See [Back up and restore the database](#back-up-and-restore-the-database). |
 | `arvm database restore <file>` | Replace the server's database by a backup, after a question. Stop the server first. |
@@ -20,10 +21,11 @@ Run `arvm` on the machine that has access to your backends.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `doctor`, `token create`, `token list`, `scale-set prune`, `database backup` and `database restore`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
+| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `doctor`, `token create`, `token list`, `shell`, `scale-set prune`, `database backup` and `database restore`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
 | `--name`, `-n` | None | Name of the token, for `token create`. |
 | `--scope` | `read` | What the token [allows](http-api.md#scopes), for `token create`: `read`, `write` or `admin`. |
 | `--expires-in` | None | How long the token is valid, for `token create`, as a duration such as `90m`, `12h`, `7d` or `1d12h`. The command prints the exact end. Without the flag, the token does not [expire](http-api.md#use-a-token). An empty value is an error. |
+| `--print` | `false` | Print the command that opens the shell instead of running it, for `shell`. |
 | `--yes`, `-y` | `false` | Delete or restore without a question, for `scale-set prune` and `database restore`. |
 | `--version`, `-v` | | Same as `arvm version`. |
 | `--help`, `-h` | | Show help for any command. |
@@ -80,6 +82,26 @@ Run it as the user that runs the server and with the same `PATH`, since the chec
 - A port for the API that is in use is not reported, since that is normal while the server runs. Neither is a database that a running server has locked.
 
 The exit code is 1 if there is at least one problem. Otherwise it is 0, also with warnings.
+
+### Open a shell in a runner
+
+`arvm shell` opens a shell as root in the instance of a runner, for example to find out why a job hangs. It looks up the runner in the database and starts the tool that its backend uses, such as `docker`, `incus`, `orb` or `ssh`.
+
+```bash
+arvm shell --config config.yaml <runner>                          # by ID or name, see arvmctl runner list
+arvm shell --config config.yaml <runner> -- su - runner           # as the user of the jobs
+arvm shell --config config.yaml <runner> -- cat /etc/os-release   # a command instead of a shell
+arvm shell --config config.yaml <runner> --print                  # only print the command
+```
+
+For the [service](systemd.md), run it with `sudo arvm shell <runner>`. As root, a remote that is only set up for the user `arvm` does not work. Use `sudo -H -u arvm arvm shell <runner>` then.
+
+- **Who can use it:** everyone who can read arvm's configuration, write to its database and use the backend. Such a user could also run the backend's tool directly, so there is no setting that turns the command off. It is not in the API, the [dashboard](dashboard.md) or `arvmctl`, and no [token](http-api.md#scopes) allows it.
+- **Which runners:** those with an instance that are `provisioning`, `registering`, `idle`, `busy` or `failed`. The server can be running or stopped.
+- **The runner's job:** if one is running, the command says so, since what you change affects it. The instance is deleted as usual when the job ends, also with an open shell, which then ends too.
+- **What a job can do:** jobs can be root in their instance, so they can see and change what you type in it. Don't enter passwords there or connect to other machines from it. For Firecracker, `arvm shell` does not use your own SSH configuration, keys or agent.
+- **What is recorded:** before the shell or command starts, arvm stores the event `shell_opened` in its database, with the runner, its job, your user name and, with `sudo`, who called it. That last name comes from `SUDO_USER`, which the caller can change. The [logs of the runner](http-api.md#runner-logs) get a line without any name. Neither has the command or what you type. If this cannot be stored, nothing starts. `--print` records nothing.
+- **Exit code:** that of the shell or command. It is 1 if arvm could not start it. Without a terminal, for example in a script or a pipe, the command runs without one.
 
 ### Unused scale sets
 

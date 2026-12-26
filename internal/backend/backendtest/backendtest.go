@@ -8,12 +8,14 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -192,6 +194,30 @@ func Status(t *testing.T, b types.Backend, id string) types.InstanceStatus {
 	return instance.Status
 }
 
+// checkCommand runs the command that a person uses, with and without a terminal.
+func checkCommand(t *testing.T, b types.Backend, name string) {
+	t.Helper()
+	inInstance := []string{"sh", "-c", `[ -t 0 ] && echo terminal; printf '<%s>' "$@"; id -u; exit 3`, "sh", "it's a", "$HOME", "-x"}
+	for terminal, want := range map[bool]string{false: "<it's a><$HOME><-x>0", true: "terminal\n<it's a><$HOME><-x>0"} {
+		words, err := b.Command(name, inInstance, terminal)
+		if err != nil {
+			t.Fatalf("Command: %v", err)
+		}
+		if terminal {
+			// script gives the command a terminal
+			words = []string{"script", "-qec", shell.Join(words...), "/dev/null"}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		output, err := exec.CommandContext(ctx, words[0], words[1:]...).Output()
+		cancel()
+		var exit *exec.ExitError
+		got := strings.TrimSpace(strings.ReplaceAll(string(output), "\r\n", "\n"))
+		if !errors.As(err, &exit) || exit.ExitCode() != 3 || got != want {
+			t.Errorf("With terminal %t: expected exit code 3 and %q, got %q, %v", terminal, want, got, err)
+		}
+	}
+}
+
 // Lifecycle creates an instance and exercises every Backend method on it,
 // deleting it at the end.
 func Lifecycle(t *testing.T, b types.Backend, opts Options) {
@@ -268,6 +294,10 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 		if result.ExitCode != 3 || result.Stdout != "hello" {
 			t.Errorf("Expected exit 3 and stdout hello, got %d and %q", result.ExitCode, result.Stdout)
 		}
+	})
+
+	t.Run("command for a person", func(t *testing.T) {
+		checkCommand(t, b, name)
 	})
 
 	t.Run("background process", func(t *testing.T) {

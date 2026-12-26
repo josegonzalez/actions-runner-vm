@@ -50,11 +50,15 @@ func (b *Backend) InstanceSettings() []types.InstanceSetting {
 	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
 }
 
-func (b *Backend) lxcCmd(ctx context.Context, args ...string) *exec.Cmd {
+func (b *Backend) lxcArgs(args ...string) []string {
 	if b.project != "" {
-		args = append([]string{"--project", b.project}, args...)
+		return append([]string{"--project", b.project}, args...)
 	}
-	return exec.CommandContext(ctx, "lxc", args...)
+	return args
+}
+
+func (b *Backend) lxcCmd(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "lxc", b.lxcArgs(args...)...)
 }
 
 func (b *Backend) instanceName(name string) string {
@@ -185,6 +189,16 @@ func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin i
 	args := append([]string{"exec", b.instanceName(id), "--"}, cmdArgs...)
 	cmd := b.lxcCmd(ctx, args...)
 	return cli.Run(ctx, cmd, stdin)
+}
+
+// Command returns the lxc command that runs another one for a person.
+func (b *Backend) Command(id string, cmdArgs []string, terminal bool) ([]string, error) {
+	args := []string{"exec", b.instanceName(id)}
+	if terminal {
+		args = append(args, "-t")
+	}
+	args = append(append(args, "--"), cmdArgs...)
+	return append([]string{"lxc"}, b.lxcArgs(args...)...), nil
 }
 
 func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {

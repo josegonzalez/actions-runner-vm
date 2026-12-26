@@ -67,11 +67,15 @@ func (b *Backend) InstanceSettings() []types.InstanceSetting {
 	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB}
 }
 
-func (b *Backend) dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
+func (b *Backend) dockerArgs(args ...string) []string {
 	if b.host != "" {
-		args = append([]string{"-H", b.host}, args...)
+		return append([]string{"-H", b.host}, args...)
 	}
-	return exec.CommandContext(ctx, "docker", args...)
+	return args
+}
+
+func (b *Backend) dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "docker", b.dockerArgs(args...)...)
 }
 
 func (b *Backend) Initialize(ctx context.Context) error {
@@ -251,6 +255,15 @@ func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin i
 	args := append([]string{"exec", "-i", id}, cmdArgs...)
 	cmd := b.dockerCmd(ctx, args...)
 	return cli.Run(ctx, cmd, stdin)
+}
+
+// Command returns the docker command that runs another one for a person.
+func (b *Backend) Command(id string, cmdArgs []string, terminal bool) ([]string, error) {
+	options := "-i"
+	if terminal {
+		options = "-it"
+	}
+	return append([]string{"docker"}, b.dockerArgs(append([]string{"exec", options, id}, cmdArgs...)...)...), nil
 }
 
 // readyCommand checks that the container is ready. Images that ship Docker,
