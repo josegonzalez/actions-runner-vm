@@ -151,6 +151,8 @@ func TestIntegration_User(t *testing.T) {
 		inImage     = "useradd -m -s /bin/bash -u 1001 runner; cp -a /srv/new /home/runner/actions-runner; cd /home/runner/actions-runner; "
 		otherCannot = "runner cannot write to /opt/hostedtoolcache, a link to /srv/other, which belongs to UNKNOWN (ID 1234). " + give
 	)
+	const cannotCreate = "runner cannot create the tool cache /x/y: mkdir: cannot create directory '/x': Permission denied. Create it in the image and give it to runner, or set instance.user to root"
+	noTools := strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache': Permission denied", 1)
 	noToolCache := strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)
 	for _, tc := range []struct {
 		name      string
@@ -215,16 +217,25 @@ chmod 0755 /usr/local/bin/apt-get
 		{name: "tool cache deleted after the preparation", setup: "#!/bin/bash\nrm -rf /opt/hostedtoolcache\n", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
 		{name: "variables", before: "printf 'HOME=/x\\nUSER=x\\nLOGNAME=x\\nSHELL=/x\\nX=1\\n' >/etc/environment", report: itReport("runner", "/home/runner", "runner", "1")},
 		{name: "folder that the user cannot enter", before: "mkdir -m 0766 /opt/hostedtoolcache; chown 1234 /opt/hostedtoolcache", fails: "runner cannot write to /opt/hostedtoolcache, which belongs to UNKNOWN (ID 1234). " + give},
-		{name: "another tool cache", before: "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; echo RUNNER_TOOL_CACHE=/x >/etc/environment", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
+		{name: "another tool cache", before: "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; mkdir /x; echo RUNNER_TOOL_CACHE=/x >/etc/environment", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
 		{name: "the same tool cache in the file", before: "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache/ >/etc/environment", fails: "runner cannot write to /opt/hostedtoolcache, a link to /srv/other, which"},
-		{name: "another tool cache of the runner", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; cp -a /srv/new /home/runner/actions-runner; echo AGENT_TOOLSDIRECTORY=/x >/home/runner/actions-runner/.env", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
+		{name: "another tool cache of the runner", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; cp -a /srv/new /home/runner/actions-runner; mkdir /x; echo AGENT_TOOLSDIRECTORY=/x >/home/runner/actions-runner/.env", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
 		{name: "tool cache in the work directory", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; cp -a /srv/new /home/runner/actions-runner; mkdir -p /home/runner/actions-runner/_work/_tool", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
 		{name: "arvm's tool cache in .env", before: other + inImage + "echo AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache >.env", fails: otherCannot},
 		{name: "arvm's tool cache in .env, with a Windows line ending", before: other + inImage + "printf 'X=1\nRUNNER_TOOL_CACHE=/opt/hostedtoolcache/\r\n' >.env", fails: otherCannot},
-		{name: "arvm's tool cache in .env, without a line ending", before: other + inImage + "printf RUNNER_TOOL_CACHE=/opt/hostedtoolcache >.env", fails: otherCannot},
+		{name: "arvm's tool cache in .env, without a line ending", before: other + inImage + "printf RUNNER_TOOLSDIRECTORY=/opt/hostedtoolcache >.env", fails: otherCannot},
 		{name: "arvm's tool cache in .env, another one in the file", before: other + inImage + "echo RUNNER_TOOL_CACHE=/x >/etc/environment; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache >.env", fails: otherCannot},
-		{name: "another tool cache in .env, arvm's in the file", before: other + inImage + "echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache >/etc/environment; printf 'RUNNER_TOOL_CACHE=/opt/hostedtoolcache\nRUNNER_TOOL_CACHE=/x\n' >.env", report: noToolCache},
+		{name: "another tool cache in .env, arvm's in the file", before: other + inImage + "mkdir /x; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache >/etc/environment; printf 'RUNNER_TOOL_CACHE=/opt/hostedtoolcache\nRUNNER_TOOL_CACHE=/x\n' >.env", report: noToolCache},
 		{name: "empty tool cache in .env", before: other + inImage + "echo RUNNER_TOOL_CACHE= >.env", report: noToolCache},
+		{name: "missing tool cache in .env", before: inImage + "echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache >.env", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
+		{name: "missing tool cache in the file", before: "echo RUNNER_TOOLSDIRECTORY=/opt/hostedtoolcache/ >/etc/environment", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
+		{name: "missing tool cache of the instance", env: []string{"AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache"}, check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
+		{name: "link to nothing instead of the chosen tool cache", before: "ln -s /srv/none /opt/hostedtoolcache; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache >/etc/environment", fails: "runner cannot create the tool cache /opt/hostedtoolcache: "},
+		{name: "another missing tool cache in the home", before: inImage + "echo RUNNER_TOOL_CACHE=/home/runner/a/b >.env", report: noTools, check: "stat -c %U /home/runner/a /home/runner/a/b", want: "runner\nrunner"},
+		{name: "another missing tool cache in .env", before: inImage + "echo RUNNER_TOOLSDIRECTORY=/x/y >.env", fails: cannotCreate},
+		{name: "another missing tool cache in the file", before: "echo RUNNER_TOOL_CACHE=/x/y >/etc/environment", fails: cannotCreate},
+		{name: "Gitea with a missing tool cache", provider: config.ProviderGitea, before: itGitea + "; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache >/etc/environment", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
+		{name: "Gitea with another missing tool cache", provider: config.ProviderGitea, before: itGitea + "; echo RUNNER_TOOL_CACHE=/x/y >/etc/environment", fails: cannotCreate},
 		{name: "old folders in the runner directory", before: inImage + "mkdir -m 0755 _diag _work", check: "stat -c %U /home/runner/actions-runner/_diag /home/runner/actions-runner/_work", want: "runner\nrunner"},
 		{name: "old _work in the target of the runner directory", before: linked + "mkdir -m 0755 _work; sleep 0.1", fails: "runner cannot write to /home/runner/actions-runner/_work, which belongs to root (ID 0). " + give},
 		{name: "old _diag that arvm changes", before: linked + "mkdir -m 0755 _diag; sleep 0.1", check: "stat -c %U /srv/target/_diag", want: "runner"},
