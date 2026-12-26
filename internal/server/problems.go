@@ -29,8 +29,9 @@ type answers struct {
 // the providers, the backends and the pools. started is when the server started.
 func (s *Server) problems(started, now time.Time) []notify.Status {
 	var statuses []notify.Status
-	silent := map[string]bool{}
+	silent, limits := map[string]bool{}, map[string]time.Duration{}
 	for _, a := range s.answers {
+		limits[a.provider] = a.limit
 		last, ok := a.last()
 		if !ok {
 			continue
@@ -54,7 +55,7 @@ func (s *Server) problems(started, now time.Time) []notify.Status {
 	_, paused := s.poolMgr.Paused()
 	statuses = append(statuses, backendProblems(pools, paused, now.Sub(started))...)
 	for _, p := range pools {
-		statuses = append(statuses, s.poolProblem(p, paused, silent[p.Config.Provider], now))
+		statuses = append(statuses, s.poolProblem(p, paused, silent[p.Config.Provider], limits[p.Config.Provider], now))
 	}
 	return statuses
 }
@@ -100,20 +101,26 @@ func backendProblems(pools []pool.Pool, paused bool, running time.Duration) []no
 }
 
 // poolProblem returns the state of a pool. silent is whether its provider does not answer.
-// Its runners can fail because of that alone, since they have to be registered.
-func (s *Server) poolProblem(p pool.Pool, paused, silent bool, now time.Time) notify.Status {
+// Its runners can fail because of that alone, since they have to be registered. So they
+// must fail for at least the provider's limit, or its problem would come second.
+//
+// The time between the first and the last failure counts, since nothing is known about the
+// time after that. While runners are wanted, there is an attempt every few minutes.
+func (s *Server) poolProblem(p pool.Pool, paused, silent bool, limit time.Duration, now time.Time) notify.Status {
 	title := "Pool " + notify.Name(p.Config.Name)
 	status := notify.Status{Key: "pool " + p.Config.Name, Ends: title + ": runners start again."}
-	if silent {
+	ignored := paused || !p.Enabled
+	if ignored || silent {
+		// What comes after that begins anew
 		s.poolMgr.ForgetFailures(p.Config.Name)
 	}
 	a := s.poolMgr.Attempts(p.Config.Name)
 	switch {
-	case paused || !p.Enabled:
+	case ignored:
 		status.State = notify.Ignored
 	case a.Works:
 		status.State = notify.Works
-	case a.Failures >= minFailures && now.Sub(a.First) >= problemAfter && now.Sub(a.Last) < pool.StaleFailures:
+	case a.Failures >= minFailures && a.Last.Sub(a.First) >= limit && now.Sub(a.Last) < pool.StaleFailures:
 		status.State = notify.Fails
 		status.Begins = fmt.Sprintf("%s: runners fail to start (%d times in a row). See: arvmctl runner logs %s", title, a.Failures, a.Runner)
 	default:

@@ -169,6 +169,65 @@ func TestCheck_Dropped(t *testing.T) {
 	}
 }
 
+// The beginning is reported again after exactly an hour, but not before.
+func TestCheck_RepeatTime(t *testing.T) {
+	testNotify(t, func(nt *notifyTest) {
+		nt.set("a", Fails)
+		nt.run(time.Minute)
+		nt.set("a", Works)
+		nt.run(time.Minute)
+		nt.set("a", Fails)
+		nt.run(58 * time.Minute)
+		nt.want("- a fails", "- a works")
+		nt.run(time.Minute)
+		nt.want("- a fails")
+	})
+}
+
+// News after a restart counts, although the problem was quiet for some time before.
+func TestCheck_NewsAfterRestart(t *testing.T) {
+	testNotify(t, func(nt *notifyTest) {
+		nt.set("a", Fails)
+		nt.run(time.Minute)
+		nt.set("a", Unknown)
+		nt.run(2 * time.Hour)
+		nt.restart()
+		nt.states["a"] = Status{State: Unknown, Quiet: time.Now()}
+		nt.run(2 * time.Hour)
+		nt.set("a", Works)
+		nt.run(time.Minute)
+		nt.want("- a fails", "- a works")
+	})
+}
+
+// The time without news begins again after each failure, and does not depend on a clock
+// that was wrong.
+func TestCheck_QuietBeginsAgain(t *testing.T) {
+	testNotify(t, func(nt *notifyTest) {
+		nt.set("a", Fails)
+		nt.run(time.Minute)
+		for range 3 {
+			nt.set("a", Unknown)
+			nt.run(2 * time.Hour)
+			nt.set("a", Fails)
+			nt.run(time.Minute)
+		}
+		nt.set("a", Works)
+		nt.run(time.Minute)
+		nt.want("- a fails", "- a works")
+
+		if err := nt.s.SetSetting(store.SettingReportedProblems, `{"b":{"reported":true,"quiet":"2999-01-01T00:00:00Z"}}`); err != nil {
+			nt.Fatal(err)
+		}
+		nt.restart()
+		nt.states = map[string]Status{"b": {State: Unknown}}
+		nt.run(quietLimit + 2*time.Minute)
+		nt.set("b", Works)
+		nt.run(time.Minute)
+		nt.want()
+	})
+}
+
 // A restart neither repeats a message nor loses the end.
 func TestCheck_Restart(t *testing.T) {
 	testNotify(t, func(nt *notifyTest) {

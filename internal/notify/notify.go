@@ -178,7 +178,7 @@ func (e entry) next(s Status, now time.Time) (after entry, line string) {
 		if e.Quiet.IsZero() || e.Quiet.After(now) {
 			after.Quiet = now.Round(0)
 		}
-		if !s.Quiet.IsZero() && s.Quiet.Before(after.Quiet) {
+		if !s.Quiet.IsZero() { // Also if there was news since after.Quiet
 			after.Quiet = s.Quiet.Round(0)
 		}
 		if now.Sub(after.Quiet) >= quietLimit {

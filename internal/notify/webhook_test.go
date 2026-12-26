@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -85,6 +86,25 @@ func TestSend_Errors(t *testing.T) {
 		if err == nil || err.Error() != tt.want {
 			t.Errorf("%s: expected %q, got %v", tt.name, tt.want, err)
 		}
+	}
+}
+
+// No connection stays open, and an answer cannot use much memory.
+func TestSend_Connection(t *testing.T) {
+	for size, want := range map[int]string{1 << 10: "", 200 << 10: "the connection failed"} {
+		closes := make(chan bool, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			closes <- r.Close
+			w.Header().Set("X-Long", strings.Repeat("x", size))
+		}))
+		err := Send(t.Context(), srv.URL, "text")
+		if got := fmt.Sprint(err); want == "" && err != nil || want != "" && got != want {
+			t.Errorf("Expected %q for a header of %d bytes, got %v", want, size, err)
+		}
+		if !<-closes {
+			t.Error("Expected a request that closes the connection")
+		}
+		srv.Close()
 	}
 }
 

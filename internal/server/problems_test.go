@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -152,7 +153,9 @@ func TestProblems_Backend(t *testing.T) {
 func TestProblems_Pool(t *testing.T) {
 	testProblems(t, func(pt *problemTest) {
 		pt.wantState("pool b", notify.Unknown)
-		pt.fail("b", 2)
+		pt.fail("b", 1)
+		time.Sleep(5 * time.Minute)
+		pt.fail("b", 1)
 		pt.wantProblems() // 10 minutes, but only two failures
 		pt.fail("b", 1)
 		pt.wantProblems("Pool b: runners fail to start (3 times in a row). See: arvmctl runner logs id-b")
@@ -172,8 +175,13 @@ func TestProblems_Pool(t *testing.T) {
 			if err := pt.srv.poolMgr.Resume(); err != nil {
 				pt.Fatal(err)
 			}
+			// It does not fail now only because it did before
+			pt.wantState("pool b", notify.Unknown)
+			pt.fail("b", 2)
+			pt.wantState("pool b", notify.Unknown)
+			pt.fail("b", 1)
+			pt.wantState("pool b", notify.Fails)
 		}
-		pt.wantState("pool b", notify.Fails)
 		pt.srv.poolMgr.ProvisionSucceeded("b")
 		pt.wantState("pool b", notify.Works)
 
@@ -191,14 +199,60 @@ func TestProblems_Pool(t *testing.T) {
 	})
 }
 
-// Three failures within a short time are not enough.
+// Failures within a short time are not enough, also long after them.
 func TestProblems_ShortPoolFailure(t *testing.T) {
 	testProblems(t, func(pt *problemTest) {
-		for range 3 {
+		failing := func(d time.Duration) {
+			for range 2 {
+				pt.srv.poolMgr.ProvisionFailed("b", "id")
+				time.Sleep(d / 2)
+			}
 			pt.srv.poolMgr.ProvisionFailed("b", "id")
+			pt.answered()
+		}
+		failing(problemAfter - time.Second)
+		for range 20 {
+			pt.wantState("pool b", notify.Unknown)
+			time.Sleep(5 * time.Minute)
+			pt.answered()
+		}
+		pt.srv.poolMgr.ProvisionSucceeded("b")
+		failing(problemAfter)
+		pt.wantState("pool b", notify.Fails)
+	})
+}
+
+// The delay between attempts stays while a pool is disabled.
+func TestProblems_KeepsDelay(t *testing.T) {
+	testProblems(t, func(pt *problemTest) {
+		pt.srv.poolMgr.ProvisionFailed("b", "id")
+		if err := pt.srv.poolMgr.Disable("b"); err != nil {
+			pt.Fatal(err)
+		}
+		pt.wantState("pool b", notify.Ignored)
+		if err := pt.srv.poolMgr.Enable("b"); err != nil {
+			pt.Fatal(err)
+		}
+		if !pt.srv.poolMgr.BackingOff("b") {
+			pt.Error("Expected the delay to stay")
+		}
+	})
+}
+
+// With a long poll_interval, an outage of Gitea is reported as that, and not as a pool.
+func TestProblems_LongPollInterval(t *testing.T) {
+	testProblems(t, func(pt *problemTest) {
+		const limit = problemAfter + 30*time.Minute
+		pt.srv.answers[1].limit = limit
+		for passed := time.Duration(0); passed < limit; passed += time.Minute {
+			pt.last[config.ProviderGitHub] = time.Now()
+			pt.srv.poolMgr.ProvisionFailed("a", "id")
+			pt.wantProblems()
 			time.Sleep(time.Minute)
 		}
-		pt.wantState("pool b", notify.Unknown)
+		pt.last[config.ProviderGitHub] = time.Now()
+		pt.srv.poolMgr.ProvisionFailed("a", "id")
+		pt.wantProblems("Gitea has not answered requests for jobs for 40 minutes.")
 	})
 }
 
@@ -208,10 +262,10 @@ func TestProblems_PoolWithoutProvider(t *testing.T) {
 		for range 3 {
 			pt.srv.poolMgr.ProvisionFailed("a", "id")
 			pt.srv.poolMgr.ProvisionFailed("b", "id")
-			time.Sleep(5 * time.Minute)
+			time.Sleep(6 * time.Minute)
 			pt.last[config.ProviderGitea] = time.Now()
 		}
-		pt.wantProblems("GitHub has not answered requests for jobs for 15 minutes.", "Pool a: runners fail to start (3 times in a row). See: arvmctl runner logs id")
+		pt.wantProblems("GitHub has not answered requests for jobs for 18 minutes.", "Pool a: runners fail to start (3 times in a row). See: arvmctl runner logs id")
 		pt.answered()
 		pt.wantState("pool b", notify.Unknown)
 		pt.fail("b", 2)
@@ -221,7 +275,61 @@ func TestProblems_PoolWithoutProvider(t *testing.T) {
 	})
 }
 
-// The server sends what it finds, and forgets it without a webhook.
+// The server sends what it finds.
+func TestServer_SendsProblems(t *testing.T) {
+	bodies := make(chan string, 1)
+	receiver := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		bodies <- string(data)
+	}))
+	defer receiver.Close() // Outside of the bubble, whose time it would stop
+	testProblems(t, func(pt *problemTest) {
+		s, err := store.New(filepath.Join(pt.TempDir(), "problems.db"))
+		if err != nil {
+			pt.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		pt.srv.cfg, pt.srv.store, pt.srv.log = &config.Config{}, s, logging.New("fatal")
+		pt.srv.cfg.Notifications.WebhookURL = receiver.URL
+		stop := startBackground(pt.Context(), pt.srv.watchProblems)
+		time.Sleep(problemAfter + time.Second)
+		stop()
+	})
+	select {
+	case body := <-bodies:
+		if !strings.Contains(body, "GitHub has not answered requests for jobs for 10 minutes.") {
+			t.Errorf("Unexpected message %s", body)
+		}
+	default:
+		t.Error("Expected a message")
+	}
+}
+
+// The server watches for problems while it runs. Without a webhook, it forgets them.
+func TestRun_WatchesProblems(t *testing.T) {
+	srv := newTestServer(t, "127.0.0.1:0")
+	(&recorder{}).use(srv)
+	if err := srv.store.SetSetting(store.SettingReportedProblems, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- srv.Run(ctx) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for found := true; found; time.Sleep(time.Millisecond) {
+		var err error
+		if _, found, err = srv.store.GetSetting(store.SettingReportedProblems); err != nil || time.Now().After(deadline) {
+			t.Fatalf("Expected the setting to be deleted, %v", err)
+		}
+	}
+	cancel()
+	if err := <-result; err != nil {
+		t.Error(err)
+	}
+}
+
+// The server forgets problems without a webhook.
 func TestServer_WatchProblems(t *testing.T) {
 	bodies := make(chan string, 1)
 	receiver := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {

@@ -41,10 +41,10 @@ arvm on build-host-1:
 |---------|--------|------|
 | GitHub or Gitea does not answer | There was no answer to a request for jobs for 10 minutes. For Gitea, `gitea.poll_interval` comes on top. A long [rate limit](http-api.md#check-the-connection-to-github-and-gitea) counts too. | It answers again, GitHub for all scale sets. |
 | A backend is not available | It did not work when arvm started, and has not worked for 10 minutes since. Only if enabled pools use it. | It works. |
-| Runners of a pool fail to start | At least three failed in a row, the first of them at least 10 minutes ago. Runners that fail together count once. | A runner of the pool starts. |
+| Runners of a pool fail to start | At least three failed in a row, and there were at least 10 minutes between the first and the last failure. For Gitea, `gitea.poll_interval` comes on top. Runners that fail together count once. | A runner of the pool starts. |
 
-- **Without new attempts,** arvm cannot know whether a pool works. If no jobs come for 3 hours, it drops the problem without a message. The next failures count from the beginning.
-- **Paused arvm, disabled pools:** arvm reports nothing new about pools and backends then, and drops what it reported without a message. The same applies to pools that are no longer in the configuration.
+- **Without new jobs,** arvm does not start runners, so it cannot know whether a pool works. A few failures within less than 10 minutes are therefore not reported, however long ago they were. A problem that was reported stays until a runner starts. If no jobs come for 3 hours, arvm drops it without a message, and the next failures count from the beginning.
+- **Paused arvm, disabled pools:** arvm reports nothing new about pools and backends then, and drops what it reported without a message. The failures of a pool count from the beginning when it is used again. The same applies to pools that are no longer in the configuration.
 - **If GitHub or Gitea does not answer,** arvm does not report the pools that need it too.
 - **If a backend stops working later,** the runners on it fail, so arvm reports the pools.
 - **Not reported:** failed jobs, about which GitHub can tell you itself, lost runners, jobs that wait since all runners are busy, and [kept machines](configuration.md#keep-the-machine-of-a-failed-job).
