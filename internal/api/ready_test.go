@@ -87,3 +87,43 @@ func TestReady_Gitea(t *testing.T) {
 		})
 	}
 }
+
+// The footer is on every page, so it must not tell more than /ready to those who may not
+// read.
+func TestReady_FooterWithoutPermission(t *testing.T) {
+	down := func() (time.Time, bool) { return time.Time{}, true }
+	for name, tt := range map[string]struct {
+		mode, path string
+		scopes     []string // Of the session, if it has any
+		gitea      bool
+		want       string
+	}{
+		"sign-in page":                {"required", "/signin", nil, true, "not ready"},
+		"sign-in page without Gitea":  {"required", "/signin", nil, false, "not ready"},
+		"signed in":                   {"required", "/", []string{"read"}, true, "no connection to GitHub and Gitea"},
+		"signed in without Gitea":     {"required", "/", []string{"read"}, false, "no connection to GitHub"},
+		"no authentication is needed": {"none", "/", nil, true, "no connection to GitHub and Gitea"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, s := setupDashboard(t, tt.mode)
+			srv.WatchGitHub(down)
+			if tt.gitea {
+				srv.WatchGitea(func() time.Time { return time.Time{} }, time.Second)
+			}
+			secret := ""
+			if tt.scopes != nil {
+				_, token, err := s.CreateToken("t", tt.scopes, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				secret = token
+			}
+			w := visit(srv, http.MethodGet, tt.path, secret, "")
+			checkStatus(t, w, http.StatusOK, "")
+			checkBody(t, w, `tint-danger" data-testid="health">`+tt.want+"<")
+			if tt.want == "not ready" && strings.Contains(w.Body.String(), "no connection") {
+				t.Error("Expected no names of providers")
+			}
+		})
+	}
+}

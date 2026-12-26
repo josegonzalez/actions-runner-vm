@@ -29,10 +29,10 @@ type View struct {
 	CanAdmin bool
 	// Flashes are the messages shown above the page content.
 	Flashes []Flash
-	// Version and Disconnected are shown in the footer. Disconnected names the
-	// providers that do not answer.
-	Version      string
-	Disconnected string
+	// Version and Problem are shown in the footer. Problem is why arvm cannot get
+	// jobs, or empty if it can.
+	Version string
+	Problem string
 	// Data is the page's own data.
 	Data any
 }
@@ -112,16 +112,29 @@ func (rd *renderer) execute(page, tmpl string, data any) (*bytes.Buffer, error) 
 // view returns the layout's data for a request.
 func (d *Dashboard) view(w http.ResponseWriter, r *http.Request, title, nav string, data any) View {
 	return View{
-		Title:        title,
-		Nav:          nav,
-		Token:        tokenFrom(r),
-		CanWrite:     d.can(r, store.ScopeWrite),
-		CanAdmin:     d.can(r, store.ScopeAdmin),
-		Flashes:      d.flasher().Take(w, r),
-		Version:      version.Info(),
-		Disconnected: strings.Join(d.deps.Disconnected(), " and "),
-		Data:         data,
+		Title:    title,
+		Nav:      nav,
+		Token:    tokenFrom(r),
+		CanWrite: d.can(r, store.ScopeWrite),
+		CanAdmin: d.can(r, store.ScopeAdmin),
+		Flashes:  d.flasher().Take(w, r),
+		Version:  version.Info(),
+		Problem:  d.problem(r),
+		Data:     data,
 	}
+}
+
+// problem returns why arvm cannot get jobs, or an empty text. Those who may not read
+// only learn what /ready says, since the footer is also on the sign-in page.
+func (d *Dashboard) problem(r *http.Request) string {
+	names := d.deps.Disconnected()
+	if len(names) == 0 {
+		return ""
+	}
+	if !d.can(r, store.ScopeRead) {
+		return "not ready"
+	}
+	return "no connection to " + strings.Join(names, " and ")
 }
 
 // render writes a whole page.

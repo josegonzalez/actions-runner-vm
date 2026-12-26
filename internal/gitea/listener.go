@@ -35,6 +35,10 @@ const (
 	// maxLabelSets is for how many sets of labels arvm logs that no pool has them
 	maxLabelSets = 100
 
+	// maxRetryWait is the longest wait after a poll that failed, unless the backoff is
+	// longer already
+	maxRetryWait = 10 * time.Second
+
 	// trackingLimit is how long arvm asks for a job that Gitea does not list any
 	// more, without learning that it is completed
 	trackingLimit = 24 * time.Hour
@@ -219,7 +223,8 @@ func (l *Listener) pollLoop(ctx, runnerCtx context.Context) {
 		if err := l.poll(ctx, runnerCtx); ctx.Err() != nil {
 			return
 		} else if err != nil {
-			wait = max(wait, backoff)
+			// A long interval would make a short failure last much longer
+			wait = max(min(wait, maxRetryWait), backoff)
 			backoff = min(backoff*2, l.maxBackoff)
 			l.log.Error().Err(err).Dur("retry_in", wait).Msg("Failed to get the jobs of Gitea")
 		} else {

@@ -35,8 +35,10 @@ type fakeAPI struct {
 	busy    bool
 	getErrs map[int64]error
 	gets    []int64
-	lists   int
-	listErr error
+	// runnerGets is how often a runner was asked for
+	runnerGets int
+	lists      int
+	listErr    error
 	// onGet can wait
 	onGet func(ctx context.Context, id int64)
 	// onList can change a list or wait
@@ -89,6 +91,7 @@ func (f *fakeAPI) GetJob(ctx context.Context, repository string, id int64) (*Job
 func (f *fakeAPI) GetRunner(_ context.Context, id int64) (*Runner, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.runnerGets++
 	return &Runner{ID: id, Busy: f.busy}, nil
 }
 
@@ -857,6 +860,49 @@ func TestListener_Loops(t *testing.T) {
 			t.Errorf("Expected the wait to start again, got %d requests", n-before)
 		}
 	})
+	// failOnce lets the second poll fail after a first one that works
+	failOnce := func(lt *listenerTest) {
+		lists := 0
+		lt.api.onList = func(_ context.Context, _ string, list *JobList) {
+			if lists++; lists == 2 {
+				lt.api.mu.Lock()
+				defer lt.api.mu.Unlock()
+				lt.api.listErr = errServer
+			}
+		}
+	}
+	for name, tt := range map[string]struct{ interval, retry time.Duration }{
+		"long interval":    {10 * time.Minute, 10 * time.Second},
+		"default interval": {10 * time.Second, 10 * time.Second},
+		"short interval":   {time.Second, 5 * time.Second},
+	} {
+		run(t, "one failure with a "+name, func(t *testing.T, lt *listenerTest, lists func() int) {
+			lt.l.interval = tt.interval
+			failOnce(lt)
+			_ = lt.l.Start(t.Context())
+			defer lt.l.Stop()
+			time.Sleep(tt.interval) // The second poll fails
+			lists()
+			failedAt := time.Now()
+			if since := failedAt.Sub(lt.l.LastResponse()); since != tt.interval {
+				t.Fatalf("Expected the last answer %s ago, got %s", tt.interval, since)
+			}
+			lt.api.mu.Lock()
+			lt.api.listErr = nil
+			lt.queued(1, "linux")
+			lt.api.mu.Unlock()
+			time.Sleep(tt.retry - time.Millisecond)
+			if lists(); lt.l.LastResponse().After(failedAt) {
+				t.Errorf("Expected no request before %s", tt.retry)
+			}
+			time.Sleep(time.Millisecond)
+			lists()
+			if since := time.Since(lt.l.LastResponse()); since != 0 {
+				t.Errorf("Expected an answer %s after the failure, the last one is %s ago", tt.retry, since)
+			}
+			lt.wantDemand(demands{"linux": {Assigned: 1}})
+		})
+	}
 	run(t, "wake", func(t *testing.T, lt *listenerTest, lists func() int) {
 		lt.l.interval, lt.l.convergeInterval = time.Hour, time.Hour
 		_ = lt.l.Start(t.Context())
@@ -1529,5 +1575,25 @@ func TestListener_LookupOrder(t *testing.T) {
 	}
 	if want := []int64{3, 4, 2, 1, 5}; !slices.Equal(got, want) {
 		t.Errorf("Expected the order %v, got %v", want, got)
+	}
+}
+
+// The runner manager can delete a runner while arvm asks for its job. If the repository is
+// gone too, the job is completed, so that there is nothing more to warn of or to ask for.
+func TestListener_RunnerDeletedDuringLookup(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	lt.runner("r1", "a", 42, "busy")
+	lt.storeJob(7, "r1")
+	lt.api.getErrs[7] = ErrRepositoryNotFound
+	lt.api.onGet = func(context.Context, int64) {
+		if err := lt.store.DeleteRunner("r1"); err != nil {
+			t.Error(err)
+		}
+	}
+	lt.poll()
+	lt.wantEvents("7 on 42 completed")
+	lt.wantLogged("Cannot tell whether", 0)
+	if n := lt.api.runnerGets; n != 0 {
+		t.Errorf("Expected no request for the runner, got %d", n)
 	}
 }
