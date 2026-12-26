@@ -51,7 +51,11 @@ func (h *hostTest) RoundTrip(r *http.Request) (*http.Response, error) {
 	h.mu.Lock()
 	h.requests = append(h.requests, r.URL.String())
 	h.mu.Unlock()
-	return h.answer(r)
+	resp, err := h.answer(r)
+	if resp != nil {
+		resp.Request = r
+	}
+	return resp, err
 }
 
 func (h *hostTest) count() int {

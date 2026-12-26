@@ -37,6 +37,7 @@ type fakeBackend struct {
 	getErr    error                                // Answers Get. Without it, the instance exists until it is deleted
 	onGet     func() (types.InstanceStatus, error) // Replaces the status and getErr
 	local     bool                                 // Whether instances are created locally
+	onHost    bool                                 // Whether they run on arvm's host
 	onStart   func()
 	onConsole func()
 	onDelete  func(ctx context.Context, id string) error
@@ -119,6 +120,8 @@ func (v backendView) Get(ctx context.Context, id string) (*types.Instance, error
 func (v backendView) Type() types.BackendType { return v.f.typ }
 
 func (v backendView) CreatesLocally() bool { return v.f.local }
+
+func (v backendView) OnThisHost(context.Context) bool { return v.f.onHost }
 
 func (v backendView) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	if v.f.createErr != nil {

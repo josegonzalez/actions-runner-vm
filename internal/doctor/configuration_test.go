@@ -364,6 +364,16 @@ func TestCredentialFix(t *testing.T) {
 			t.Errorf("Expected advice for %s (%v): %v, got %+v", tt.path, tt.err, tt.want, results)
 		}
 	}
+	// The same for the files of settings
+	path := "/run/credentials/arvm.service/key"
+	d := &doctor{Options: Options{}}
+	d.setDefaults()
+	for _, setting := range []string{"github.private_key_path", "gitea.token_path"} {
+		result := d.unreadable(setting, path, fmt.Errorf("failed to read: %w", &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission}))
+		if !strings.Contains(result.Text, setting+": "+path) || !strings.Contains(result.Fix, guide) {
+			t.Errorf("Expected advice for %s, got %+v", setting, result)
+		}
+	}
 	if got := credentialFix(fs.ErrPermission); got != "" {
 		t.Errorf("Expected no advice for an error without a path, got %q", got)
 	}

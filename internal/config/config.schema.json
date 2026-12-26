@@ -105,6 +105,20 @@
             "boolean",
             "null"
           ]
+        },
+        "cached_actions": {
+          "items": {
+            "type": "string",
+            "pattern": "^[^/@\\s]+/[^@\\s]+@\\S+$",
+            "examples": [
+              "actions/checkout@v5"
+            ]
+          },
+          "description": "Public actions on github.com, such as actions/checkout@v5, that arvm downloads once and copies into each instance of a backend on its own host.",
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

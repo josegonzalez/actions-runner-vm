@@ -70,6 +70,9 @@ type GlobalConfig struct {
 	// Show the pool and the image of a runner in the log of its job on GitHub.
 	// Everyone can read the logs of a public repository
 	JobLogDetails bool `yaml:"job_log_details" toml:"job_log_details" json:"job_log_details" jsonschema:"default=false"`
+	// Public actions on github.com, such as actions/checkout@v5, that arvm downloads
+	// once and copies into each instance of a backend on its own host
+	CachedActions []string `yaml:"cached_actions" toml:"cached_actions" json:"cached_actions" jsonschema:"pattern=^[^/@\\s]+/[^@\\s]+@\\S+$,example=actions/checkout@v5"`
 }
 
 // GitHubConfig contains GitHub App authentication settings.
@@ -516,6 +519,9 @@ func (c *Config) Validate() error {
 	}
 	if v := c.Global.RunnerVersion; v != "" && !runnerVersionPattern.MatchString(v) {
 		return errors.New("global.runner_version must look like 2.339.1")
+	}
+	if _, err := ParseCachedActions(c.Global.CachedActions); err != nil {
+		return err
 	}
 
 	if len(c.Backends) == 0 {

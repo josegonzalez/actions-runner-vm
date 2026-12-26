@@ -125,12 +125,13 @@ global:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`, in lowercase. `warning` is the same as `warn`. |
-| `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state and [downloaded runners](backends.md#downloads-of-the-runner). |
+| `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state, [downloaded runners](backends.md#downloads-of-the-runner) and [actions](#actions-on-the-host). |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools, of GitHub and [Gitea](gitea.md#the-shared-limit) together. Jobs above the limit wait on GitHub or Gitea. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
 | `fast_refill` | `true` | Create a missing runner [as soon as another one is deleted](#replacing-runners), instead of up to 10 seconds later. |
 | `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. A runner in the image is only used if it [has this version](backends.md#images-that-contain-the-runner). |
 | `job_log_details` | `false` | Show the pool and the image of a runner in the [log of its job](#details-in-the-log-of-a-job) on GitHub. |
+| `cached_actions` | None | Public actions, such as `actions/checkout@v5`, that arvm downloads once and copies into each instance. See [Actions on the host](#actions-on-the-host). |
 
 A configuration needs a [`github`](#github) section, a [`gitea`](#gitea) section or both.
 
@@ -171,6 +172,29 @@ arvm also shows no image if another registry can follow the first one, as in `pr
 The names of pools and the rest of an image's name are shown as they are, so check them before you turn this on. The runner's name has the pool's name in it in any case, but shortened if it is long.
 
 arvm writes the details to the file `.setup_info` in the runner's directory, and replaces one that the image already has. If that fails, the runner starts without them. Runners for Gitea do not show details.
+
+### Actions on the host
+
+Each job runs in a new instance, which downloads the actions of its workflow again. If one of the downloads fails, so does the job. arvm can keep the files of actions that you use often and copy them into each instance:
+
+```yaml
+global:
+  cached_actions:
+    - actions/checkout@v5
+    - actions/setup-node@v5
+    - docker/build-push-action@v6
+```
+
+- **Entries:** `owner/repository@reference`, where the reference is the tag, branch or full commit that the workflows use. Leave out a path, so `github/codeql-action@v3` is for `github/codeql-action/init@v3`. arvm does not look into composite actions, so list the actions that they use too.
+- **Backends:** only those on arvm's own host, as for [downloads of the runner](backends.md#downloads-of-the-runner). On others, jobs download the actions. If no GitHub pool has a backend on this host, arvm logs a warning. Runners for Gitea do not use the files.
+- **Only public repositories on github.com:** arvm downloads the files without signing in. With GitHub Enterprise Server, a job only uses a file if the server has the same commit.
+- **New versions:** arvm looks for a new commit of each tag and branch at startup and once a day. For each job, the runner asks GitHub for the commit and downloads the action if arvm has another one, so a job never gets an old version. As without arvm, a tag or branch can be moved to other code. If you don't want that, use full commits in the workflows.
+- **Tag and branch with the same name:** if they have different commits, arvm logs a warning and does not use the entry. List the commit instead.
+- **Failures:** arvm logs a warning and tries again after 5 minutes, then less and less often, at least every 6 hours. Runners do not wait for downloads, and start without the files that are missing. A repository that does not exist and a private one look the same to arvm.
+- **Files:** they are in the directory `actions` in the [data directory](#data-directory), which must exist. arvm downloads them again after each start. It refuses files of more than 200 MB, and those that would leave less than 1 GB free. If copying them into an instance takes longer than a minute, the runner starts without them. Files that are too large for that delay each runner by a minute, so list fewer actions then.
+- **Your own directory:** the instances get the files in `/opt/arvm/actions`, and the variable `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE` tells the runner so. If the image, its `/etc/environment`, the file `.env` in the runner's directory or [`instance.env`](#variables-and-hooks) sets the variable, that value counts.
+
+The runner still needs a connection to GitHub, also to look up the commits. Jobs still download Docker images of actions, and what actions download themselves, such as Node for `actions/setup-node`.
 
 ### Old runner versions
 
@@ -551,7 +575,7 @@ arvm deletes older data when it starts, and then every hour. `0` means the defau
 - Only one server can use a database. `arvm serve` locks a file next to it, such as `state.db.lock`, and exits if another server has the lock. The lock ends with the server, also after a crash. The file stays, and you should not delete it while arvm runs. Commands such as `arvm token create` work while the server runs.
 - If the file system does not support locks, as some network file systems do not, arvm logs a warning and starts. Make sure yourself that no other server uses the database.
 - Any local user who can read the lock file can lock it too, and so keep arvm from starting. Keep the directory of the database private. arvm creates the default one of a user with mode 0700, but not `/var/lib/arvm`, so [set its mode](systemd.md#install-the-service) when you create it.
-- arvm keeps the database private. It is not encrypted, and has names of repositories and jobs, and output of scripts and runners. A new one has mode 0600. When `arvm serve`, `arvm token` or `arvm shell` opens an existing one, arvm removes the rights of other users from `state.db`, `state.db-wal` and `state.db-shm`, if it may. It does not change those of the group, so to give a group access, set its rights and those of the directory yourself. On a Mac, the group is usually `staff`, which has all users of the machine, so run `chmod 600` on an existing database that is not in the default directory in your home.
+- arvm keeps the database private. It is not encrypted, and has names of repositories and jobs, and output of scripts and runners. A new one has mode 0600. When `arvm serve`, `arvm token` or `arvm shell` opens an existing one, arvm removes the rights of other users from `state.db`, `state.db-wal` and `state.db-shm`, if it may. It does not change those of the group, so to give a group access, set its rights and those of the directory yourself. On a Mac, the group is usually `staff`, which has all users of the machine, so stop arvm and run `chmod 600` on an existing database that is not in the default directory in your home. While arvm runs, `state.db-wal` and `state.db-shm` keep the rights of the group.
 - The database file does not shrink when data is deleted, but SQLite reuses the space. To shrink it, stop arvm and run `sqlite3 /var/lib/arvm/state.db VACUUM`, with the path of your database.
 
 ## Backup

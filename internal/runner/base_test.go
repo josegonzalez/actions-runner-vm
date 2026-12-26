@@ -43,6 +43,7 @@ type fakeCloner struct {
 	machines map[string]types.InstanceSpec
 	calls    []string
 	keyFile  string // Also part of the key, like user data
+	onHost   bool   // Whether they run on arvm's host
 	// unavailable are the names under which the backend does not work
 	unavailable map[string]bool
 
@@ -185,6 +186,8 @@ func (v fakeClonerView) Exec(ctx context.Context, id string, cmd []string, stdin
 func (v fakeClonerView) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader("")), nil
 }
+
+func (v fakeClonerView) OnThisHost(context.Context) bool { return v.f.onHost }
 
 func (v fakeClonerView) Get(ctx context.Context, id string) (*types.Instance, error) {
 	if !v.f.has(id) {

@@ -162,6 +162,9 @@ func TestRunnerOptions(t *testing.T) {
 	if got := runnerOptions(&config.Config{Global: config.GlobalConfig{DataDir: "/data"}}, nil).DataDir; got != "/data" {
 		t.Errorf("Expected downloads to be kept in the data directory, got %q", got)
 	}
+	if got := runnerOptions(&config.Config{Global: config.GlobalConfig{CachedActions: []string{"a/b@v1"}}}, nil).CachedActions; len(got) != 1 || got[0].String() != "a/b@v1" {
+		t.Errorf("Expected the cached actions, got %v", got)
+	}
 	if runnerOptions(&config.Config{}, nil).RunnerChecksums != nil {
 		t.Error("Expected no lookup without GitHub")
 	}

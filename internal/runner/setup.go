@@ -119,6 +119,14 @@ const startProgramScript = `start_program() {
 }
 `
 
+// cachedActionsScript is a part of GitHub's start script, whose third argument is the
+// directory with the actions that arvm copied. It is only a default, so it comes before
+// the variables that something else set.
+const cachedActionsScript = `if [ -n "$3" ] && [ -z "${ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE+x}" ]; then
+  ARVM_VARIABLES=("ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=$3" "${ARVM_VARIABLES[@]}")
+fi
+`
+
 // ownToolCacheScript is a part of other scripts, for GitHub's runner. Its function
 // own_tool_cache reports whether the runner in the current directory chooses a tool cache
 // itself.
