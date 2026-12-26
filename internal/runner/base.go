@@ -260,7 +260,8 @@ func (s *bases) start(ctx context.Context, b types.Backend, backend, hash string
 		s.m.log.Info().Str("base", hash).Str("backend", backend).Msg("Building base")
 		err := s.build(ctx, b, hash, spec, logOutput)
 		if err != nil {
-			s.m.log.Error().Err(err).Str("base", hash).Str("backend", backend).Msg("Failed to build base")
+			// It can have the output of a script
+			s.m.log.Error().Str("error", shorten(cleanOutput(err.Error()))).Str("base", hash).Str("backend", backend).Msg("Failed to build base")
 		} else {
 			s.m.log.Info().Str("base", hash).Str("backend", backend).Dur("duration", time.Since(start)).Msg("Base built")
 		}

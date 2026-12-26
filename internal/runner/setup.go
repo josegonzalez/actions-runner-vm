@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -27,6 +28,7 @@ chmod 0700 "$DIR/setup"
 // variables that the runner gets from /etc/environment, and ARVM_TOOL_CACHE to the tool
 // cache that these or the instance choose. It executes and expands nothing in the file.
 // It skips the names that bash does not allow to change, and that of the JIT config.
+// The tool cache is looked up with sh, since bash runs the file in BASH_ENV first.
 // Directories in PATH are only added, since an image can have more than its file.
 const environmentScript = `read_environment() {
   local LINE NAME VALUE DIR FILE_PATH MISSING
@@ -55,7 +57,7 @@ const environmentScript = `read_environment() {
     case ":$PATH:$MISSING" in *":$DIR:"*) ;; *) MISSING+="$DIR:" ;; esac
   done
   if [ -n "$MISSING" ]; then ARVM_VARIABLES+=("PATH=$MISSING$PATH"); fi
-  ARVM_TOOL_CACHE="$(env "${ARVM_VARIABLES[@]}" bash -c 'printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}"')"
+  ARVM_TOOL_CACHE="$(env "${ARVM_VARIABLES[@]}" sh -c 'printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}"')"
 }
 read_environment
 `
@@ -63,18 +65,40 @@ read_environment
 // errBaseFilesChanged means that a base would have other contents than its hash says.
 var errBaseFilesChanged = errors.New("the user data or the setup script changed while the base was built")
 
+// maxSetupScript limits the size of a setup script.
+const maxSetupScript = 1 << 20
+
 // ReadSetupScript returns the contents of a pool's setup script, which must have a line
 // with its interpreter. They are nil if path is empty.
 func ReadSetupScript(path string) ([]byte, error) {
 	if path == "" {
 		return nil, nil
 	}
-	script, err := os.ReadFile(path)
+	// Opening a pipe would wait for a writer
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	script, err := io.ReadAll(io.LimitReader(file, maxSetupScript+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(script) > maxSetupScript {
+		return nil, fmt.Errorf("%s is larger than 1 MiB", path)
+	}
 	if !bytes.HasPrefix(script, []byte("#!")) {
 		return nil, fmt.Errorf("%s must start with #! and an interpreter, such as #!/bin/bash", path)
+	}
+	if line, _, _ := bytes.Cut(script, []byte("\n")); bytes.HasSuffix(line, []byte("\r")) {
+		return nil, fmt.Errorf("%s has Windows line endings (CRLF), so its interpreter would not be found. Save it with Unix line endings (LF)", path)
 	}
 	return script, nil
 }
@@ -86,10 +110,18 @@ func (m *Manager) runSetupScript(ctx context.Context, b types.Backend, instanceI
 	defer cancel()
 	result, err := b.Exec(limited, instanceID, []string{"bash", "-c", setupScript}, bytes.NewReader(script))
 	if err != nil {
-		if ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("setup script took longer than %s", m.limits.setup)
+		// The output until then can say what took so long
+		output := ""
+		if result != nil {
+			output = strings.TrimSpace(joinOutput(result.Stdout, result.Stderr))
 		}
-		return fmt.Errorf("setup script failed: %w", err)
+		if output != "" {
+			output = ", output: " + output
+		}
+		if ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("setup script took longer than %s%s", m.limits.setup, output)
+		}
+		return fmt.Errorf("setup script failed: %w%s", err, output)
 	}
 	if result.ExitCode != 0 {
 		// Many programs print their errors to stdout

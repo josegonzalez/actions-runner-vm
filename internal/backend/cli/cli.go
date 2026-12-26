@@ -22,7 +22,8 @@ const (
 )
 
 // Run runs cmd, which must have been created with ctx. A non-zero exit code is
-// not an error. Only the end of long output is returned.
+// not an error. Only the end of long output is returned. If the command was stopped with
+// ctx or could not run, the result is not nil and has the output until then.
 func Run(ctx context.Context, cmd *exec.Cmd, stdin io.Reader) (*types.ExecResult, error) {
 	var stdout, stderr tailBuffer
 	cmd.Stdout = &stdout
@@ -31,19 +32,17 @@ func Run(ctx context.Context, cmd *exec.Cmd, stdin io.Reader) (*types.ExecResult
 		cmd.Stdin = stdin
 	}
 
-	exitCode := 0
-	if err := run(ctx, cmd); err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			return nil, err
-		}
-		exitCode = exitErr.ExitCode()
+	err := run(ctx, cmd)
+	result := &types.ExecResult{Stdout: string(stdout.Bytes()), Stderr: string(stderr.Bytes())}
+	var exitErr *exec.ExitError
+	switch {
+	case errors.As(err, &exitErr):
+		result.ExitCode = exitErr.ExitCode()
+	case err != nil:
+		result.ExitCode = -1
+		return result, err
 	}
-	return &types.ExecResult{
-		Stdout:   string(stdout.Bytes()),
-		Stderr:   string(stderr.Bytes()),
-		ExitCode: exitCode,
-	}, nil
+	return result, nil
 }
 
 // Logs runs cmd, which must have been created with ctx and print logs, and

@@ -155,6 +155,7 @@ packages:
 - cloud-init runs for every runner, before the runner is registered, so each package adds to the startup time. [`min_runners`](configuration.md#pools) hides that delay. With [cloning](#cloning-runners-from-a-base), cloud-init only runs when a base is built.
 - If cloud-init fails or takes longer than 15 minutes, so does the runner, and the error is in its logs. Errors that cloud-init can recover from, such as an unknown key, do not count.
 - Keep `#cloud-config` as the first line. Without it, cloud-init ignores the file, and arvm does not detect that.
+- Only root and the user that runs arvm should be able to write to the file and its directory, since cloud-init runs its commands as root in the instances.
 - arvm refuses to start if it cannot read the file, and reads it again for each runner. With cloning, a changed file leads to a new base.
 
 The image must contain cloud-init. Otherwise runners fail with an error that says so:
@@ -200,12 +201,17 @@ touch "$NODE.complete"
 
 **Everything that the script writes stays in the base, and every job can read it.** That includes the login that `docker login` saves. Do not put secrets into the script, and end it with `docker logout` if it logs in.
 
+**Everyone who can read the runner's logs can also see what the script prints.** It must not print secrets, for example through `set -x`.
+
+Only root and the user that runs arvm should be able to write to the script and its directory, since arvm runs it as root in the instances.
+
 - **When it runs:** with [cloning](#cloning-runners-from-a-base), once for each base, and never in a clone. On the other backends, it runs for every runner and adds its whole time to each of them. Use an image there that already has the tools.
 - **Order:** [`user_data`](#installing-packages-with-cloud-init), Docker, the runner, and then the script. Use `user_data` for what has to happen while the machine boots, such as packages and mirrors, and the script for what needs Docker. A pool can have both. The script also works with `docker` backends, which have no cloud-init.
 - **Docker:** set `nested: true` if the script uses Docker, also if the image already contains it. arvm then waits until Docker answers before it runs the script. It does not wait on `docker` backends. With Sysbox, the Docker of the image already runs by then. With Kata Containers, Docker never runs, so a script that uses it fails.
 - **The script:** its first line chooses the interpreter, such as `#!/bin/bash`. It gets no arguments and an empty standard input. arvm deletes its copy afterwards.
-- **Failures:** if the script ends with an exit code other than 0, or takes longer than 30 minutes, the base or the runner fails. The error has the end of its output. Start the script with `set -e`, so that it does not go on after an error. Its other output is in the [logs](http-api.md#runner-logs) of the runner that it ran for, or that started the build of the base.
-- **Changes:** arvm reads the file again for each base or runner. With cloning, changed contents lead to a new base for the next runner. arvm refuses to start if it cannot read the file, or if its first line does not start with `#!`.
+- **Failures:** if the script ends with an exit code other than 0, or takes longer than 30 minutes, the base or the runner fails. The error has the end of its output. Start the script with `set -e`, so that it does not go on after an error. Its other output is in the [logs](http-api.md#runner-logs) of the runner that it ran for, or that waited for the base and started its build. If arvm rebuilds an old base in the background, the output is only in arvm's own log.
+- **Background processes:** redirect their output, as in `command >/dev/null 2>&1 &`. Otherwise the script may not end before the time limit, for example on Firecracker.
+- **Changes:** arvm reads the file again for each base or runner. With cloning, changed contents lead to a new base for the next runner. arvm refuses to start if it cannot read the file, if it is not a regular file of at most 1 MiB, if its first line does not start with `#!`, or if that line has a Windows line ending.
 - **Disk space:** what the script leaves in a base takes space on your Mac once, and [does not count](#cloning-runners-from-a-base) towards the `disk_gb` of the clones. Without cloning, it takes space for each runner and counts towards its `disk_gb`.
 
 ### Variables and the tool cache

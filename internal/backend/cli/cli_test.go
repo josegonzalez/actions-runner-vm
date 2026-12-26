@@ -29,6 +29,18 @@ func TestRun(t *testing.T) {
 	}
 }
 
+func TestRunKeepsTheOutputOfAStoppedCommand(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result, err := Run(ctx, sh(ctx, "echo one; echo two; echo oops >&2; exec sleep 30"), nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Expected the context's error, got %v", err)
+	}
+	if result == nil || result.Stdout != "one\ntwo\n" || result.Stderr != "oops\n" || result.ExitCode != -1 {
+		t.Errorf("Expected the output until then, got %+v", result)
+	}
+}
+
 func TestRunKeepsTheEndOfLongOutput(t *testing.T) {
 	ctx := context.Background()
 	script := "head -c 5000000 /dev/zero; printf end"

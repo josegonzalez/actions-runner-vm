@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -183,6 +184,19 @@ func TestSetupScript_Fails(t *testing.T) {
 	}
 }
 
+func TestSetupScript_LongOutputInLog(t *testing.T) {
+	bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{withScript(clonePool("p1", "b1"), setupFile(t, testSetup))}})
+	bt.b.onSetup = func(context.Context) (*types.ExecResult, error) {
+		return &types.ExecResult{ExitCode: 3, Stderr: strings.Repeat("x", 1<<20) + "the end"}, nil
+	}
+	bt.run("p1")
+	for line := range strings.SplitSeq(bt.log.String(), "\n") {
+		if strings.Contains(line, "Failed to build base") && (len(line) > 10<<10 || !strings.Contains(line, "exit code 3") || !strings.Contains(line, "the end")) {
+			t.Errorf("Expected the start and the end of the error, got %d bytes", len(line))
+		}
+	}
+}
+
 func TestSetupScript_Limits(t *testing.T) {
 	const limit = 50 * time.Millisecond
 	const want = "setup script took longer than 50ms"
@@ -201,6 +215,30 @@ func TestSetupScript_Limits(t *testing.T) {
 		bt.b.onSetup = func(ctx context.Context) (*types.ExecResult, error) { return nil, hang(ctx) }
 		bt.wantState(bt.run("p1").ID, StateFailed, want)
 		bt.wantCount("delete arvm.build.", 1)
+	})
+
+	// What the script printed until then is in the error, and so in the logs
+	stopped := &types.ExecResult{ExitCode: -1, Stdout: "pulling one\npulling two\n", Stderr: "slow network\n"}
+	const wantOutput = want + ", output: pulling one\npulling two\nslow network"
+	t.Run("output without cloning", func(t *testing.T) {
+		tt := newTracked(t)
+		tt.b.typ = types.BackendFirecracker
+		tt.m.limits.setup = limit
+		tt.b.results = map[string]*types.ExecResult{setupScript: stopped}
+		tt.hangIn(setupScript)
+		id, _ := tt.startSetup(testSetup, config.ProviderGitHub)
+		tt.want(id, StateFailed, false)
+		tt.wantMessage(id, wantOutput)
+		logs, err := tt.s.ListRunnerLogs(id, 0)
+		if err != nil || !slices.ContainsFunc(logs, func(l store.RunnerLog) bool { return strings.Contains(l.Message, wantOutput) }) {
+			t.Errorf("Expected the output in the logs, got %+v, %v", logs, err)
+		}
+	})
+	t.Run("output in a base", func(t *testing.T) {
+		bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{withScript(clonePool("p1", "b1"), setupFile(t, testSetup))}})
+		bt.m.limits.setup = limit
+		bt.b.onSetup = func(ctx context.Context) (*types.ExecResult, error) { return stopped, hang(ctx) }
+		bt.wantState(bt.run("p1").ID, StateFailed, wantOutput)
 	})
 
 	// The time for the script comes on top of that for the rest
@@ -494,6 +532,24 @@ func TestStartScript_NamesOfTheScript(t *testing.T) {
 				t.Errorf("Expected the JIT config to stay, got %v", vars)
 			}
 		})
+	}
+}
+
+// bash runs the file in BASH_ENV before anything else, but that is only for the runner.
+func TestStartScript_BashEnv(t *testing.T) {
+	for _, provider := range providers {
+		for _, content := range []string{"echo noise\n", "exit 3\n"} {
+			t.Run(provider+" "+content, func(t *testing.T) {
+				st := newStartTest(t, provider)
+				file := filepath.Join(st.dir, "bash-env")
+				writeFile(t, file, content)
+				writeFile(t, filepath.Join(st.dir, "environment"), "BASH_ENV="+file+"\n")
+				vars, _ := st.run(t)
+				if want := filepath.Join(st.dir, "hostedtoolcache"); vars["RUNNER_TOOL_CACHE"] != want || vars["BASH_ENV"] != file {
+					t.Errorf("Expected the tool cache %s and the variable, got %v", want, vars)
+				}
+			})
+		}
 	}
 }
 

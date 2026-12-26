@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -378,6 +379,14 @@ func TestCheckFiles(t *testing.T) {
 		return path
 	}
 	userData, script := file("user-data.yaml", "#cloud-config\n"), file("setup.sh", "#!/bin/sh\n")
+	windows, large, pipe := file("windows.sh", "#!/bin/sh\r\necho\r\n"), file("large.sh", "#!/bin/sh\n"+strings.Repeat("#", 1<<20)), filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	largest, link := file("largest.sh", "#!/bin/sh\n"+strings.Repeat("#", 1<<20-10)), filepath.Join(dir, "link")
+	if err := os.Symlink(script, link); err != nil {
+		t.Fatal(err)
+	}
 	noInterpreter, missing := file("other.sh", "docker pull node:24\n"), filepath.Join(dir, "missing")
 	for _, tt := range []struct {
 		instance config.InstanceConfig
@@ -388,6 +397,12 @@ func TestCheckFiles(t *testing.T) {
 		{config.InstanceConfig{UserData: missing, SetupScript: script}, []string{"instance.user_data of pool p2", missing}},
 		{config.InstanceConfig{UserData: userData, SetupScript: missing}, []string{"instance.setup_script of pool p2", missing}},
 		{config.InstanceConfig{SetupScript: noInterpreter}, []string{"instance.setup_script of pool p2", noInterpreter, "#!"}},
+		{config.InstanceConfig{SetupScript: windows}, []string{"instance.setup_script of pool p2", windows, "Windows line endings"}},
+		{config.InstanceConfig{SetupScript: large}, []string{"instance.setup_script of pool p2", large, "larger than 1 MiB"}},
+		{config.InstanceConfig{SetupScript: pipe}, []string{"instance.setup_script of pool p2", pipe, "not a regular file"}},
+		{config.InstanceConfig{SetupScript: dir}, []string{"instance.setup_script of pool p2", dir, "not a regular file"}},
+		{config.InstanceConfig{SetupScript: largest}, nil},
+		{config.InstanceConfig{SetupScript: link}, nil},
 	} {
 		// New returns the error
 		srv := newTestServer(t, "")
