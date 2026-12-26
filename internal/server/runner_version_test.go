@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,8 +25,10 @@ func versionServer(t *testing.T, version string, tokens bool) (srv *Server, aske
 			_, _ = io.WriteString(w, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`)
 			return
 		}
-		_, version, _ := strings.Cut(r.URL.Path, "/deprecations/")
-		asked <- version
+		if !strings.HasSuffix(r.URL.Path, "/rate_limit") {
+			_, version, _ := strings.Cut(r.URL.Path, "/deprecations/")
+			asked <- version
+		}
 		<-r.Context().Done()
 	}))
 	t.Cleanup(gh.Close)
@@ -100,12 +103,51 @@ func TestRunnerVersionIsWatched(t *testing.T) {
 // Without a github section, there is nothing to watch.
 func TestRun_NoRunnerVersion(t *testing.T) {
 	srv := newTestServer(t, "127.0.0.1:0")
-	srv.watchRunnerVersion = nil
+	srv.watchRunnerVersion, srv.watchRateLimits = nil, nil
 	parts := &recorder{}
 	parts.use(srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := srv.Run(ctx); err != nil {
 		t.Error(err)
+	}
+}
+
+// Run starts both loops about GitHub, and returns only after they ended.
+func TestRun_Watches(t *testing.T) {
+	srv := newTestServer(t, "127.0.0.1:0")
+	parts := &recorder{}
+	parts.use(srv)
+	started, ended := make(chan struct{}, 2), atomic.Int32{}
+	watch := func(ctx context.Context) {
+		started <- struct{}{}
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond) // Such as a request that ends
+		ended.Add(1)
+	}
+	srv.watchRunnerVersion, srv.watchRateLimits = watch, watch
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- srv.Run(ctx) }()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(30 * time.Second):
+			t.Fatal("Expected both to start")
+		}
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Expected Run to return")
+	}
+	if got := ended.Load(); got != 2 {
+		t.Errorf("Expected both to end first, got %d", got)
 	}
 }

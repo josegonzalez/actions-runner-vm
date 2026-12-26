@@ -45,6 +45,9 @@ type Server struct {
 	// watchRunnerVersion warns before GitHub stops accepting the Actions runner,
 	// until ctx is done. It is nil without a github section.
 	watchRunnerVersion func(ctx context.Context)
+	// watchRateLimits is like it, and keeps the metrics of GitHub's rate limits up to
+	// date.
+	watchRateLimits func(ctx context.Context)
 }
 
 // backends is the part of backend.Coordinator that the server controls.
@@ -179,7 +182,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 
 	// Initialize the listeners
 	var listeners []jobListener
-	var watchRunnerVersion func(ctx context.Context)
+	var watchRunnerVersion, watchRateLimits func(ctx context.Context)
 	if ghClient != nil {
 		listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.GroupsOf(config.ProviderGitHub), disp, runnerMgr, log.WithComponent("listener"))
 		listeners = append(listeners, listener)
@@ -187,6 +190,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 
 		installed := cmp.Or(cfg.Global.RunnerVersion, runnerversion.Default)
 		watchRunnerVersion = func(ctx context.Context) { ghClient.WatchRunnerVersion(ctx, installed) }
+		watchRateLimits = ghClient.WatchRateLimits
 	}
 	if giteaClient != nil {
 		interval, err := cfg.Gitea.Interval()
@@ -219,6 +223,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		apiServer:  apiServer,
 
 		watchRunnerVersion: watchRunnerVersion,
+		watchRateLimits:    watchRateLimits,
 	}, nil
 }
 
@@ -362,9 +367,11 @@ func (s *Server) Run(ctx context.Context) error {
 	stopCleanup := s.startCleanup(ctx, cleanupInterval)
 	defer stopCleanup()
 
-	if s.watchRunnerVersion != nil {
-		stopWatch := startBackground(ctx, s.watchRunnerVersion)
-		defer stopWatch()
+	for _, watch := range []func(context.Context){s.watchRunnerVersion, s.watchRateLimits} {
+		if watch != nil {
+			stopWatch := startBackground(ctx, watch)
+			defer stopWatch()
+		}
 	}
 
 	// Start API server in goroutine

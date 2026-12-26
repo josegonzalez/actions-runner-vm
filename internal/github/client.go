@@ -30,9 +30,12 @@ const restTimeout = time.Minute
 // Client wraps the GitHub API client.
 type Client struct {
 	client         *github.Client // Use rest for requests
+	limits         *github.Client // Only for the rate limits, since client would remember them
+	waits          *askedWait     // Of all requests
 	scaleSets      scaleSetCalls
 	cfg            config.GitHubConfig
 	log            *logging.Logger
+	metrics        *metrics.Metrics
 	installationID int64
 	removeTimeout  time.Duration // Limits RemoveUnlessBusy, including retries
 	runnerRequests *rateLimit    // For requests about runners with scaleSets
@@ -78,8 +81,9 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 
 	// Below the transport that adds the token, so that the limit covers the request
 	// for the token too. That one does not follow redirects.
+	waits := &askedWait{}
 	restTransport := &redirectTransport{apiURL: apiURL, next: &limitedTransport{
-		next:    &instrumentedTransport{next: rest.Transport, metrics: m},
+		next:    &instrumentedTransport{next: rest.Transport, metrics: m, waits: waits},
 		applies: func(*http.Request) bool { return true },
 	}}
 	transport, err := ghinstallation.New(&tokenTransport{restTransport}, cfg.AppID, cfg.InstallationID, privateKey)
@@ -102,6 +106,9 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		ghClient = github.NewClient(httpClient)
 	}
 
+	limits := github.NewClient(httpClient)
+	limits.BaseURL = ghClient.BaseURL
+
 	scopeURL, err := configURL(cfg)
 	if err != nil {
 		return nil, err
@@ -120,7 +127,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		},
 	}, scaleset.WithHTTPClient(&http.Client{
 		Transport: &redirectTransport{apiURL: apiURL, next: &limitedTransport{
-			next:    &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m},
+			next:    &instrumentedTransport{next: scaleSetHTTP.Transport, metrics: m, waits: waits},
 			applies: asksForToken,
 		}},
 		Timeout: scaleSetHTTP.Timeout,
@@ -131,9 +138,12 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 
 	return &Client{
 		client:         ghClient,
+		limits:         limits,
+		waits:          waits,
 		scaleSets:      scaleSetCalls{scaleSets},
 		cfg:            cfg,
 		log:            log,
+		metrics:        m,
 		installationID: cfg.InstallationID,
 		removeTimeout:  10 * time.Second,
 		runnerRequests: newRateLimit("existing runners", log),

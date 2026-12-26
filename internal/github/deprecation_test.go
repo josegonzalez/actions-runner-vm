@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -25,11 +26,14 @@ func versionClient(t *testing.T, cfg config.GitHubConfig, answers ...answer) (c 
 	time.Sleep(time.Until(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)))
 
 	paths, logs = &[]string{}, &syncBuffer{}
+	var mu sync.Mutex
 	rest := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		got := answer{status: http.StatusCreated, body: `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`}
 		if !strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			mu.Lock()
 			got = answers[min(len(*paths), len(answers)-1)]
 			*paths = append(*paths, r.Method+" "+r.URL.Path)
+			mu.Unlock()
 		}
 		header := http.Header{}
 		for name, value := range got.header {

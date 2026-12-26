@@ -12,6 +12,7 @@ import (
 type instrumentedTransport struct {
 	next    http.RoundTripper
 	metrics *metrics.Metrics
+	waits   *askedWait // Can be nil
 }
 
 func (t *instrumentedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -21,6 +22,7 @@ func (t *instrumentedTransport) RoundTrip(r *http.Request) (*http.Response, erro
 	code := 0
 	if resp != nil {
 		code = resp.StatusCode
+		t.waits.note(resp)
 	}
 	t.metrics.GitHubRequest(endpoint, method, code, err)
 	return resp, err
@@ -41,6 +43,7 @@ func endpointName(r *http.Request) string {
 		{"/actions/runner-registration", "runner_registration"},
 		{"/acquirejobs", "acquire_jobs"},
 		{"/generatejitconfig", "jit_config"},
+		{"/rate_limit", "rate_limit"},
 	} {
 		if strings.HasSuffix(path, e.suffix) {
 			return e.name

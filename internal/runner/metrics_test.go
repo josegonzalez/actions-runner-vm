@@ -6,8 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
+	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -221,4 +224,18 @@ func TestMetrics_JobWaitWithoutStart(t *testing.T) {
 	if sum := metricstest.Gather(t, m.metrics)[`arvm_job_wait_seconds_sum{pool="test-pool"}`]; sum < 30 || sum > 40 {
 		t.Errorf("Expected about 30 seconds, got %v", sum)
 	}
+}
+
+// Gitea does not say how long a job waited for a runner.
+func TestMetrics_JobWaitGiteaPool(t *testing.T) {
+	_, s, b, gh := setupLifecycle(t)
+	log := logging.New("error")
+	pools := pool.NewManager([]config.PoolConfig{
+		{Name: "on-gitea", Provider: config.ProviderGitea, Backend: "b"}, {Name: "on-github", Backend: "b"},
+	}, s, log)
+	m := NewManager(s, b, Providers{GitHub: gh}, pools, Options{}, log)
+	metricstest.Gather(t, m.metrics).Check(t, "arvm_job_wait", metricstest.Series{
+		`arvm_job_wait_seconds_count{pool="on-github"}`: 0,
+		`arvm_job_wait_seconds_sum{pool="on-github"}`:   0,
+	})
 }

@@ -72,6 +72,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	}
 	reply("POST /api/v3/app/installations/2/access_tokens", http.StatusCreated, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`)
 	reply("POST /api/v3/orgs/my-org/actions/runners/registration-token", http.StatusCreated, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`)
+	reply("GET /api/v3/rate_limit", http.StatusOK, `{"resources":{"core":{"limit":5000,"remaining":4990,"reset":1}}}`)
 	reply("POST /api/v3/actions/runner-registration", http.StatusOK, fmt.Sprintf(`{"url":%q,"token":%q}`, g.URL+"/tenant", adminToken))
 	reply("GET "+scaleSets, http.StatusOK, `{"count":0,"value":[]}`)
 	reply("POST "+scaleSets, http.StatusOK, `{"id":1,"name":"arvm-linux"}`)
@@ -406,6 +407,15 @@ func TestEndToEnd(t *testing.T) {
 	if ready, err := reader.Ready(ctx); ready || err != nil {
 		t.Errorf("Expected not to be ready before the start, got %t and %v", ready, err)
 	}
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		ghClient.WatchRateLimits(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-watched
+	}()
 	if err := listener.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

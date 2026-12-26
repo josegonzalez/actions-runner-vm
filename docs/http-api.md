@@ -502,7 +502,7 @@ service:
 ```
 
 - You can leave out `authorization` in the same cases as for Prometheus. Add `scheme: https` if you enabled TLS.
-- The names of the metrics are those in the tables below. The receiver adds `up`, which is `0` if it cannot read them, and a few about reading, such as `scrape_duration_seconds`. A histogram is one metric there, and not three with `_bucket`, `_sum` and `_count`. The metrics contain the names of pools and backends.
+- The names of the metrics are those in the tables below. The receiver adds `up`, which is `0` if it cannot read them, and a few about reading, such as `scrape_duration_seconds`. A histogram is one metric there, and not three with `_bucket`, `_sum` and `_count`. The metrics contain the names of pools and backends, and that of the organization or repository in `github.scope.name`.
 - arvm only listens on `localhost` by default. Keep it that way, and run the collector's container with `--network host`. This also works on a Mac with Orbstack, and with Docker Desktop 4.34 or later if you enable host networking in its settings. With `host.docker.internal` as the target instead, use a token in `optional` or `required` mode, or add the name to [`api.allowed_hosts`](configuration.md#api). If arvm has to listen on another address, set `api.auth.mode` to `required` and use TLS, see [Remote access](#remote-access): in `optional` mode, anyone who reaches the API can leave out the token and delete runners. On a Mac, also see [what jobs can reach](#jobs-on-a-mac).
 - Before version 0.144.0, `otlp_http` was called `otlphttp`. The example was tested with version 0.167.0.
 - The collector has to reach arvm's API. Running a collector next to arvm that passes the data on is better than opening the API to the network.
@@ -541,7 +541,7 @@ groups:
           summary: Jobs of the pool {{ $labels.pool }} wait long for a runner
 ```
 
-The last line of `expr` leaves out a [pause](command-reference.md#pause) and the time after it, in which the jobs start that waited for its end. Without that line, the rule fires after a long pause.
+The last line of `expr` leaves out a [pause](command-reference.md#pause) and the time after it, in which the jobs start that waited for its end. Without that line, the rule fires after a long pause. On a server with few jobs, a single one that waited long is enough for the rule to fire.
 
 ### Alert when GitHub does not answer
 
@@ -556,6 +556,20 @@ groups:
         for: 5m
         annotations:
           summary: arvm cannot get jobs from GitHub
+```
+
+### Alert when GitHub's rate limit runs out
+
+This rule fires if less than a tenth of the requests is left that [GitHub allows per hour](#githubs-rate-limits):
+
+```yaml
+groups:
+  - name: arvm-rate-limit
+    rules:
+      - alert: ArvmGitHubRateLimit
+        expr: arvm_github_rate_limit_remaining / arvm_github_rate_limit < 0.1
+        annotations:
+          summary: Few requests to GitHub are left for {{ $labels.scope }} ({{ $labels.resource }})
 ```
 
 ### Alert when Gitea does not answer
@@ -593,6 +607,20 @@ These are read when Prometheus asks for them:
 - The numbers of waiting and running jobs come from GitHub and Gitea. They keep their last value while arvm has no connection to them.
 - If arvm cannot read its database, the request returns `500` without any metrics, instead of wrong numbers. Prometheus then sets `up` to `0`.
 
+### GitHub's rate limits
+
+GitHub limits how many requests to its REST API the installation of the app may send per hour. Other programs that use the same installation share these limits. arvm reads them when it starts and then once a minute, which does not count against them. Prometheus gets the last answer:
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `arvm_github_rate_limit` | Gauge | `scope`, `resource` | Requests that GitHub allows per hour. |
+| `arvm_github_rate_limit_remaining` | Gauge | `scope`, `resource` | Requests that are left until GitHub resets the limit. |
+
+- `scope` is `github.scope.name` from the configuration.
+- `resource` is `core` for most requests, or `actions_runner_registration` for those that register runners. One that is not in GitHub's answer has no metrics.
+- If GitHub does not answer or refuses the request, the metrics are missing until it answers. arvm logs a warning, at most one per hour, and waits longer after each failure, up to an hour. While GitHub asks arvm to wait, it does not send this request, and the metrics are missing too. They are also missing without a [`github`](configuration.md#github) section, and with a GitHub Enterprise Server that has no rate limits.
+- The requests for jobs go to another service of GitHub, which these numbers are not about.
+
 ### Events
 
 Counters and histograms start at 0 when arvm starts:
@@ -620,9 +648,9 @@ Counters and histograms start at 0 when arvm starts:
 | `path` | Path from [Endpoints](#endpoints), with placeholders such as `{id}`, or of a dashboard page, such as `/runners/{id}`, and `/static/` for its styles and scripts. `unmatched` for requests to anything else, or with a method that the path does not support. |
 | `method` | HTTP method, or `other` if it is not a common one. |
 | `code` | HTTP status. For GitHub and Gitea, `error` if there was no response, or `canceled` if arvm stopped waiting for one. |
-| `endpoint` | For GitHub: `access_token`, `registration_token`, `runner_registration`, `scale_sets`, `sessions`, `messages`, `acquire_jobs`, `jit_config`, `runners` or `other`. For Gitea: `jobs`, `runners`, `registration_token`, `register` or `other`. |
+| `endpoint` | For GitHub: `access_token`, `registration_token`, `runner_registration`, `scale_sets`, `sessions`, `messages`, `acquire_jobs`, `jit_config`, `runners`, `rate_limit` or `other`. For Gitea: `jobs`, `runners`, `registration_token`, `register` or `other`. |
 
-- `arvm_job_wait_seconds` uses the times of GitHub, not the clock of the host. It includes the time while arvm was [paused](command-reference.md#pause), the pool was disabled, or arvm was not running. Jobs that were canceled before a runner got them are not included, and neither are jobs that still wait. `arvm_queue_size` shows the latter. A job that starts again since its runner was lost counts once, for its first runner.
+- `arvm_job_wait_seconds` uses the times of GitHub, not the clock of the host. Only if GitHub does not say when the runner got the job, the time when arvm heard of it counts. It includes the time while arvm was [paused](command-reference.md#pause), the pool was disabled, or arvm was not running. Jobs that were canceled before a runner got them are not included, and neither are jobs that still wait. `arvm_queue_size` shows the latter. A job that starts again since its runner was lost counts once, for its first runner.
 - There are no waiting times for Gitea pools. Gitea creates all jobs when a workflow starts, so its time would include the jobs that a job `needs`, and does not show how long the job waited for a runner.
 - `arvm_runner_provisioning_duration_seconds` is the time until a runner is started. It does not include waiting for one of the places of [`dispatch_concurrency`](configuration.md#global), or the runner's connection to GitHub.
 - arvm waits for jobs by asking GitHub for `messages`. GitHub answers when there is one, or after about a minute, so a steady number of these requests is normal.

@@ -26,6 +26,7 @@ func recordAll(m *metrics.Metrics) {
 	m.APIRequest(http.MethodGet, "/health", http.StatusOK)
 	m.APIRequestDuration(http.MethodGet, "/health", time.Second)
 	m.GitHubRequest("messages", http.MethodGet, http.StatusOK, nil)
+	m.RateLimit("o", "core", 5000, 4990)
 	m.GiteaRequest("jobs", http.MethodGet, http.StatusOK, nil)
 	m.BackendOperation("b", "create", nil)
 }
@@ -54,6 +55,8 @@ func TestHandler(t *testing.T) {
 		`arvm_api_request_duration_seconds_count{method="GET",path="/health"}`:           1,
 		`arvm_api_request_duration_seconds_sum{method="GET",path="/health"}`:             1,
 		`arvm_github_requests_total{code="200",endpoint="messages",method="GET"}`:        1,
+		`arvm_github_rate_limit{resource="core",scope="o"}`:                              5000,
+		`arvm_github_rate_limit_remaining{resource="core",scope="o"}`:                    4990,
 		`arvm_gitea_requests_total{code="200",endpoint="jobs",method="GET"}`:             1,
 		`arvm_backend_operations_total{backend="b",operation="create",result="success"}`: 1,
 	})
@@ -83,13 +86,19 @@ func TestConventions(t *testing.T) {
 
 // Prometheus finds quantiles between the limits of the buckets.
 func TestJobWaited_Buckets(t *testing.T) {
-	m := metrics.New()
-	m.JobWaited("p", 42*time.Second)
-	w := httptest.NewRecorder()
-	m.Handler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
-	for _, want := range []string{`arvm_job_wait_seconds_bucket{pool="p",le="30"} 0`, `arvm_job_wait_seconds_bucket{pool="p",le="45"} 1`} {
-		if !strings.Contains(w.Body.String(), want) {
-			t.Errorf("Expected %s in:\n%s", want, w.Body.String())
+	for wait, limits := range map[time.Duration][2]string{
+		42 * time.Second: {"30", "45"},
+		5 * time.Hour:    {"3600", "21600"},
+		23 * time.Hour:   {"21600", "86400"},
+	} {
+		m := metrics.New()
+		m.JobWaited("p", wait)
+		w := httptest.NewRecorder()
+		m.Handler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		for i, limit := range limits {
+			if want := fmt.Sprintf(`arvm_job_wait_seconds_bucket{pool="p",le="%s"} %d`, limit, i); !strings.Contains(w.Body.String(), want) {
+				t.Errorf("%s: expected %s in:\n%s", wait, want, w.Body.String())
+			}
 		}
 	}
 }
