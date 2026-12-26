@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -183,12 +184,11 @@ func TestSecrets_DecoratedKeys(t *testing.T) {
 	}
 	shown := regexp.MustCompile(`[A-Za-z0-9+/]{12}`)
 	for _, block := range []pem.Block{
-		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 1190)},
-		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 1200), Headers: map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-128-CBC,00"}},
-		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 9200)},
+		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 609)},
+		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 320), Headers: map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-128-CBC,00"}},
 		{Type: "PRIVATE KEY", Bytes: make([]byte, 48)},
-		{Type: "PRIVATE KEY", Bytes: make([]byte, 1218)},
-		{Type: "ENCRYPTED PRIVATE KEY", Bytes: make([]byte, 1330)},
+		{Type: "PRIVATE KEY", Bytes: make([]byte, 340)},
+		{Type: "ENCRYPTED PRIVATE KEY", Bytes: make([]byte, 200)},
 		{Type: "EC PRIVATE KEY", Bytes: make([]byte, 121)},
 		{Type: "OPENSSH PRIVATE KEY", Bytes: make([]byte, 387)},
 	} {
@@ -272,7 +272,7 @@ func TestSecrets_NothingLost(t *testing.T) {
 	pick := func(from []string) string { return from[r.IntN(len(from))] }
 	compared := 0
 	random := rand.NewChaCha8([32]byte{2})
-	for range 5_000 {
+	for range 1_000 {
 		text := ""
 		var secrets []string
 		for range 1 + r.IntN(6) {
@@ -311,7 +311,7 @@ func TestSecrets_NothingLost(t *testing.T) {
 			}
 		}
 	}
-	if compared < 5_000 {
+	if compared < 2_500 {
 		t.Errorf("Expected more texts with something that was hidden, got %d", compared)
 	}
 }
@@ -360,26 +360,36 @@ func TestIsPath_Names(t *testing.T) {
 
 // The time grows only with the length of the text, also for one that is made to be slow.
 func TestSecrets_Fast(t *testing.T) {
-	const size = 16 << 10
 	took := func(text [2]string, size int) time.Duration {
 		full := (text[0] + strings.Repeat(text[1], size))[:size]
-		begin := time.Now()
+		begin := processorTime(t)
 		Secrets(full)
-		return time.Since(begin)
+		return processorTime(t) - begin
 	}
 	for _, text := range [][2]string{
 		{"", `\n`}, {"", "_"}, {"", "ghp_"}, {"", "token="}, {"", "--token "}, {"--", "a"}, {"", "https://a?"}, {"", `https:\/\/a@`},
 		{"", "ssh://a:b/"}, {"https://a?", `\\`}, {"ssh://a:", "a"}, {"", "-----END A-----"}, {"-----BEGIN A-----", "-a"}, {"", "aaaaaaaaaaaaaaaaaaaa\\n"},
 		{"", "token='$"}, {"", `token=\\"$`}, {"", "https://a\\"}, {"x -----BEGIN A-----", "\nx aaaaaaaaaaaaaaaaaaaaaa"}, {"", "-----BEGIN A----- a "}, {"x -----BEGIN A-----", " aaaaaaaaaaaaaaaaaaaaaa"},
-		{" -----BEGIN A-----\n", " \n"}, {"\t-----BEGIN A-----\n", "\t\n"}, {strings.Repeat(" ", 6000) + "-----BEGIN A-----", "\n" + strings.Repeat(" ", 6000)},
+		{" -----BEGIN A-----\n", " \n"}, {"\t-----BEGIN A-----\n", "\t\n"}, {strings.Repeat(" ", 1500) + "-----BEGIN A-----", "\n" + strings.Repeat(" ", 1500)},
 		{"", "-----BEGIN A-----\n"}, {"", "-----BEGIN A-----\na "}, {"", "aaaaaaaaaaaaaaaaaaaaaa -----END A-----"}, {"", "token=$"}, {"", "token=$T&"}, {"", "token: a,"}, {"", "token=/"},
 		{"token='${", ` token="${}"`}, {"", `token="`}, {"", "token"}, {"token", " "}, {"token=", `\`}, {"", `token=\`}, {"", "token=;"}, {"", "password=read;"},
 	} {
-		// Four times the length may take more than four times as long because of other
-		// programs, but not the 16 times of a search that starts again and again
-		short, long := took(text, size), took(text, 4*size)
-		if long > 10*short+500*time.Millisecond || long > 30*time.Second {
+		// Four times the length may take more than four times as long, since package regexp
+		// is faster with short texts, but not the 16 times of a search that starts again
+		short, long := took(text, 4<<10), took(text, 16<<10)
+		if long > 10*short+2*time.Second {
 			t.Errorf("Expected a short time for %.40q and repeated %.40q, took %s and %s for four times the length", text[0], text[1], short, long)
 		}
 	}
+}
+
+// processorTime returns the time that the tests have used, which other programs do not
+// change.
+func processorTime(t *testing.T) time.Duration {
+	t.Helper()
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }

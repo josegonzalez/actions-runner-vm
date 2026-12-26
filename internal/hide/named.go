@@ -24,7 +24,8 @@ var (
 )
 
 const (
-	// maxFlag is longer than the start of any flag that someone is likely to use.
+	// maxFlag is longer than the start of any flag that someone is likely to use, and
+	// than the backslashes of any line break.
 	maxFlag = 40
 	// publicKey before a token makes it the name of a public value in .NET.
 	publicKey = "PublicKey"
@@ -39,14 +40,9 @@ const (
 func named(text string) []part {
 	var parts []part
 	hidden, bareEnd := 0, 0 // Where the last hidden value and the last one without quotes end
-	for next := 0; ; {
-		m := secretName.FindStringSubmatchIndex(text[next:])
-		if m == nil {
-			return parts
-		}
-		name, value, start := next+m[0], next+m[3], next+m[1] // value has the quote, start does not
-		between := text[next+m[2] : value]
-		next = start
+	for _, m := range secretName.FindAllStringSubmatchIndex(text, -1) {
+		name, value, start := m[0], m[3], m[1] // value has the quote, start does not
+		between := text[m[2]:value]
 		if start < hidden || name >= len(publicKey) && strings.EqualFold(text[name-len(publicKey):name], publicKey) {
 			continue
 		}
@@ -56,7 +52,7 @@ func named(text string) []part {
 		}
 
 		if start > value {
-			if !strings.ContainsAny(between, `"'`) && afterQuote.MatchString(text[start:]) {
+			if !strings.ContainsAny(between, `"'`) && afterQuote.MatchString(text[start:min(len(text), start+maxFlag)]) {
 				continue
 			}
 			value := quotedValue(text[start:], text[value:start])
@@ -80,6 +76,7 @@ func named(text string) []part {
 		}
 		parts = append(parts, part{start, hidden, true})
 	}
+	return parts
 }
 
 // quotedValue returns the start of a text up to the quote that closes the given one,
