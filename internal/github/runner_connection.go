@@ -32,13 +32,15 @@ func (c *Client) RunnerConnection(ctx context.Context, name string, id int64) (t
 	return types.ConnectionUnknown, nil
 }
 
-// markRESTUnavailable is markUnavailable for errors of the REST API.
+// markRESTUnavailable is markUnavailable for errors of the REST API. An invalid answer
+// counts too, since it is probably not from GitHub, but from a proxy for example.
 func markRESTUnavailable(err error) error {
 	var connection *url.Error
 	var limit *github.RateLimitError
 	var secondary *github.AbuseRateLimitError
 	var refused *github.ErrorResponse
 	unavailable := errors.Is(err, context.DeadlineExceeded) || errors.As(err, &connection) ||
+		errors.Is(err, errInvalidAnswer) ||
 		errors.As(err, &limit) || errors.As(err, &secondary)
 	if errors.As(err, &refused) {
 		switch refused.Response.StatusCode {

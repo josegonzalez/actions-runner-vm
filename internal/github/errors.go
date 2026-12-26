@@ -2,12 +2,15 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/google/go-github/v60/github"
@@ -190,10 +193,44 @@ func safelyDo(call func() error) error {
 }
 
 // rest calls the REST API. All its requests are sent with this method, so that
-// their errors have no secrets, and that an invalid answer does not crash arvm. The
-// library that gets the installation token panics if the answer is null.
+// their errors have no secrets, and that an invalid answer does not crash arvm.
 func (c *Client) rest(call func(api *github.Client) error) error {
-	return safelyDo(func() error { return call(c.client) })
+	return safelyDo(func() error {
+		err := call(c.client)
+		if cannotRead(err) {
+			return invalidAnswer(err)
+		}
+		return err
+	})
+}
+
+// get is rest for a GET request, whose path is in the error about an invalid answer.
+func (c *Client) get(path string, call func(api *github.Client) error) error {
+	err := c.rest(call)
+	var named *url.Error // Has the address of the request
+	if errors.Is(err, errInvalidAnswer) && !errors.As(err, &named) {
+		return fmt.Errorf("GET %s: %w", shortAddress(c.client.BaseURL.String()+path), err)
+	}
+	return err
+}
+
+// cannotRead reports whether an error is about the content of an answer with
+// success. Errors of the request itself can have such a cause too.
+func cannotRead(err error) bool {
+	var request *url.Error
+	if errors.As(err, &request) {
+		return false
+	}
+	var syntax *json.SyntaxError
+	var kind *json.UnmarshalTypeError
+	var date *time.ParseError
+	return errors.As(err, &syntax) || errors.As(err, &kind) || errors.As(err, &date) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// invalidAnswer returns errInvalidAnswer for the error of reading an answer. The
+// text does not have the reason, which can quote the answer.
+func invalidAnswer(err error) error {
+	return &detailError{errInvalidAnswer.Error(), fmt.Errorf("%w: %w", errInvalidAnswer, err)}
 }
 
 // scaleSetCalls has the calls of the scale set client that arvm uses. It does not
