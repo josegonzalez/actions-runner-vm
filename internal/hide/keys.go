@@ -1,6 +1,9 @@
 package hide
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // maxKey is longer than the lines of any usual key.
 const maxKey = 16 << 10
@@ -29,7 +32,10 @@ var (
 	keyMark = regexp.MustCompile(`-----(BEGIN|END)(?:[A-Z0-9 +]|%20|\\+u0020)+-----`)
 	// The groups end with the key. A shorter line needs something that ends it
 	afterBegin = longest(`^(?:(` + keyLines + keyLast + `)(?:` + keyBreak + `|` + keyQuote + `)|(` + keyLines + `(?:` + keyLast + `)?` + keyStop + `)|(` + keyLines + `))`)
-	beforeEnd  = longest(`(?:` + keyPrefix + keyChar + `{20,}` + keySpace + `)+(?:` + keyPrefix + keyChar + `+` + keySpace + `)?` + keyStop)
+	// Without the word KEY in the marks, such as around a log, a line as long as this one
+	// says that it is a key. The ID of a commit is shorter
+	keyLine   = regexp.MustCompile(keyChar + `{41}`)
+	beforeEnd = longest(`(?:` + keyPrefix + keyChar + `{20,}` + keySpace + `)+(?:` + keyPrefix + keyChar + `+` + keySpace + `)?` + keyStop)
 )
 
 // longest returns a pattern that hides the most if it matches in more than one way.
@@ -39,7 +45,8 @@ func longest(pattern string) *regexp.Regexp {
 	return re
 }
 
-// keys finds keys. All between two marks is hidden, unless that is too long for a key.
+// keys finds keys. All between two marks is hidden, unless that is too long for a key or
+// normal text between other marks.
 // Then, or if a mark is missing, only what looks like a part of a key is. Each part of the
 // text between two marks is only read once.
 func keys(text string) []part {
@@ -63,7 +70,10 @@ func keys(text string) []part {
 		}
 		if end < len(marks) && marks[end][0]-after <= maxKey {
 			done = marks[end][1]
-			parts = append(parts, part{start, done, true})
+			isKey := i+1 < end || strings.Contains(text[start:after], "KEY") || strings.Contains(text[marks[end][0]:done], "KEY")
+			if isKey || keyLine.MatchString(text[after:marks[end][0]]) {
+				parts = append(parts, part{start, done, true})
+			}
 			i = end
 			continue
 		}

@@ -9,8 +9,10 @@ var (
 	// A name, what stands between it and its value, and a quote before that
 	secretName = regexp.MustCompile(`(?i)(?:token|password|passwd|passphrase|secret(?:[_-]?(?:access[_-]?)?key)?|api[_-]?key|account[_-]?key)` +
 		`(\\*["']?(?:\s*[:=]\s*|\s+))(\\*["'])?`)
-	// This follows a quote that ends a text, such as in "password="
-	afterQuote = regexp.MustCompile(`^(?:[\s,;)\]}]|\\+[nr])`)
+	// This follows a quote that ends a text, such as in "password=", but a value can
+	// start with it too
+	afterQuote  = regexp.MustCompile(`^(?:[\s,;)\]}]|\\+[nr])`)
+	quoteOrLine = regexp.MustCompile(`\\*["']|[\r\n]`)
 	// A value without quotes around it. A quote is a part of it only before a letter
 	bareValue  = regexp.MustCompile(`^(?:[^\s"'\\]|(?:'|\\["'])[A-Za-z0-9]|\\[^\s"'bfnrt])+`)
 	flagBefore = regexp.MustCompile(`(?i)--[a-z0-9-]*$`)
@@ -40,6 +42,19 @@ const (
 func named(text string) []part {
 	var parts []part
 	hidden, bareEnd := 0, 0 // Where the last hidden value and the last one without quotes end
+	open, read := map[string]bool{}, 0
+	// inQuotes reports whether a quote in the same line is still open at a position
+	inQuotes := func(quote string, at int) bool {
+		for _, q := range quoteOrLine.FindAllString(text[read:at], -1) {
+			if q == "\n" || q == "\r" {
+				clear(open)
+			} else {
+				open[q] = !open[q]
+			}
+		}
+		read = at
+		return open[quote]
+	}
 	for _, m := range secretName.FindAllStringSubmatchIndex(text, -1) {
 		name, value, start := m[0], m[3], m[1] // value has the quote, start does not
 		between := text[m[2]:value]
@@ -52,7 +67,7 @@ func named(text string) []part {
 		}
 
 		if start > value {
-			if !strings.ContainsAny(between, `"'`) && afterQuote.MatchString(text[start:min(len(text), start+maxFlag)]) {
+			if !strings.ContainsAny(between, `"'`) && afterQuote.MatchString(text[start:min(len(text), start+maxFlag)]) && inQuotes(text[value:start], value) {
 				continue
 			}
 			value := quotedValue(text[start:], text[value:start])
