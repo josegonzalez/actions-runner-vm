@@ -62,7 +62,7 @@ func TestJobStartsOnAnotherRunner(t *testing.T) {
 			}
 			start := func(id string) {
 				t.Helper()
-				if err := tt.m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: id}); err != nil {
+				if err := tt.m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: id, Repository: "o/a", RunID: 1}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -182,6 +182,8 @@ func TestJobIDOfOtherJob(t *testing.T) {
 					}
 				}
 
+				// Without both, a job that ended on another runner is another one
+				same := tc.same && (tc.name != "neither" || status != "completed")
 				event := types.JobEvent{RequestID: 5, RunnerName: "r2", Repository: tc.repository, RunID: tc.runID, Result: "succeeded"}
 				for range 2 {
 					if err := tt.m.JobStarted(event); err != nil {
@@ -189,10 +191,10 @@ func TestJobIDOfOtherJob(t *testing.T) {
 					}
 				}
 				jobs, err := tt.s.ListJobs(time.Now().Add(-time.Hour), "")
-				if err != nil || (len(jobs) == 1) != tc.same || len(jobs) > 2 {
-					t.Fatalf("Expected one job: %v, got %+v, %v", tc.same, jobs, err)
+				if err != nil || (len(jobs) == 1) != same || len(jobs) > 2 {
+					t.Fatalf("Expected one job: %v, got %+v, %v", same, jobs, err)
 				}
-				if tc.same {
+				if same {
 					if onSecond := jobs[0].RunnerID.String == "r2"; onSecond != (status != "completed") {
 						t.Errorf("Expected a job without an end to start again, got %+v", jobs[0])
 					}
@@ -250,6 +252,72 @@ func TestJobOfRenamedRepository(t *testing.T) {
 
 // IDs of Gitea's jobs repeat after it was installed again, so the same ID on another
 // runner is a job of its own.
+// A message can lack the repository and the run. The runner tells which job is meant.
+func TestJobWithoutRepositoryAndRun(t *testing.T) {
+	start := func(tt *tracked, event types.JobEvent) {
+		tt.Helper()
+		if err := tt.m.JobStarted(event); err != nil {
+			tt.Fatal(err)
+		}
+		tt.want(event.RunnerName, StateBusy, true)
+	}
+	end := func(tt *tracked, name string) {
+		tt.Helper()
+		if err := tt.m.JobCompleted(context.Background(), types.JobEvent{RequestID: 5, RunnerName: name, Result: "succeeded"}); err != nil {
+			tt.Fatal(err)
+		}
+		tt.m.wg.Wait()
+	}
+	wantJobs := func(tt *tracked, want map[string]string) {
+		tt.Helper()
+		jobs, err := tt.s.ListJobs(time.Now().Add(-time.Hour), "")
+		if err != nil {
+			tt.Fatal(err)
+		}
+		got := make(map[string]string)
+		for _, j := range jobs {
+			got[j.RunnerID.String+" "+j.Repository.String] = j.Status
+		}
+		if len(jobs) != len(want) || !maps.Equal(got, want) {
+			tt.Errorf("Expected %v, got %v", want, got)
+		}
+	}
+	first := types.JobEvent{RequestID: 5, RunnerName: "r1", Repository: "o/a", RunID: 1}
+	second := types.JobEvent{RequestID: 5, RunnerName: "r2", Repository: "o/b", RunID: 2}
+
+	t.Run("end", func(t *testing.T) {
+		tt := newTracked(t)
+		tt.add("r1", StateIdle, true, 0)
+		tt.add("r2", StateIdle, true, 0)
+		start(tt, first)
+		start(tt, second)
+		end(tt, "r1")
+		tt.want("r2", StateBusy, true)
+		wantJobs(tt, map[string]string{"r1 o/a": "completed", "r2 o/b": "in_progress"})
+	})
+	t.Run("start", func(t *testing.T) {
+		tt := newTracked(t)
+		tt.add("r1", StateIdle, true, 0)
+		tt.add("r2", StateIdle, true, 0)
+		start(tt, first)
+		end(tt, "r1")
+		start(tt, types.JobEvent{RequestID: 5, RunnerName: "r2"})
+		wantJobs(tt, map[string]string{"r1 o/a": "completed", "r2 ": "in_progress"})
+	})
+	t.Run("earlier server", func(t *testing.T) {
+		tt := newTracked(t)
+		tt.add("r1", StateIdle, true, 0)
+		start(tt, first)
+		job, err := tt.s.GetJobOfRunner("", 5, "r1")
+		if err != nil || job == nil {
+			t.Fatal(job, err)
+		}
+		tt.m.lastOldJob = job.ID
+		start(tt, types.JobEvent{RequestID: 5, RunnerName: "r1"})
+		wantJobs(tt, map[string]string{"r1 o/a": "in_progress", "r1 ": "in_progress"})
+	})
+}
+
 func TestGitea_JobStartsOnAnotherRunner(t *testing.T) {
 	gt := newGiteaTest(t)
 	gt.both("r1", 41, StateIdle, "online", time.Hour)

@@ -14,8 +14,8 @@ import (
 const settingLastOldJob = "github_server_last_old_job"
 
 // runURLs returns a function for the address of a job's run, which is empty if
-// there is none. Jobs of an earlier server, up to the ID lastOld, have none, since the same address at
-// the configured server could be another run.
+// there is none. Jobs of an earlier server, up to the ID lastOld, have none, since the
+// same address at the configured server could be another run.
 func runURLs(cfg config.GitHubConfig, lastOld int64) (func(*store.Job) string, error) {
 	runURL, err := github.RunURLs(cfg)
 	if err != nil {

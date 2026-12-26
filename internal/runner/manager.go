@@ -1076,14 +1076,27 @@ func (m *Manager) gotJob(id string) {
 
 // storedJob returns the record of an event's job, or nil if there is none. r is its
 // runner, or nil. Jobs of an earlier GitHub server, another repository or another run
-// are other jobs, also with the same ID. The IDs of Gitea's jobs start again as those of its runners, so they only stand
-// for one job together with the runner.
+// are other jobs, also with the same ID. Without the repository and the run, a job of
+// the same runner comes first, and one that ended on another runner is another job. The
+// IDs of Gitea's jobs start again as those of its runners, so they only stand for one
+// job together with the runner.
 func (m *Manager) storedJob(r *store.Runner, event types.JobEvent) (*store.Job, error) {
 	switch {
 	case event.Provider != config.ProviderGitea:
-		return m.store.GetJobByProviderID(event.Provider, event.RequestID, store.JobMatch{
+		unknown := r != nil && event.Repository == "" && event.RunID == 0
+		if unknown {
+			job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
+			if err != nil || job != nil && job.ID > m.lastOldJob {
+				return job, err
+			}
+		}
+		job, err := m.store.GetJobByProviderID(event.Provider, event.RequestID, store.JobMatch{
 			LastOld: m.lastOldJob, Repository: event.Repository, RunID: event.RunID,
 		})
+		if unknown && job != nil && job.CompletedAt.Valid {
+			return nil, err
+		}
+		return job, err
 	case r != nil:
 		return m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
 	}
