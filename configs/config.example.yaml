@@ -173,6 +173,8 @@ api:
   # Names besides localhost that requests without a token can use over HTTP
   # allowed_hosts: [runner-host]
   auth:
+    # Only required protects the API, also on localhost: on a Mac with Orbstack,
+    # jobs can reach it there
     mode: optional  # none | optional | required
   tls:
     enabled: false

@@ -339,7 +339,7 @@ api:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `listen` | `127.0.0.1:8443` | Address and port. Read about [authentication](http-api.md#authentication) before using anything but localhost. |
+| `listen` | `127.0.0.1:8443` | Address and port. Read about [authentication](http-api.md#authentication) before using anything but localhost, and on a Mac with Orbstack also about [jobs that can reach localhost](http-api.md#jobs-on-a-mac-with-orbstack). |
 | `allowed_hosts` | None | Host names, besides `localhost`, that [requests without a token](http-api.md#requests-without-a-token) can use to reach arvm over plain HTTP. Give names without a scheme, port, path or `*`, such as `runner-host`. IP addresses always work. |
 | `auth.mode` | `optional` | When requests need a token: `none`, `optional` or `required`. Only `required` [protects the API](http-api.md#authentication). Create a token before you use it. |
 | `tls.enabled` | `false` | Serve HTTPS. Without it, tokens can be read on the network. |

@@ -24,9 +24,13 @@ Whoever can use the API can delete runners and stop pools. `api.auth.mode` decid
 | `optional` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. This is the default. | Are limited to the token's scopes, and rejected if it is not valid. |
 | `required` | Are rejected. | Are limited to the token's scopes, and rejected if it is not valid. |
 
-**`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners and stop pools. Set the mode to `required` if other users or machines can reach the API.
+**`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners and stop pools. Set the mode to `required` if other users, machines or jobs can reach the API.
 
 Managing tokens needs a token with the `admin` scope in every mode, including `none`. `/health`, `/ready` and the same paths under `/api/v1/` never need a token.
+
+### Jobs on a Mac with Orbstack
+
+**Listening on `localhost` does not keep jobs out.** On a Mac with Orbstack, jobs can reach an API that only listens there, from containers of the `docker` backend and from machines with [`isolate_network: "false"`](backends.md#isolated-machines). Machines with the default settings cannot connect to it. If jobs can reach the API, set the mode to `required`.
 
 ### Requests without a token
 
@@ -126,6 +130,8 @@ Over plain HTTP, anyone on the network path can read a token and use it. Keep `l
 ```bash
 ssh -L 8443:localhost:8443 my-host
 ```
+
+On a Mac with Orbstack, `localhost` does not keep out [jobs](#jobs-on-a-mac-with-orbstack).
 
 To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS. A proxy must pass the `Authorization` header on to arvm.
 
@@ -437,7 +443,7 @@ service:
 
 - You can leave out `authorization` in the same cases as for Prometheus. Add `scheme: https` if you enabled TLS.
 - The names of the metrics are those in the tables below. The receiver adds `up`, which is `0` if it cannot read them, and a few about reading, such as `scrape_duration_seconds`. A histogram is one metric there, and not three with `_bucket`, `_sum` and `_count`. The metrics contain the names of pools and backends.
-- arvm only listens on `localhost` by default. Keep it that way, and run the collector's container with `--network host`. This also works on a Mac with Orbstack, and with Docker Desktop 4.34 or later if you enable host networking in its settings. With `host.docker.internal` as the target instead, use a token in `optional` or `required` mode, or add the name to [`api.allowed_hosts`](configuration.md#api). If arvm has to listen on another address, set `api.auth.mode` to `required` and use TLS, see [Remote access](#remote-access): in `optional` mode, anyone who reaches the API can leave out the token and delete runners.
+- arvm only listens on `localhost` by default. Keep it that way, and run the collector's container with `--network host`. On a Mac with Orbstack, also see [what jobs can reach](#jobs-on-a-mac-with-orbstack). This also works on a Mac with Orbstack, and with Docker Desktop 4.34 or later if you enable host networking in its settings. With `host.docker.internal` as the target instead, use a token in `optional` or `required` mode, or add the name to [`api.allowed_hosts`](configuration.md#api). If arvm has to listen on another address, set `api.auth.mode` to `required` and use TLS, see [Remote access](#remote-access): in `optional` mode, anyone who reaches the API can leave out the token and delete runners.
 - Before version 0.144.0, `otlp_http` was called `otlphttp`. The example was tested with version 0.167.0.
 - The collector has to reach arvm's API. Running a collector next to arvm that passes the data on is better than opening the API to the network.
 - The receiver has the stability "beta", and its README lists limitations when several copies of a collector run: each one reads arvm's metrics.

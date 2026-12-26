@@ -8,18 +8,20 @@ arvm asks Gitea for its queued and running jobs, so Gitea never has to reach arv
 
 - **Gitea 28.5.0 or later,** with Actions turned on. Older versions are not supported.
 - **Network:** arvm and every instance must reach Gitea at `gitea.url`, so `localhost` does not work. Plain HTTP and private addresses are allowed, but over HTTP anyone on the network path can read the tokens and the secrets of jobs, and change what jobs run.
-- **Orbstack:** by default, runners cannot connect to servers that run directly on your Mac, or to other Orbstack machines. If Gitea runs there, see [Gitea on the same Mac](#gitea-on-the-same-mac).
+- **Orbstack:** by default, runners cannot connect to servers that run directly on your Mac, or to other Orbstack machines. If Gitea runs on the Mac that runs arvm, also in an Orbstack container or machine, see [Gitea on the same Mac](#gitea-on-the-same-mac).
 - **Certificates:** if a private certificate authority signed Gitea's certificate, the host of arvm and the [images](#images) must both trust it. There is no setting to skip the check.
 
 ### Gitea on the same Mac
 
-With the [`orbstack` backend](backends.md#orbstack), set [`isolate_network: "false"`](backends.md#isolated-machines) if Gitea runs on the Mac that runs arvm, or in an Orbstack machine there. `isolated` can stay on. arvm on the Mac and the runners must both reach `gitea.url`:
+With the [`orbstack` backend](backends.md#orbstack), set [`isolate_network: "false"`](backends.md#isolated-machines) if Gitea runs on the Mac that runs arvm, also in an Orbstack container or machine. `isolated` can stay on. arvm on the Mac and the runners must both reach `gitea.url`:
 
 - The Mac's address in the local network works for both.
 - For a Gitea in an Orbstack container, `http://<container>.orb.local:3000` works too.
 - `localhost` only works on the Mac, and `host.orb.internal` only in the machines.
 
-The setting applies to the whole backend, and lets its jobs connect to your Mac and to all other Orbstack machines, other runners too. Give the Gitea pools a backend of their own, so that other pools stay isolated.
+The setting applies to the whole backend, and lets its jobs connect to your Mac and to all other Orbstack machines, other runners too. This includes servers that only listen on the Mac's `localhost`, such as arvm's own API. [Set `api.auth.mode` to `required`](http-api.md#jobs-on-a-mac-with-orbstack), or every job can delete runners and stop pools.
+
+Give the Gitea pools a backend of their own, so that other pools stay isolated.
 
 ## Create an access token
 
@@ -62,7 +64,7 @@ Jobs run as root in their instance, and can reach whatever the instance can reac
 
 - **Push access:** everyone who can push to a repository in the scope can run jobs, without approval. With `instance`, that includes everyone who can create a repository on the server. Use it only if you trust all users and nobody can register freely. Prefer the smallest scope.
 - **Pull requests from forks** run the workflow files of the pull request. Gitea asks for approval if the author cannot write to the repository's Actions, but no longer once a pull request of that author was merged there. Restricted users always need it. AGit pull requests count as ones from forks, and anyone who can read a repository can open them. Unlike GitHub, Gitea has no setting that asks for every outside contributor.
-- **`pull_request_target`** workflows need no approval and can use secrets. Never run the code of a pull request in them.
+- **`pull_request_target` and `workflow_run`** workflows need no approval and can use secrets. So do **`issue_comment`** workflows for comments on issues, which anyone who can comment starts. For comments on a fork's pull request, they get no secrets, and approval depends on who comments, not on who wrote the pull request. Never run the code of a pull request in any of these workflows.
 
 For code that you do not trust, use a [backend](backends.md#choosing-a-backend) with VMs, not Orbstack, and [keep jobs out of your network](workflows.md#public-repositories).
 
