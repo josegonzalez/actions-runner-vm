@@ -172,3 +172,27 @@ func TestLevels(t *testing.T) {
 		}
 	}
 }
+
+// Loggers that were made before get the new level too, but no other ones.
+func TestSetLevel(t *testing.T) {
+	var out, others bytes.Buffer
+	log, other := NewWithOutput("warn", &out), NewWithOutput("warn", &others)
+	parts := []*Logger{log, log.WithComponent("c"), log.WithRunner("r").WithPool("p").WithJob(1)}
+	for _, tt := range []struct {
+		level string
+		want  int // Of an info and a warn message of each logger
+	}{{"warn", 3}, {"info", 6}, {"error", 0}, {"warning", 3}} {
+		out.Reset()
+		parts[2].SetLevel(tt.level)
+		for _, l := range append(parts, other) {
+			l.Info().Msg("m")
+			l.Warn().Msg("m")
+		}
+		if got := strings.Count(out.String(), "\n"); got != tt.want {
+			t.Errorf("%s: expected %d lines, got %s", tt.level, tt.want, out.String())
+		}
+	}
+	if got := strings.Count(others.String(), "\n"); got != 4 {
+		t.Errorf("Expected another logger to keep its level, got %s", others.String())
+	}
+}

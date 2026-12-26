@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -13,37 +14,50 @@ import (
 // Logger wraps zerolog.Logger with additional methods.
 type Logger struct {
 	zerolog.Logger
+	level *levelWriter
 }
 
 // New creates a new Logger with the specified level.
 func New(level string) *Logger {
-	// Configure zerolog
-	output := zerolog.ConsoleWriter{
+	return newLogger(level, zerolog.ConsoleWriter{
 		Out:        os.Stdout,
 		TimeFormat: time.RFC3339,
-	}
-
-	lvl := parseLevel(level)
-	logger := zerolog.New(output).
-		Level(lvl).
-		With().
-		Timestamp().
-		Logger()
-
-	return &Logger{Logger: logger}
+	})
 }
 
 // NewWithOutput creates a logger with a custom output.
 func NewWithOutput(level string, w io.Writer) *Logger {
-	lvl := parseLevel(level)
-	logger := zerolog.New(w).
-		Level(lvl).
-		With().
-		Timestamp().
-		Logger()
-
-	return &Logger{Logger: logger}
+	return newLogger(level, w)
 }
+
+func newLogger(level string, w io.Writer) *Logger {
+	out := &levelWriter{Writer: w}
+	out.min.Store(int32(parseLevel(level)))
+	// The writer decides, since copies of the logger keep the level that they have
+	return &Logger{Logger: zerolog.New(out).Level(zerolog.TraceLevel).With().Timestamp().Logger(), level: out}
+}
+
+// SetLevel changes the level of this logger and all others that were made from it.
+func (l *Logger) SetLevel(level string) {
+	l.level.min.Store(int32(parseLevel(level)))
+}
+
+// levelWriter leaves out entries below a level that can change.
+type levelWriter struct {
+	io.Writer
+	min atomic.Int32 // A zerolog.Level
+}
+
+// WriteLevel implements zerolog.LevelWriter.
+func (w *levelWriter) WriteLevel(level zerolog.Level, p []byte) (int, error) {
+	if level < zerolog.Level(w.min.Load()) {
+		return len(p), nil
+	}
+	return w.Write(p)
+}
+
+// Quieter reports whether a level logs less than another.
+func Quieter(level, than string) bool { return parseLevel(level) > parseLevel(than) }
 
 // With returns a logger with additional context fields.
 func (l *Logger) With() zerolog.Context {
@@ -54,6 +68,7 @@ func (l *Logger) With() zerolog.Context {
 func (l *Logger) WithComponent(name string) *Logger {
 	return &Logger{
 		Logger: l.Logger.With().Str("component", name).Logger(),
+		level:  l.level,
 	}
 }
 
@@ -61,6 +76,7 @@ func (l *Logger) WithComponent(name string) *Logger {
 func (l *Logger) WithRunner(id string) *Logger {
 	return &Logger{
 		Logger: l.Logger.With().Str("runner_id", id).Logger(),
+		level:  l.level,
 	}
 }
 
@@ -68,6 +84,7 @@ func (l *Logger) WithRunner(id string) *Logger {
 func (l *Logger) WithPool(name string) *Logger {
 	return &Logger{
 		Logger: l.Logger.With().Str("pool", name).Logger(),
+		level:  l.level,
 	}
 }
 
@@ -75,6 +92,7 @@ func (l *Logger) WithPool(name string) *Logger {
 func (l *Logger) WithJob(id int64) *Logger {
 	return &Logger{
 		Logger: l.Logger.With().Int64("job_id", id).Logger(),
+		level:  l.level,
 	}
 }
 

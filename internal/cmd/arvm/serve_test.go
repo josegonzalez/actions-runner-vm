@@ -38,12 +38,21 @@ func TestServeConfig(t *testing.T) {
 	writeServeConfig(t, filepath.Join(home, ".config", "arvm", "config.yaml"), "", "")
 	for goos, want := range map[string]string{"darwin": "required", "linux": "optional"} {
 		serveOS = goos
-		cfg, _, err := serveConfig(serveCmd)
+		started, err := serveConfig(serveCmd)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.API.Auth.Mode != want {
-			t.Errorf("Expected the mode %s on %s, got %q", want, goos, cfg.API.Auth.Mode)
+		if got := started.cfg.API.Auth.Mode; got != want {
+			t.Errorf("Expected the mode %s on %s, got %q", want, goos, got)
+		}
+
+		// The file does not have the mode, which must not count as a change
+		again, err := readConfig(started.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changes, restart := config.Compare(started.loaded, again); len(changes) != 0 || len(restart) != 0 {
+			t.Errorf("Expected no change on %s, got %v and %v", goos, changes, restart)
 		}
 	}
 }

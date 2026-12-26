@@ -1,0 +1,319 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+)
+
+// syncBuffer can be written and read at the same time.
+type syncBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.String()
+}
+
+// reloadTest is a running server whose configuration a test can change.
+type reloadTest struct {
+	srv     *Server
+	signals chan os.Signal
+	log     *syncBuffer
+	files   chan func() (*config.Config, error) // What each reload reads
+	stop    func()
+}
+
+func startReloads(t *testing.T, parts *recorder) *reloadTest {
+	t.Helper()
+	rt := &reloadTest{log: &syncBuffer{}, signals: make(chan os.Signal, 1), files: make(chan func() (*config.Config, error), 10)}
+	like := newTestServer(t, "127.0.0.1:0")
+	if err := like.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	like.cfg.Global.LogLevel = "info"
+	srv, err := New(like.cfg, logging.NewWithOutput("info", rt.log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.srv = srv
+	parts.use(srv)
+	loaded := *like.cfg
+	srv.ReloadOn(rt.signals, &loaded, func() (*config.Config, error) { return (<-rt.files)() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- srv.Run(ctx) }()
+	stopped := false
+	rt.stop = func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Error("Expected Run to return")
+		}
+	}
+	t.Cleanup(rt.stop)
+	return rt
+}
+
+// changed returns the configuration of the server with a change.
+func (rt *reloadTest) changed(change func(cfg *config.Config)) func() (*config.Config, error) {
+	return func() (*config.Config, error) {
+		cfg := *rt.srv.cfg
+		cfg.Pools = append([]config.PoolConfig{}, cfg.Pools...)
+		change(&cfg)
+		return &cfg, nil
+	}
+}
+
+func (rt *reloadTest) reload(t *testing.T, file func() (*config.Config, error)) {
+	t.Helper()
+	before := strings.Count(rt.log.String(), "eload")
+	rt.files <- file
+	rt.signals <- syscall.SIGHUP
+	rt.waitFor(t, func() bool { return strings.Count(rt.log.String(), "eload") > before })
+}
+
+func (rt *reloadTest) waitFor(t *testing.T, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Timed out, the log is:\n%s", rt.log)
+		}
+	}
+}
+
+func TestReload(t *testing.T) {
+	rt := startReloads(t, &recorder{})
+	name := rt.srv.cfg.Pools[0].Name
+	larger := func(cfg *config.Config) {
+		cfg.Pools[0].MaxRunners, cfg.Pools[0].MinRunners = 7, 2
+		cfg.Global.MaxConcurrentRunners = 3
+		cfg.Logging.RunnerLogs.RetentionDays, cfg.Logging.JobHistory.RetentionDays = 1, 2
+	}
+	check := func(maxRunners, minRunners, days int) {
+		t.Helper()
+		if p := rt.srv.poolMgr.Get(name).Config; p.MaxRunners != maxRunners || p.MinRunners != minRunners {
+			t.Errorf("Expected the limits %d and %d, got %d and %d", maxRunners, minRunners, p.MaxRunners, p.MinRunners)
+		}
+		got := &rt.srv.cfg.Logging
+		if reloaded := rt.srv.retention.Load(); reloaded != nil {
+			got = reloaded
+		}
+		if got.RunnerLogs.RetentionDays != days {
+			t.Errorf("Expected to keep logs for %d days, got %d", days, got.RunnerLogs.RetentionDays)
+		}
+	}
+	old := rt.srv.cfg.Pools[0]
+	days := rt.srv.cfg.Logging.RunnerLogs.RetentionDays
+
+	// Nothing changes with a mistake, or with a setting that needs a restart
+	rt.reload(t, func() (*config.Config, error) { return nil, errors.New("invalid config: line 3") })
+	check(old.MaxRunners, old.MinRunners, days)
+	rt.reload(t, rt.changed(func(cfg *config.Config) {
+		larger(cfg)
+		cfg.GitHub.PrivateKey, cfg.Pools[0].Instance.Image = "secret-2", "other"
+	}))
+	check(old.MaxRunners, old.MinRunners, days)
+	for _, want := range []string{"invalid config: line 3", "github.private_key", "pools[" + name + "].instance.image", "stay as they were"} {
+		if !strings.Contains(rt.log.String(), want) {
+			t.Errorf("Expected %q in the log:\n%s", want, rt.log)
+		}
+	}
+	if strings.Contains(rt.log.String(), "secret-2") || strings.Contains(rt.log.String(), rt.srv.cfg.GitHub.PrivateKey) {
+		t.Errorf("Expected no secret in the log:\n%s", rt.log)
+	}
+
+	rt.reload(t, rt.changed(larger))
+	rt.waitFor(t, func() bool { return rt.srv.retention.Load() != nil })
+	check(7, 2, 1)
+	if capacity, err := rt.srv.dispatcher.Capacity(rt.srv.poolMgr.Groups()[0]); err != nil || capacity != 3 {
+		t.Errorf("Expected room for 3 runners, got %d, %v", capacity, err)
+	}
+	if want := `"setting":"pools[` + name + `].max_runners","old":`; strings.Count(rt.log.String(), want) != 1 || !strings.Contains(rt.log.String(), `"new":7`) {
+		t.Errorf("Expected the setting with its values once in the log:\n%s", rt.log)
+	}
+
+	// The next one compares with the new settings
+	rt.reload(t, rt.changed(larger))
+	if !strings.Contains(rt.log.String(), "nothing changed") {
+		t.Errorf("Expected that nothing changed:\n%s", rt.log)
+	}
+	rt.reload(t, rt.changed(func(*config.Config) {}))
+	rt.waitFor(t, func() bool { return rt.srv.poolMgr.Get(name).Config.MaxRunners == old.MaxRunners })
+}
+
+// The level also applies to the loggers that the parts of the server already have.
+func TestReload_LogLevel(t *testing.T) {
+	rt := startReloads(t, &recorder{})
+	part := rt.srv.log.WithComponent("listener")
+	level := func(level string) func() (*config.Config, error) {
+		return rt.changed(func(cfg *config.Config) { cfg.Global.LogLevel = level })
+	}
+	part.Debug().Msg("first")
+	rt.reload(t, level("debug"))
+	rt.waitFor(t, func() bool { part.Debug().Msg("second"); return strings.Contains(rt.log.String(), "second") })
+	rt.reload(t, level("error"))
+	rt.waitFor(t, func() bool {
+		before := len(rt.log.String())
+		part.Info().Msg("third")
+		return len(rt.log.String()) == before
+	})
+	if text := rt.log.String(); strings.Contains(text, "first") || !strings.Contains(text, `"old":"debug","new":"error"`) {
+		t.Errorf("Expected the change to error, but not the first message:\n%s", text)
+	}
+}
+
+// A pool that a command disabled stays disabled.
+func TestReload_KeepsStates(t *testing.T) {
+	rt := startReloads(t, &recorder{})
+	name := rt.srv.cfg.Pools[0].Name
+	rt.waitFor(t, func() bool { return strings.Contains(rt.log.String(), "Server started") })
+	if err := rt.srv.poolMgr.Disable(name); err != nil {
+		t.Fatal(err)
+	}
+	rt.reload(t, rt.changed(func(cfg *config.Config) { cfg.Pools[0].MaxRunners = 9 }))
+	rt.waitFor(t, func() bool { return rt.srv.poolMgr.Get(name).Config.MaxRunners == 9 })
+	if rt.srv.poolMgr.Get(name).Enabled {
+		t.Error("Expected the pool to stay disabled")
+	}
+}
+
+// Signals during a reload lead to one more, and none keeps arvm from stopping.
+func TestReload_Blocked(t *testing.T) {
+	rt := startReloads(t, &recorder{})
+	reading, release := make(chan struct{}), make(chan struct{})
+	rt.files <- func() (*config.Config, error) {
+		close(reading)
+		<-release
+		return nil, errors.New("first")
+	}
+	rt.signals <- syscall.SIGHUP
+	<-reading
+	for range 2 { // As signal.Notify sends them
+		select {
+		case rt.signals <- syscall.SIGHUP:
+		default:
+		}
+	}
+	rt.files <- func() (*config.Config, error) { return nil, errors.New("second") }
+	close(release)
+	rt.waitFor(t, func() bool { return strings.Contains(rt.log.String(), "second") })
+	if len(rt.signals) != 0 {
+		t.Error("Expected one more reload for both signals")
+	}
+
+	again := make(chan struct{})
+	rt.files <- func() (*config.Config, error) {
+		close(again)
+		<-t.Context().Done()
+		return nil, errors.New("third")
+	}
+	rt.signals <- syscall.SIGHUP
+	<-again
+	rt.stop()
+	if strings.Contains(rt.log.String(), "third") {
+		t.Errorf("Expected no reload after the end:\n%s", rt.log)
+	}
+}
+
+// A signal during the start waits until the server runs.
+func TestReload_DuringStart(t *testing.T) {
+	parts := &slowBackends{recordingBackends{&recorder{}}, make(chan struct{})}
+	like := newTestServer(t, "127.0.0.1:0")
+	parts.use(like)
+	like.backends = parts
+	log := &syncBuffer{}
+	like.log = logging.NewWithOutput("info", log)
+	signals := make(chan os.Signal, 1)
+	read := make(chan struct{}, 1)
+	like.ReloadOn(signals, like.cfg, func() (*config.Config, error) { read <- struct{}{}; return like.cfg, nil })
+	signals <- syscall.SIGHUP
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- like.Run(ctx) }()
+	select {
+	case <-read:
+		t.Error("Expected no reload during the start")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(parts.ready)
+	select {
+	case <-read:
+	case <-time.After(20 * time.Second):
+		t.Error("Expected a reload after the start")
+	}
+	cancel()
+	if err := <-result; err != nil {
+		t.Error(err)
+	}
+}
+
+type slowBackends struct {
+	recordingBackends
+	ready chan struct{}
+}
+
+func (b *slowBackends) Initialize(ctx context.Context) error {
+	<-b.ready
+	return b.recordingBackends.Initialize(ctx)
+}
+
+// Everything that reads the numbers can run at the same time.
+func TestReload_Concurrent(t *testing.T) {
+	rt := startReloads(t, &recorder{})
+	stop := rt.srv.startCleanup(t.Context(), time.Millisecond)
+	defer stop()
+	group := rt.srv.poolMgr.Groups()[0]
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for ctx.Err() == nil {
+			if _, err := rt.srv.dispatcher.Capacity(group); err != nil {
+				t.Error(err)
+			}
+			if err := rt.srv.dispatcher.Converge(ctx, group, dispatcher.Demand{}, nil); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	for i := range 20 {
+		rt.reload(t, rt.changed(func(cfg *config.Config) {
+			cfg.Pools[0].MaxRunners, cfg.Global.MaxConcurrentRunners = i+10, i+100
+			cfg.Logging.JobHistory.RetentionDays = i + 1
+		}))
+	}
+	cancel()
+	wg.Wait()
+	rt.waitFor(t, func() bool {
+		capacity, err := rt.srv.dispatcher.Capacity(group)
+		return err == nil && capacity == 29
+	})
+}

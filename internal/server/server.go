@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
@@ -48,6 +49,10 @@ type Server struct {
 	// watchRateLimits is like it, and keeps the metrics of GitHub's rate limits up to
 	// date.
 	watchRateLimits func(ctx context.Context)
+	// reload is nil if the configuration cannot be reloaded
+	reload *reloadFile
+	// retention is set by a reload, and replaces that of cfg
+	retention atomic.Pointer[config.LoggingConfig]
 }
 
 // backends is the part of backend.Coordinator that the server controls.
@@ -374,6 +379,11 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 	}
 
+	if s.reload != nil {
+		stopReload := startBackground(ctx, s.watchReloads)
+		defer stopReload()
+	}
+
 	// Start API server in goroutine
 	apiErrCh := make(chan error, 1)
 	go func() {
@@ -459,7 +469,11 @@ func (s *Server) startCleanup(ctx context.Context, interval time.Duration) (stop
 		defer ticker.Stop()
 
 		for {
-			err := s.store.CleanupOldData(ctx, s.cfg.Logging.RunnerLogs.RetentionDays, s.cfg.Logging.JobHistory.RetentionDays)
+			retention := &s.cfg.Logging
+			if reloaded := s.retention.Load(); reloaded != nil {
+				retention = reloaded
+			}
+			err := s.store.CleanupOldData(ctx, retention.RunnerLogs.RetentionDays, retention.JobHistory.RetentionDays)
 			if err != nil && ctx.Err() == nil {
 				s.log.Error().Err(err).Msg("Failed to delete old data")
 			}

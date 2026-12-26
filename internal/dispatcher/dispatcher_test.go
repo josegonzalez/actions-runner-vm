@@ -294,3 +294,32 @@ func TestUnavailableBackend(t *testing.T) {
 		expectCreated(t, f, "on-y")
 	})
 }
+
+// Lower limits stop no runner, and higher ones make room for more.
+func TestConverge_ChangedLimits(t *testing.T) {
+	d, f, pools, g := setup(t, 10, config.PoolConfig{Name: "p", MaxRunners: 1})
+	converge(t, d, g, Demand{Assigned: 2})
+	if len(f.created) != 1 {
+		t.Fatalf("Expected 1 runner, got %d", len(f.created))
+	}
+	pools.SetLimits([]config.PoolConfig{{Name: "p", MaxRunners: 2}, {Name: "unknown", MaxRunners: 5}})
+	d.SetMaxRunners(1)
+	converge(t, d, g, Demand{Assigned: 2})
+	if len(f.created) != 1 {
+		t.Errorf("Expected the limit of the server to hold, got %d runners", len(f.created))
+	}
+	d.SetMaxRunners(10)
+	converge(t, d, g, Demand{Assigned: 2})
+	if len(f.created) != 2 {
+		t.Errorf("Expected a second runner, got %d", len(f.created))
+	}
+
+	pools.SetLimits([]config.PoolConfig{{Name: "p", MaxRunners: 1}})
+	converge(t, d, g, Demand{Assigned: 2})
+	if active, err := pools.ActiveRunners("p"); err != nil || active != 2 || len(f.created) != 2 {
+		t.Errorf("Expected both runners to stay and no other, got %d active, %d created, %v", active, len(f.created), err)
+	}
+	if capacity, err := d.Capacity(g); err != nil || capacity != 1 {
+		t.Errorf("Expected a capacity of 1, got %d, %v", capacity, err)
+	}
+}
