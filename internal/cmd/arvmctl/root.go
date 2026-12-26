@@ -2,10 +2,14 @@
 package arvmctl
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"sync"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 	"github.com/spf13/cobra"
 )
@@ -67,8 +71,32 @@ func applyEnvironment(cmd *cobra.Command) {
 	}
 }
 
+// explainUnauthorized makes a command and those below it say how to get a token if
+// the server wants one, without the usage, which would hide it.
+func explainUnauthorized(cmd *cobra.Command) {
+	for _, c := range cmd.Commands() {
+		explainUnauthorized(c)
+	}
+	run := cmd.RunE
+	if run == nil {
+		return
+	}
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		err := run(cmd, args)
+		if status := (*client.StatusError)(nil); errors.As(err, &status) && status.StatusCode == http.StatusUnauthorized {
+			cmd.SilenceUsage = true
+			err = fmt.Errorf("%w. Set %s to a token. If you have none, create one on the host of the server with: arvm token create --scope admin", err, tokenEnv)
+		}
+		return err
+	}
+}
+
+// explainOnce keeps a second call of Execute from explaining an error twice.
+var explainOnce sync.Once
+
 // Execute runs the root command.
 func Execute() error {
 	logging.FilterStandardLogger()
+	explainOnce.Do(func() { explainUnauthorized(rootCmd) })
 	return rootCmd.Execute()
 }

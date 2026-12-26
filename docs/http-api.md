@@ -21,16 +21,35 @@ Whoever can use the API can delete runners, stop pools and [pause](command-refer
 | Mode | Requests without a token | Requests with a token |
 |------|--------------------------|-----------------------|
 | `none` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. | Work the same, since the token is ignored. |
-| `optional` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. This is the default. | Are limited to the token's scopes, and rejected if it is not valid. |
+| `optional` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. This is the default, except [on a Mac](#jobs-on-a-mac) with most backends. | Are limited to the token's scopes, and rejected if it is not valid. |
 | `required` | Are rejected. | Are limited to the token's scopes, and rejected if it is not valid. |
 
 **`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners, stop pools and pause arvm. Set the mode to `required` if other users, machines or jobs can reach the API.
 
 Managing tokens needs a token with the `admin` scope in every mode, including `none`. `/health`, `/ready` and the same paths under `/api/v1/` never need a token.
 
-### Jobs on a Mac with Orbstack
+### Jobs on a Mac
 
-**Listening on `localhost` does not keep jobs out.** On a Mac with Orbstack, jobs can reach an API that only listens there, from containers of the `docker` backend and from machines with [`isolate_network: "false"`](backends.md#isolated-machines). Machines with the default settings cannot connect to it. If jobs can reach the API, set the mode to `required`.
+**On a Mac, listening on `localhost` does not keep jobs out.** Programs that run containers and machines there, such as Orbstack, can pass on connections to servers that only listen on the Mac's `localhost`. So on a Mac, the default mode is `required`, unless all backends are of the type `orbstack` with [network isolation](backends.md#isolated-machines), which is on by default. Machines with it cannot connect to the API.
+
+This concerns these backends:
+
+- `orbstack` with `isolate_network: "false"` or `isolated: "false"`.
+- `docker`, `incus-container`, `incus-vm` and `lxd`, also with a [`remote`](multiple-hosts.md). arvm cannot tell whether that is another machine, or a Linux machine on the same Mac. If it is another machine that cannot reach the Mac's `localhost`, you can set the mode to `optional`.
+
+With containers and machines of Orbstack, this was tested. For other programs, such as Docker Desktop, arvm uses the same rule.
+
+If you configured such a backend, `api.auth.mode` decides what arvm does:
+
+| `api.auth.mode` | Behavior |
+|-----------------|----------|
+| Not set | The mode is `required`. When arvm starts, it logs why, and the command that [creates a token](#create-the-first-token). `arvmctl`, the dashboard, and programs that read the [metrics](#metrics) need one too. |
+| `none` or `optional` | arvm keeps your setting. If jobs can reach the API, they can use it without a token. arvm logs a warning with the names of the backends when it starts. |
+| `required` | Jobs need a token, like everyone else. |
+
+[`arvm doctor`](command-reference.md#check-the-setup) reports the first two. In all other cases, and on Linux, the default is `optional`.
+
+**If arvm itself runs in a Linux machine on a Mac,** it cannot tell. Orbstack passes the ports of such a machine on to the Mac's `localhost`, so jobs may be able to reach the API there too. Set the mode to `required`.
 
 ### Requests without a token
 
@@ -39,7 +58,7 @@ A browser on a machine that can reach arvm can also send it requests for a websi
 - **Host name:** over plain HTTP, the address of the server must be an IP address, `localhost`, a name that ends in `.localhost`, or a name in [`api.allowed_hosts`](configuration.md#api). The port does not matter.
 - **Other websites:** requests that a browser sends from another website can only read, with `GET`, `HEAD` or `OPTIONS`.
 
-`arvmctl` and `curl` work without a token when they use `localhost` or an IP address. For a name such as `http://runner-host:8443`, add `runner-host` to `api.allowed_hosts`, or send a token in `optional` mode:
+In `none` and `optional` mode, `arvmctl` and `curl` work without a token when they use `localhost` or an IP address. For a name such as `http://runner-host:8443`, add `runner-host` to `api.allowed_hosts`, or send a token in `optional` mode:
 
 ```yaml
 api:
@@ -66,6 +85,12 @@ The API cannot create the first token, because that needs an admin token. Create
 
 ```bash
 sudo -H -u arvm /usr/local/bin/arvm token create --config /etc/arvm/config.yaml --name admin --scope admin
+```
+
+If you run arvm as yourself, such as on a Mac:
+
+```bash
+arvm token create --config config.yaml --name admin --scope admin
 ```
 
 Example output:
@@ -131,7 +156,7 @@ Over plain HTTP, anyone on the network path can read a token and use it. Keep `l
 ssh -L 8443:localhost:8443 my-host
 ```
 
-On a Mac with Orbstack, `localhost` does not keep out [jobs](#jobs-on-a-mac-with-orbstack).
+On a Mac, `localhost` does not keep out all [jobs](#jobs-on-a-mac).
 
 To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS. A proxy must pass the `Authorization` header on to arvm.
 
@@ -342,7 +367,7 @@ Each line starts with where it comes from:
 - **Job output:** the output of a job's steps is not in these logs. Read it on GitHub.
 - **After deletion:** the logs stay available until their [retention](configuration.md#storage) ends. The request then returns `404 Not Found`, as for a runner that never existed.
 - **Size:** arvm keeps the last 256 KiB of the output of each script, of the console log and of the Actions runner. A line says so if earlier output was cut. Of each file in `_diag`, it keeps the last 64 KiB.
-- **Who can read them:** everyone who can read runners. In `optional` mode, the default, that is everyone who can reach the API, also [without a token](#authentication), and that can include [jobs on a Mac with Orbstack](#jobs-on-a-mac-with-orbstack). With [`api.auth.mode: required`](configuration.md#api), they need a token with the [scope](#scopes) `read`.
+- **Who can read them:** everyone who can read runners. In `optional` mode, that is everyone who can reach the API, also [without a token](#authentication), and that can include [jobs on a Mac](#jobs-on-a-mac). With [`api.auth.mode: required`](configuration.md#api), they need a token with the [scope](#scopes) `read`.
 - **What `diag` can have:** `Worker_*.log` has the message about the job, also for private repositories: the scripts of its steps, inputs and variables, and the event that started it, for example with commit messages and the text of a pull request. The runner hides the secrets that GitHub knows. arvm also hides GitHub's tokens and everything after the `?` of `http` and `https` addresses, but no other secrets in a script or a text.
 - **No proof:** a job can change these files and the numbers in its instance, so take them as a hint.
 - **Hidden content:** the just-in-time configuration that registers a GitHub runner, and the registration and token of a Gitea runner, are replaced by `*`, and control characters by `?`.
@@ -472,7 +497,7 @@ service:
 
 - You can leave out `authorization` in the same cases as for Prometheus. Add `scheme: https` if you enabled TLS.
 - The names of the metrics are those in the tables below. The receiver adds `up`, which is `0` if it cannot read them, and a few about reading, such as `scrape_duration_seconds`. A histogram is one metric there, and not three with `_bucket`, `_sum` and `_count`. The metrics contain the names of pools and backends.
-- arvm only listens on `localhost` by default. Keep it that way, and run the collector's container with `--network host`. On a Mac with Orbstack, also see [what jobs can reach](#jobs-on-a-mac-with-orbstack). This also works on a Mac with Orbstack, and with Docker Desktop 4.34 or later if you enable host networking in its settings. With `host.docker.internal` as the target instead, use a token in `optional` or `required` mode, or add the name to [`api.allowed_hosts`](configuration.md#api). If arvm has to listen on another address, set `api.auth.mode` to `required` and use TLS, see [Remote access](#remote-access): in `optional` mode, anyone who reaches the API can leave out the token and delete runners.
+- arvm only listens on `localhost` by default. Keep it that way, and run the collector's container with `--network host`. This also works on a Mac with Orbstack, and with Docker Desktop 4.34 or later if you enable host networking in its settings. With `host.docker.internal` as the target instead, use a token in `optional` or `required` mode, or add the name to [`api.allowed_hosts`](configuration.md#api). If arvm has to listen on another address, set `api.auth.mode` to `required` and use TLS, see [Remote access](#remote-access): in `optional` mode, anyone who reaches the API can leave out the token and delete runners. On a Mac, also see [what jobs can reach](#jobs-on-a-mac).
 - Before version 0.144.0, `otlp_http` was called `otlphttp`. The example was tested with version 0.167.0.
 - The collector has to reach arvm's API. Running a collector next to arvm that passes the data on is better than opening the API to the network.
 - The receiver has the stability "beta", and its README lists limitations when several copies of a collector run: each one reads arvm's metrics.

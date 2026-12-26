@@ -34,7 +34,7 @@ The pages work without JavaScript. With it, buttons act without reloading the pa
 
 ## Sign in
 
-The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scopes), as the API does. To sign in, paste an arvm API token on the sign-in page. Create one with [`arvm token create`](http-api.md#create-the-first-token) or `arvmctl token create`.
+The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scopes), as the API does. On a Mac, the default mode is `required` [with most backends](http-api.md#jobs-on-a-mac). To sign in, paste an arvm API token on the sign-in page. Create one with [`arvm token create`](http-api.md#create-the-first-token) or `arvmctl token create`.
 
 ![The sign-in page](images/dashboard/signin.png)
 
@@ -109,7 +109,7 @@ The advice for the [API](http-api.md#remote-access) applies, since the dashboard
 ssh -L 8443:localhost:8443 my-host
 ```
 
-Then open `http://localhost:8443/`. To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS. On a Mac with Orbstack, set `required` also on `localhost` if [jobs can reach it](http-api.md#jobs-on-a-mac-with-orbstack).
+Then open `http://localhost:8443/`. To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS. On a Mac, some [jobs can reach `localhost`](http-api.md#jobs-on-a-mac) too.
 
 ## See also
 

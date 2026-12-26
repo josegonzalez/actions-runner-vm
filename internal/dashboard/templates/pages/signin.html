@@ -1,7 +1,7 @@
 {{define "content" -}}
 <div class="card signin-card"><div class="card-body d-flex flex-column gap-3">
 <h1 class="h5 m-0">Sign in</h1>
-<p class="m-0 text-secondary">Paste an arvm API token. The dashboard can then do what the token's scopes allow.</p>
+<p class="m-0 text-secondary">Paste an arvm API token. The dashboard can then do what the token's scopes allow. If you have none, create one on the host of the server with <code>arvm token create --scope admin</code>.</p>
 {{with .Data.Error}}<div class="alert alert-danger m-0" role="alert">{{.}}</div>{{end}}
 <form method="post" action="/signin" class="d-flex flex-column gap-3 m-0">
 <div>

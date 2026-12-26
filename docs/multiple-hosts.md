@@ -13,6 +13,8 @@ If you run one server per host in the same repository or organization:
 - A host that is off may keep jobs that GitHub has already assigned to it. They can wait even if another host is free.
 - For [Gitea](gitea.md), there is no prefix to set. Servers with the same labels in the same scope all create a runner for each job, so use different labels, or one server.
 
+On a Mac, arvm's API needs a token by default with the backends on this page, also for the `arvmctl` commands here. See [Jobs on a Mac](http-api.md#jobs-on-a-mac).
+
 ## Separate Incus servers
 
 This suits hosts that should stay independent. If one fails, the others continue. arvm also [starts without it](#hosts-that-are-down).

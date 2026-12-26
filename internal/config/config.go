@@ -213,8 +213,10 @@ type DashboardConfig struct {
 
 // AuthConfig contains API authentication settings.
 type AuthConfig struct {
-	// When requests need a token. Only required protects the API
-	Mode string `yaml:"mode" toml:"mode" json:"mode" jsonschema:"enum=none,enum=optional,enum=required,default=optional"`
+	// When requests need a token. Only required protects the API. Defaults to
+	// required on a Mac, unless all backends are isolated Orbstack machines, and to
+	// optional otherwise
+	Mode string `yaml:"mode" toml:"mode" json:"mode" jsonschema:"enum=none,enum=optional,enum=required"`
 }
 
 // TLSConfig contains TLS settings.
@@ -322,9 +324,6 @@ func (c *Config) setDefaults() {
 	c.setProviderDefaults()
 	if c.API.Listen == "" {
 		c.API.Listen = "127.0.0.1:8443"
-	}
-	if c.API.Auth.Mode == "" {
-		c.API.Auth.Mode = "optional"
 	}
 	if c.Database.Path == "" {
 		c.Database.Path = filepath.Join(c.Global.DataDir, "state.db")
@@ -443,7 +442,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if c.API.Auth.Mode != "none" && c.API.Auth.Mode != "optional" && c.API.Auth.Mode != "required" {
+	// It is empty if it is not set, since the default depends on the machine
+	if c.API.Auth.Mode != "" && c.API.Auth.Mode != "none" && c.API.Auth.Mode != "optional" && c.API.Auth.Mode != "required" {
 		return fmt.Errorf("api.auth.mode must be 'none', 'optional', or 'required'")
 	}
 	for _, name := range c.API.AllowedHosts {

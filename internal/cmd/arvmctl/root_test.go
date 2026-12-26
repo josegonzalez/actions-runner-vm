@@ -3,12 +3,18 @@ package arvmctl
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
+	"github.com/spf13/cobra"
 )
 
 func TestRootCommand(t *testing.T) {
@@ -91,6 +97,73 @@ func TestExecute(t *testing.T) {
 	// Just test that Execute function exists and returns an error type
 	// We can't actually run it without a proper setup
 	_ = Execute
+}
+
+func TestExplainUnauthorized(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"none", nil, false},
+		{"another", errors.New("connection refused"), false},
+		{"forbidden", &client.StatusError{StatusCode: http.StatusForbidden}, false},
+		{"unauthorized", fmt.Errorf("failed to list runners: %w", &client.StatusError{StatusCode: http.StatusUnauthorized}), true},
+	} {
+		root := &cobra.Command{Use: "root"}
+		list := &cobra.Command{Use: "list", RunE: func(*cobra.Command, []string) error { return tt.err }}
+		group := &cobra.Command{Use: "runner"}
+		group.AddCommand(list)
+		root.AddCommand(group)
+		explainUnauthorized(root)
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs([]string{"runner", "list"})
+		if err := root.Execute(); !errors.Is(err, tt.err) {
+			t.Errorf("%s: expected %v, got %v", tt.name, tt.err, err)
+		}
+		if got := strings.Contains(out.String(), "arvm token create --scope admin"); got != tt.want {
+			t.Errorf("%s: expected how to create a token: %t, got %s", tt.name, tt.want, out.String())
+		}
+		if got := strings.Contains(out.String(), "Usage:"); got != (tt.err != nil && !tt.want) {
+			t.Errorf("%s: expected the usage only for other errors, got %s", tt.name, out.String())
+		}
+	}
+}
+
+// The token can be revoked while the command waits.
+func TestPause_WaitExplainsUnauthorized(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	t.Setenv(serverEnv, server.URL)
+	savedURL := serverURL
+	var out bytes.Buffer
+	rootCmd.SetArgs([]string{"pause", "--wait"})
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	defer func() {
+		serverURL, pauseWait, pauseCmd.SilenceUsage = savedURL, false, false
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+	}()
+	for range 2 {
+		out.Reset()
+		if err := Execute(); err == nil {
+			t.Error("Expected an error")
+		}
+		text := out.String()
+		if strings.Count(text, "arvm token create --scope admin") != 1 || !strings.Contains(text, "arvm stays paused") || strings.Contains(text, "Usage:") {
+			t.Errorf("Expected once how to create a token, and no usage, got %s", text)
+		}
+	}
 }
 
 // Go's HTTP client can log a part of an answer, which can have a secret.

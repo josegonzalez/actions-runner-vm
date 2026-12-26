@@ -5,10 +5,16 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/server"
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/spf13/cobra"
 )
 
@@ -24,20 +30,10 @@ func init() {
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
-	// Load configuration
-	cfg, path, err := loadConfig(cmd)
+	cfg, log, err := serveConfig(cmd)
 	if err != nil {
 		return err
 	}
-	// The errors from here on are not about how the command is used
-	cmd.SilenceUsage = true
-	if err := cfg.Validate(); err != nil {
-		return fmt.Errorf("invalid config: %w", err)
-	}
-
-	// Initialize logging
-	log := logging.New(cfg.Global.LogLevel)
-	log.Info().Str("config", path).Msg("Starting arvm server")
 
 	// Create context with cancellation
 	ctx, cancel := context.WithCancel(context.Background())
@@ -81,4 +77,67 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	log.Info().Msg("Server stopped")
 	return nil
+}
+
+// serveConfig returns the configuration of the server and its logger.
+func serveConfig(cmd *cobra.Command) (*config.Config, *logging.Logger, error) {
+	cfg, path, err := loadConfig(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The errors from here on are not about how the command is used
+	cmd.SilenceUsage = true
+	if err := cfg.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("invalid config: %w", err)
+	}
+
+	log := logging.New(cfg.Global.LogLevel)
+	log.Info().Str("config", path).Msg("Starting arvm server")
+	setAuthMode(cfg, path, serveOS, log)
+	return cfg, log, nil
+}
+
+// serveOS can be replaced in tests.
+var serveOS = runtime.GOOS
+
+// setAuthMode sets api.auth.mode in cfg if the configuration at path does not have
+// it, and logs what follows from jobs that may be able to reach the API.
+func setAuthMode(cfg *config.Config, path, goos string, log *logging.Logger) {
+	auth := backend.ResolveAuthMode(cfg, goos)
+	cfg.API.Auth.Mode = auth.Mode
+	if len(auth.Open) == 0 {
+		return
+	}
+	if auth.Default {
+		event := log.Warn().Strs("backends", auth.Open)
+		how := "arvm token create --scope admin"
+		if command := createTokenCommand(path, cfg.Database.Path); command != "" {
+			event, how = event.Str("command", command), "this command"
+		}
+		event.Msg("API requests need a token, since jobs of these backends may be able to reach the API on this Mac. If you have none, create one with " + how + " as the user that runs arvm")
+	} else if auth.Mode != "required" {
+		log.Warn().Strs("backends", auth.Open).Str("mode", auth.Mode).
+			Msg("Jobs of these backends may be able to use the API on this Mac without a token, set api.auth.mode: required to prevent that")
+	}
+}
+
+// createTokenCommand returns a command that creates an admin token. It is empty if the
+// log would change it, which quotes some characters.
+func createTokenCommand(path, database string) string {
+	dir, words := shell.CreateToken(program(), path, database)
+	for _, word := range append(words, dir) {
+		if strings.Contains(word, "'") || strconv.Quote(word) != `"`+word+`"` {
+			return ""
+		}
+	}
+	return shell.In(dir, shell.Join(words...))
+}
+
+// program returns the path of this program.
+func program() string {
+	path, err := os.Executable()
+	if err != nil {
+		return "arvm"
+	}
+	return path
 }

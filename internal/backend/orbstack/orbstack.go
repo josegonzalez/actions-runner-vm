@@ -52,16 +52,9 @@ type Backend struct {
 // New creates a new Orbstack backend. Its machines are isolated unless the
 // settings say otherwise.
 func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
-	isolated, err := boolSetting(cfg.Settings, isolatedSetting, true)
+	isolated, isolateNetwork, err := isolation(cfg.Settings)
 	if err != nil {
 		return nil, err
-	}
-	isolateNetwork, err := boolSetting(cfg.Settings, isolateNetworkSetting, isolated)
-	if err != nil {
-		return nil, err
-	}
-	if isolateNetwork && !isolated {
-		return nil, fmt.Errorf("setting isolate_network needs isolated to be true")
 	}
 
 	return &Backend{
@@ -71,6 +64,28 @@ func New(cfg config.BackendConfig, log *logging.Logger) (*Backend, error) {
 		cfg:            cfg,
 		log:            log,
 	}, nil
+}
+
+// isolation returns whether machines are kept away from the Mac's files, and from
+// its servers.
+func isolation(settings map[string]string) (isolated, network bool, err error) {
+	if isolated, err = boolSetting(settings, isolatedSetting, true); err != nil {
+		return false, false, err
+	}
+	if network, err = boolSetting(settings, isolateNetworkSetting, isolated); err != nil {
+		return false, false, err
+	}
+	if network && !isolated {
+		return false, false, fmt.Errorf("setting isolate_network needs isolated to be true")
+	}
+	return isolated, network, nil
+}
+
+// IsolatesNetwork reports whether the settings of a backend keep its machines from
+// connecting to servers on the Mac. Invalid settings do not.
+func IsolatesNetwork(settings map[string]string) bool {
+	_, network, err := isolation(settings)
+	return err == nil && network
 }
 
 // boolSetting parses a backend setting, which is def when it is not set and

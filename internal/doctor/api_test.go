@@ -1,0 +1,76 @@
+package doctor
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAPIAccess(t *testing.T) {
+	const remote = "  - {name: local, type: docker, remote: 'ssh://pi@pi1'}\n"
+	const isolated = "  - {name: local, type: orbstack}\n"
+	for _, tt := range []struct {
+		name, goos, mode, backends string
+		want                       Status // Empty if there is no line
+		parts                      []string
+	}{
+		{"not set", "darwin", "", dockerBackend, OK, []string{"requests need a token, since jobs of local may be able to reach the API", "/opt/arvm token create --name admin --scope admin --config "}},
+		{"optional", "darwin", "optional", dockerBackend, Warning, []string{"jobs of local", "api.auth.mode is optional", "Set api.auth.mode to required", "/opt/arvm token create --name admin --scope admin --config "}},
+		{"none", "darwin", "none", dockerBackend, Warning, []string{"api.auth.mode is none"}},
+		{"required", "darwin", "required", dockerBackend, "", nil},
+		{"another machine", "darwin", "", remote, OK, []string{"jobs of local may"}},
+		{"another machine, optional", "darwin", "optional", remote, Warning, []string{"jobs of local may"}},
+		{"isolated", "darwin", "", isolated, "", nil},
+		{"isolated, none", "darwin", "none", isolated, "", nil},
+		{"linux", "linux", "optional", dockerBackend, "", nil},
+	} {
+		s := newSetup(t)
+		s.opts.GOOS = tt.goos
+		s.backends = tt.backends
+		s.rest = "api: {listen: '127.0.0.1:0', auth: {mode: '" + tt.mode + "'}}\n"
+		o := s.run()
+		if tt.want != "" {
+			o.expect(tt.want, "API access", tt.parts...)
+		} else if found := o.find("API access"); len(found) != 0 {
+			t.Errorf("%s: expected no line, got %+v", tt.name, found)
+		}
+	}
+}
+
+// The command creates a token for the database of the server.
+func TestAPIAccess_Command(t *testing.T) {
+	s := newSetup(t)
+	s.opts.GOOS = "darwin"
+	s.config = filepath.Join(s.home, "my files", "config.yaml")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := "/opt/arvm token create --name admin --scope admin --config '" + s.config + "'"
+	for mode, status := range map[string]Status{"none": Warning, "": OK} {
+		s.rest = "api: {listen: '127.0.0.1:0', auth: {mode: '" + mode + "'}}\n"
+		for database, want := range map[string]string{
+			"":         ": " + command,
+			"sub/a.db": ": cd " + dir + " && " + command,
+		} {
+			s.global = "global: {data_dir: " + s.home + "}\ndatabase: {path: '" + database + "'}\n"
+			l := s.run().expect(status, "API access")
+			if text := l.text + l.fix; !strings.HasSuffix(text, want) {
+				t.Errorf("Expected %q at the end of %s", want, text)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.home, ".local")); !os.IsNotExist(err) {
+		t.Errorf("Expected nothing to be created, got %v", err)
+	}
+
+	// Such a path cannot be printed as it is
+	s.rest = "api: {listen: '127.0.0.1:0'}\n"
+	s.config = filepath.Join(s.home, "a\nb", "config.yaml")
+	if l := s.run().expect(OK, "API access"); !strings.HasSuffix(l.text, ": arvm token create --scope admin") {
+		t.Errorf("Expected a short command, got %s", l.text)
+	}
+}
