@@ -969,6 +969,12 @@ else
   cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
 fi
 rm -rf .runner_migrated .credentials_migrated
+# The runner writes its private key into this file and keeps the mode, so that others
+# cannot read it if they can enter the home. Actions runner 2.339.1 only accepts it for
+# this file. The other files that it writes have to be valid or missing when it starts.
+# If this fails, the runner cannot write the file either, and says so in its log
+{ rm -f .credentials_rsaparams && (umask 077; : >.credentials_rsaparams) &&
+  { [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" .credentials_rsaparams; }; } 2>/dev/null || true
 if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
   [ -z "$ARVM_USER" ] || [ ! -e .setup_info ] || chown "$ARVM_OWNER" .setup_info

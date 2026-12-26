@@ -80,6 +80,7 @@ cat >run.sh <<'EOF'
   mkdir -p _diag _work && touch _diag/a _work/a own && echo runner directory
   mkdir -p /opt/hostedtoolcache/tool && echo tool cache
   touch "$HOME/new" && echo home
+  echo key >.credentials_rsaparams && echo credentials
   cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -c 'jit[s]ecret'
 } >/tmp/report.new 2>&1
 echo a line
@@ -107,10 +108,21 @@ const itGitea = `mkdir -p /home/runner/gitea-runner && cd /home/runner/gitea-run
 { printf '#!/bin/bash\nif [ "$1" = --version ]; then echo gitea-runner version v9.9.9; exit; fi\n[ "$(cat .runner)" = jitsecret ] && echo >>.runner && export ACTIONS_RUNNER_INPUT_JITCONFIG=jitsecret\n'; tail -n +2 /srv/new/run.sh; } >gitea-runner
 chmod 0755 gitea-runner`
 
+// itOpenHome adds a runner to the image in a home that others can enter, as in Debian 12.
+// itReadKey reads the key of the runner as such a user, and then as root.
+const (
+	itOpenHome = "useradd -m other; useradd -m -s /bin/bash -u 1500 runner; chmod 0755 /home/runner; touch /srv/target; cp -a /srv/new /home/runner/actions-runner; cd /home/runner/actions-runner; "
+	itReadKey  = `cd /home/runner/actions-runner; stat -c '%a %U' .credentials_rsaparams
+as_other() { setpriv --reuid=other --regid=other --clear-groups "$@"; }
+as_other cat run.sh >/dev/null && echo has access
+! as_other cat .credentials_rsaparams 2>/dev/null
+cat .credentials_rsaparams; wc -c </srv/target`
+)
+
 // itReport is what the runner writes down if it works. groups are those of the
 // user, and x is a variable.
 func itReport(user, home, groups, x string) string {
-	return strings.Join([]string{user, groups, home + " " + user + " " + user + " /bin/bash", "session=,", "root= X=" + x + " jit=jitsecret", "0", "runner directory", "tool cache", "home", "0"}, "\n")
+	return strings.Join([]string{user, groups, home + " " + user + " " + user + " /bin/bash", "session=,", "root= X=" + x + " jit=jitsecret", "0", "runner directory", "tool cache", "home", "credentials", "0"}, "\n")
 }
 
 func TestIntegration_User(t *testing.T) {
@@ -188,9 +200,11 @@ chmod 0755 /usr/local/bin/apt-get
 		},
 		{name: "tool cache deleted after the preparation", setup: "#!/bin/bash\nrm -rf /opt/hostedtoolcache\n", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
 		{name: "variables", before: "printf 'HOME=/x\\nUSER=x\\nLOGNAME=x\\nSHELL=/x\\nX=1\\n' >/etc/environment", report: itReport("runner", "/home/runner", "runner", "1")},
+		{name: "credentials in an open home", before: itOpenHome + "touch .credentials_rsaparams; chmod 0644 .credentials_rsaparams", check: itReadKey, want: "600 runner\nhas access\nkey\n0"},
+		{name: "link instead of the credentials", before: itOpenHome + "ln -s /srv/target .credentials_rsaparams", check: itReadKey, want: "600 runner\nhas access\nkey\n0"},
 		// As before there was a choice, also with a user that others could not use
 		{name: "root", user: config.RootUser, before: "useradd -m -u 999 runner", env: []string{"XDG_RUNTIME_DIR=/run/user/0"},
-			report: "root\nroot\n/root   /bin/bash\nsession=/run/user/0,\nroot=1 X= jit=jitsecret\n0\nrunner directory\ntool cache\nhome\n0",
+			report: "root\nroot\n/root   /bin/bash\nsession=/run/user/0,\nroot=1 X= jit=jitsecret\n0\nrunner directory\ntool cache\nhome\ncredentials\n0",
 			check:  "stat -c %U /home/runner /home/runner/actions-runner/bin/Runner.Listener; ls /etc/sudoers.d", want: "runner\nroot\nREADME"},
 		{name: "session of root", env: []string{"XDG_RUNTIME_DIR=/run/user/0", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus"}},
 		{name: "session of root, only the directory", env: []string{"XDG_RUNTIME_DIR=/run/user/0/", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus,guid=1"}},

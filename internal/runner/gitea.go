@@ -72,6 +72,7 @@ fi
 CONFIG=()
 if [ -n "$ARVM_TOOL_CACHE" ]; then
   ARVM_VARIABLES+=("RUNNER_TOOL_CACHE=$ARVM_TOOL_CACHE")
+  rm -f arvm.yaml
   printf '%s\n' 'runner: {envs: {RUNNER_TOOL_CACHE: "${RUNNER_TOOL_CACHE}"}}' >arvm.yaml
   [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" arvm.yaml
   CONFIG=(--config arvm.yaml)

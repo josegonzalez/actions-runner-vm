@@ -607,6 +607,20 @@ func TestStartScript_BashEnv(t *testing.T) {
 	}
 }
 
+// An image can have a link in place of the configuration.
+func TestStartScript_ConfigurationIsLink(t *testing.T) {
+	st := newStartTest(t, config.ProviderGitea)
+	other := filepath.Join(st.dir, "other")
+	writeFile(t, other, "kept")
+	if err := os.Symlink(other, filepath.Join(st.dir, "arvm.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	st.run(t)
+	if data, err := os.ReadFile(other); err != nil || string(data) != "kept" {
+		t.Errorf("Expected the target of the link not to change, got %q, %v", data, err)
+	}
+}
+
 func TestStartScript_ToolCache(t *testing.T) {
 	inDir := func(name string) func(t *testing.T, st *startTest) {
 		return func(t *testing.T, st *startTest) {
