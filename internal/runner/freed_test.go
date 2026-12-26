@@ -211,6 +211,29 @@ func TestOnFreed_Restart(t *testing.T) {
 	}
 }
 
+// Only its state says that the runner has a job.
+func TestOnFreed_BusyAfterRestart(t *testing.T) {
+	testFreed(t, func(ft *freedTest) {
+		ft.gh.known["r1"] = true
+		ft.add("r1", StateBusy, true, time.Hour)
+		ft.restart(ft.gh)
+		ft.count()
+		ft.remove("r1")
+		ft.wantGone("r1")
+		ft.wantFreed(0)
+	})
+}
+
+func TestOnFreed_FailedWithoutInstance(t *testing.T) {
+	testFreed(t, func(ft *freedTest) {
+		ft.b.unavailable.Store(true)
+		id := ft.start()
+		pass(0)
+		ft.want(id, StateFailed, false)
+		ft.wantFreed(1)
+	})
+}
+
 func TestOnFreed_FailedSetup(t *testing.T) {
 	testFreed(t, func(ft *freedTest) {
 		goOn := ft.blockDelete()

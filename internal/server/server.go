@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"slices"
@@ -73,8 +74,9 @@ func (r *refill) freed() {
 	if !r.on.Load() {
 		return
 	}
-	for _, wake := range r.wakes {
-		wake()
+	// Not always GitHub first, which could then get most of the free places
+	for _, i := range rand.Perm(len(r.wakes)) {
+		r.wakes[i]()
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"sync"
@@ -90,10 +91,11 @@ type Listener struct {
 	dispatcher Dispatcher
 	jobs       JobTracker
 	log        *logging.Logger
-	newRunners *rateLimit      // For the JIT configs of all scale sets
-	changed    sync.Map        // Names of the scale sets that disableUpdates tried to change
-	responses  []*responses    // One for each group
-	wakes      []chan struct{} // Like responses
+	newRunners *rateLimit        // For the JIT configs of all scale sets
+	changed    sync.Map          // Names of the scale sets that disableUpdates tried to change
+	responses  []*responses      // One for each group
+	wakes      []chan struct{}   // Like responses
+	order      func(n int) []int // The order in which Wake goes through wakes
 
 	convergeInterval time.Duration
 	minBackoff       time.Duration
@@ -129,6 +131,7 @@ func newListener(api scaleSetAPI, prefix string, groups []pool.Group, d Dispatch
 		newRunners:       newRateLimit("new runners", log),
 		responses:        answers,
 		wakes:            wakes,
+		order:            rand.Perm,
 		convergeInterval: 10 * time.Second,
 		minBackoff:       5 * time.Second,
 		maxBackoff:       5 * time.Minute,
@@ -181,11 +184,12 @@ func (l *Listener) Stop() {
 }
 
 // Wake looks for missing runners in all groups at once instead of at the next check. It
-// does not wait for that. Several calls during a check lead to one more.
+// does not wait for that. Several calls during a check lead to one more. The order is
+// random, since the first group often gets the only free place.
 func (l *Listener) Wake() {
-	for _, wake := range l.wakes {
+	for _, i := range l.order(len(l.wakes)) {
 		select {
-		case wake <- struct{}{}:
+		case l.wakes[i] <- struct{}{}:
 		default:
 		}
 	}

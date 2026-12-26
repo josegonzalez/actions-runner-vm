@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -422,6 +423,32 @@ func TestRefill_OtherGroup(t *testing.T) {
 		defer rt.mu.Unlock()
 		if !slices.Equal(rt.inPool, []string{"a", "b"}) || rt.created[1] >= 20*time.Second {
 			rt.Errorf("Expected a runner in the other pool before the next check, got %v after %v", rt.inPool, rt.created)
+		}
+	})
+}
+
+// With more jobs than places, each group gets a part of the places that become free.
+func TestRefill_SharesPlaces(t *testing.T) {
+	const places = 240
+	pools := []config.PoolConfig{refillPool("a", 0, 50), refillPool("b", 0, 50), refillPool("c", 0, 50)}
+	testRefill(t, refillOptions{pools: pools, limit: 1, fast: true, assigned: []int{50, 50, 50}, interval: time.Hour, prepare: func(rt *refillTest) {
+		rt.deleting = time.Second
+	}}, func(rt *refillTest) {
+		rt.l.order = mathrand.New(mathrand.NewPCG(1, 2)).Perm // The same order in each run
+		for range places {
+			rt.pass(10 * time.Second)
+			rt.remove(rt.only().ID)
+		}
+		rt.pass(10 * time.Second)
+		got := map[string]int{}
+		for _, name := range rt.inPool {
+			got[name]++
+		}
+		t.Logf("runners %v", got)
+		for _, p := range pools {
+			if got[p.Name] < places/6 {
+				rt.Errorf("Expected at least %d of %d runners in each pool, got %v", places/6, places, got)
+			}
 		}
 	})
 }

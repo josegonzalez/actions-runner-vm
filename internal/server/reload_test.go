@@ -459,3 +459,26 @@ func TestNew_FastRefill(t *testing.T) {
 		}
 	}
 }
+
+func TestRefill_Order(t *testing.T) {
+	first := map[int]bool{}
+	for range 100 { // Always the same one would be a chance of 1 to 2^99
+		calls := 0
+		r := &refill{}
+		for i := range 2 {
+			r.wakes = append(r.wakes, func() {
+				if calls++; calls == 1 {
+					first[i] = true
+				}
+			})
+		}
+		r.on.Store(true)
+		r.freed()
+		if calls != 2 {
+			t.Fatalf("Expected to wake both, got %d calls", calls)
+		}
+	}
+	if len(first) != 2 {
+		t.Errorf("Expected each of them to be the first one at times, got %v", first)
+	}
+}
