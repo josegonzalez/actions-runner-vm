@@ -164,7 +164,7 @@ func Backup(ctx context.Context, path, target string) (contents *Contents, size 
 	if !info.Mode().IsRegular() {
 		return nil, 0, fmt.Errorf("%s is not a regular file", path)
 	}
-	if err := checkOtherFiles(path); err != nil {
+	if err := checkRegular(path, FileSuffixes[1:]); err != nil {
 		return nil, 0, err
 	}
 	if err := CheckEmpty(path); err != nil {

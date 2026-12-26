@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // leftover is a database whose last change was interrupted, with the file that has what
@@ -265,19 +268,95 @@ func TestBackup_Leftovers(t *testing.T) {
 
 // SQLite would wait for a named pipe forever.
 func TestLeftovers_NoRegularFile(t *testing.T) {
-	for _, suffix := range FileSuffixes[1:] {
-		rt := newRestoreTest(t, restoreCase{setup: func(t *testing.T, path string) { newDatabase(t, path, "previous") }})
-		if err := syscall.Mkfifo(rt.path+suffix, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		want := "state.db" + suffix + " is not a regular file"
-		if _, err := rt.restore(t.Context(), RestoreOptions{}); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("Expected %q from the restore, got %v", want, err)
-		}
-		if _, _, err := Backup(t.Context(), rt.path, filepath.Join(t.TempDir(), "backup")); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("Expected %q from the backup, got %v", want, err)
+	target := filepath.Join(t.TempDir(), "target")
+	writeTestFile(t, target, nil)
+	for kind, create := range map[string]func(path string) error{
+		"pipe": func(path string) error { return syscall.Mkfifo(path, 0o600) },
+		"link": func(path string) error { return os.Symlink(target, path) },
+	} {
+		for _, suffix := range FileSuffixes[1:] {
+			rt := newRestoreTest(t, restoreCase{setup: func(t *testing.T, path string) { newDatabase(t, path, "previous") }})
+			if err := create(rt.path + suffix); err != nil {
+				t.Fatal(err)
+			}
+			want := "state.db" + suffix + " is not a regular file"
+			if _, err := rt.restore(t.Context(), RestoreOptions{}); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: expected %q from the restore, got %v", kind, want, err)
+			}
+			if _, _, err := Backup(t.Context(), rt.path, filepath.Join(t.TempDir(), "backup")); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: expected %q from the backup, got %v", kind, want, err)
+			}
 		}
 	}
+}
+
+// The files can change while someone answers the question.
+func TestRestore_NoRegularFileAfterQuestion(t *testing.T) {
+	for _, suffix := range FileSuffixes {
+		rt := newRestoreTest(t, restoreCase{setup: func(t *testing.T, path string) { newDatabase(t, path, "previous") }})
+		result, err := rt.restore(t.Context(), RestoreOptions{Confirm: func(*Contents, Changes) (bool, error) {
+			if err := os.Remove(rt.path + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return false, err
+			}
+			return true, syscall.Mkfifo(rt.path+suffix, 0o600)
+		}})
+		if want := "state.db" + suffix + " is not a regular file"; err == nil || !strings.Contains(err.Error(), want) || result.Restored || result.Copy != "" || len(result.Moved) != 0 {
+			t.Errorf("Expected %q and no change, got %+v, %v", want, result, err)
+		}
+	}
+}
+
+// SQLite writes the -journal file of a new database before the database itself.
+func TestCheckEmpty_NewDatabase(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		suffix string
+		change func(path string) error // After most of the wait
+		wait   time.Duration
+		empty  bool // Whether CheckEmpty returns an error
+	}{
+		{"created", "-journal", func(path string) error {
+			return errors.Join(os.WriteFile(path, []byte("SQLite format 3"), 0o600), os.Remove(path+"-journal"))
+		}, creationWait, false},
+		{"creation undone", "-journal", func(path string) error { return os.Remove(path + "-journal") }, creationWait, false},
+		{"left", "-journal", nil, creationWait, true},
+		{"-wal", "-wal", nil, 0, true},
+		{"-shm", "-shm", nil, 0, true},
+		{"nothing", "", nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "state.db")
+				writeTestFile(t, path, nil)
+				if tc.suffix != "" {
+					writeTestFile(t, path+tc.suffix, []byte("left"))
+				}
+				if tc.change != nil {
+					go func() {
+						time.Sleep(creationWait - time.Millisecond)
+						if err := tc.change(path); err != nil {
+							t.Error(err)
+						}
+					}()
+				}
+				start := time.Now()
+				if err := CheckEmpty(path); (err != nil) != tc.empty || time.Since(start) != tc.wait {
+					t.Errorf("Expected an error=%v after %s, got %v after %s", tc.empty, tc.wait, err, time.Since(start))
+				}
+			})
+		})
+	}
+
+	// A database with content is not looked at twice
+	path := filepath.Join(t.TempDir(), "state.db")
+	writeTestFile(t, path, []byte("content"))
+	writeTestFile(t, path+"-journal", []byte("left"))
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		if err := CheckEmpty(path); err != nil || time.Since(start) != 0 {
+			t.Errorf("Expected no error and no wait, got %v after %s", err, time.Since(start))
+		}
+	})
 }
 
 func TestLeftovers_EmptyDatabase(t *testing.T) {
