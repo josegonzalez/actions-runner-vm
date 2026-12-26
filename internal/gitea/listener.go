@@ -531,7 +531,7 @@ func (l *Listener) waited(job Job) *time.Duration {
 			end = t.missing
 		}
 	}
-	d := end.Sub(w.since) - ran
+	d := max(end.Sub(w.since), 0) - ran
 	return new(max(d, 0))
 }
 

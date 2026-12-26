@@ -304,3 +304,55 @@ func TestGiteaListener_OtherJobWithSameID(t *testing.T) {
 		}
 	}
 }
+
+// A place that is free again gets its next runner at once, without another request for
+// jobs. The end of a job is only known after the next request.
+func TestGiteaListener_FastRefill(t *testing.T) {
+	for _, fast := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fast %v", fast), func(t *testing.T) {
+			testGitea(t, func(t *testing.T, gt *giteaTest) {
+				gt.usePool(config.ProviderGitea, 1)
+				gt.replaceManager(Providers{GitHub: gt.gh, Gitea: gt.g})
+				d := dispatcher.New(10, gt.m, gt.m.poolMgr, gt.m.log)
+				l := gitea.NewListener(gt.g, time.Minute, gt.m.poolMgr, gt.s, d, gt.m, gt.m.log)
+				if fast {
+					gt.m.onFreed = l.Wake
+				}
+				gt.b.onDelete = func(context.Context, string) error { time.Sleep(3 * time.Second); return nil }
+				for id := range int64(2) {
+					gt.setJob(gitea.Job{ID: id + 1, Status: gitea.JobQueued, Labels: []string{"linux"}})
+				}
+				if err := l.Start(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					l.Stop()
+					gt.m.wg.Wait()
+				}()
+				pass(30 * time.Second)
+				runners, _ := gt.m.List("", "")
+				if len(runners) != 1 {
+					t.Fatalf("Expected one runner, got %d", len(runners))
+				}
+				job := gitea.Job{ID: 1, Status: gitea.JobInProgress, Labels: []string{"linux"}, RunnerID: 42, RunnerName: runners[0].Name}
+				gt.setJob(job)
+				pass(time.Minute)
+				gt.want(runners[0].ID, StateBusy, true)
+				job.Status, job.Conclusion = gitea.JobCompleted, "success"
+				gt.setJob(job)
+				pass(30*time.Second + 500*time.Millisecond) // The request has just told of the end
+				lists := gt.b.calls.count("list " + gitea.JobQueued)
+				gt.wantCalls("register", 1)
+				pass(3 * time.Second)
+				want := 1
+				if fast {
+					want = 2
+				}
+				gt.wantCalls("register", want)
+				pass(8 * time.Second)
+				gt.wantCalls("register", 2)
+				gt.wantCalls("list "+gitea.JobQueued, lists)
+			})
+		})
+	}
+}

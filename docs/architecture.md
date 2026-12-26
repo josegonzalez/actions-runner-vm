@@ -69,7 +69,7 @@ New scale sets always have the setting. If the warning also appears after a rest
 
 Creating an instance until it is ready may take 30 minutes, and installing, registering and starting the runner another 30 minutes. A [setup script](backends.md#preparing-images-and-tools) may take 30 minutes on top of that. A runner that takes longer fails, so that a step that hangs does not keep its job waiting forever. The time in which a runner waits for its turn or for a [base](#bases) does not count. With cloning, building a base may take 30 minutes, or 60 with a setup script, and cloning an instance and waiting until it is ready 5 minutes each.
 
-arvm repeats the comparison every 10 seconds, so a failed runner is replaced even if no new job arrives.
+arvm repeats the comparison every 10 seconds, so a failed runner is replaced even if no new job arrives. By default, it also does so [as soon as a runner is deleted](configuration.md#replacing-runners).
 
 During a [pause](command-reference.md#pause), arvm stays connected to GitHub, but tells it that there is no room for jobs. GitHub learns that with arvm's next request, which can take about a minute. arvm still accepts jobs that GitHub offers until then, and they wait until arvm resumes. Gitea does not assign jobs to arvm. It keeps them in its queue, where arvm only counts them during a pause.
 

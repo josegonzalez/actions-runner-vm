@@ -98,9 +98,13 @@ func (m *Manager) terminate(r *store.Runner, gone bool) (*deletion, error) {
 		if r.State != string(StateFailed) {
 			m.setUntouched(r.ID, true)
 		}
+		free := m.noteFree(r)
 		r.State = string(StateTerminating)
 		if err := m.store.UpdateRunner(r); err != nil {
 			return nil, fmt.Errorf("failed to save runner %s: %w", r.ID, err)
+		}
+		if free {
+			m.onFreed()
 		}
 	}
 	return m.startDeletion(r, gone), nil
@@ -250,6 +254,8 @@ func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, e
 		return nil, false
 	}
 	delete(m.mayAppear, id)
+	// Without an instance, a terminating runner took no place
+	freed := (r.InstanceID.String != "" || r.State == string(StateFailed)) && m.jobIsOver(r)
 	since := r.State == string(StateTerminating) && !r.CompletedAt.Valid
 	if r.InstanceID.Valid || since {
 		r.InstanceID = sql.NullString{}
@@ -260,6 +266,9 @@ func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, e
 			m.endDeletion(id, d, fmt.Errorf("failed to save runner %s: %w", id, err))
 			return nil, false
 		}
+	}
+	if freed {
+		m.onFreed()
 	}
 	if r.State != string(StateTerminating) {
 		// A failed runner is kept for a while so that it can be inspected
