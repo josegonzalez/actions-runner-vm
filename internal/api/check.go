@@ -21,42 +21,43 @@ var (
 
 // CheckListen returns an error if Listen would fail for another reason than that
 // the port is in use, which is normal while a server runs. It does not listen on
-// the port itself, since that could keep a server from starting.
-func CheckListen(ctx context.Context, cfg config.APIConfig) error {
+// the port itself, since that could keep a server from starting. Otherwise it returns
+// the address that Listen would use, or nil if that is not known at the moment.
+func CheckListen(ctx context.Context, cfg config.APIConfig) (net.Addr, error) {
 	if cfg.TLS.Enabled {
 		if _, err := loadCertificate(cfg.TLS); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	host, service, err := net.SplitHostPort(cfg.Listen)
 	if err != nil {
-		return listenError(cfg.Listen, err)
+		return nil, listenError(cfg.Listen, err)
 	}
 	port, err := net.DefaultResolver.LookupPort(ctx, "tcp", service)
 	if err != nil {
-		return listenError(cfg.Listen, err)
+		return nil, listenError(cfg.Listen, err)
 	}
 
 	// Any free port shows whether this machine has the address
 	var lc net.ListenConfig
 	l, err := lc.Listen(ctx, "tcp", net.JoinHostPort(host, "0"))
 	if errors.Is(err, syscall.EADDRINUSE) {
-		return nil // No port is free at the moment
+		return nil, nil // No port is free at the moment
 	}
 	if err != nil {
-		return listenError(cfg.Listen, err)
+		return nil, listenError(cfg.Listen, err)
 	}
 	addr := *l.Addr().(*net.TCPAddr)
 	if err := l.Close(); err != nil {
-		return listenError(cfg.Listen, err)
+		return nil, listenError(cfg.Listen, err)
 	}
 
 	addr.Port = port
 	if port == 0 || port >= firstUnprivilegedPort || mayBind(addr) || isListening(ctx, addr) {
-		return nil
+		return &addr, nil
 	}
-	return listenError(cfg.Listen, os.ErrPermission)
+	return nil, listenError(cfg.Listen, os.ErrPermission)
 }
 
 func listenError(address string, err error) error {

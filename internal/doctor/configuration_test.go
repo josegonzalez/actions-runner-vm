@@ -92,7 +92,7 @@ func TestConfiguration_Problems(t *testing.T) {
 				", key_file: " + s.write(filepath.Join(s.home, "k"), key, 0o600) + "}}\n"
 		}, nil},
 		{"port in use", func(s *setup) { s.rest = "api: {listen: '" + inUse.Addr().String() + "'}\n" }, nil},
-		{"every address", func(s *setup) { s.rest = "api: {listen: ':0'}\n" }, nil},
+		{"every address", func(s *setup) { s.rest = "api: {listen: ':0', auth: {mode: required}}\n" }, nil},
 		{"no port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1'}\n" }, []string{"api.listen is not an address with a known port"}},
 		{"unknown port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1:no-such-port'}\n" }, []string{"api.listen is not an address with a known port"}},
 		{"address of another machine", func(s *setup) { s.rest = "api: {listen: '192.0.2.1:8443'}\n" }, []string{"cannot listen on 192.0.2.1:8443: "}},

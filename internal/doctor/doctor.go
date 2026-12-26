@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -123,7 +124,9 @@ type doctor struct {
 	quiet   *logging.Logger
 
 	cfg          *config.Config
-	path         string // Of the configuration
+	path         string   // Of the configuration
+	addr         net.Addr // Where the API would listen, if it is known
+	openName     bool     // Whether the name in api.listen has an address that others can reach
 	inspector    *github.Inspector
 	installation *github.Installation
 

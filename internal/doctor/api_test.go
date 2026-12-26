@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/api/dnstest"
 )
 
 func TestAPIAccess(t *testing.T) {
@@ -34,6 +36,64 @@ func TestAPIAccess(t *testing.T) {
 			o.expect(tt.want, "API access", tt.parts...)
 		} else if found := o.find("API access"); len(found) != 0 {
 			t.Errorf("%s: expected no line, got %+v", tt.name, found)
+		}
+	}
+}
+
+func TestAPIAccess_Network(t *testing.T) {
+	const network = "others on the network, and jobs, may be able to use the API at "
+	for _, tt := range []struct {
+		goos, listen, mode string
+		warns              bool
+	}{
+		{"linux", "127.0.0.1:0", "optional", false},
+		{"linux", "localhost:0", "none", false},
+		{"linux", ":0", "", true},
+		{"linux", "0.0.0.0:0", "optional", true},
+		{"linux", "0.0.0.0:0", "none", true},
+		{"linux", "0.0.0.0:0", "required", false},
+		{"darwin", "0.0.0.0:0", "", false}, // The default is required
+		{"darwin", "0.0.0.0:0", "optional", true},
+	} {
+		s := newSetup(t)
+		s.opts.GOOS = tt.goos
+		s.rest = "api: {listen: '" + tt.listen + "', auth: {mode: '" + tt.mode + "'}}\n"
+		o := s.run()
+		if got := strings.Contains(o.text, network+tt.listen+" without a token, since api.auth.mode is "); got != tt.warns {
+			t.Errorf("Expected a warning for %+v: %t, got:\n%s", tt, tt.warns, o.text)
+		}
+		if o.problems != 0 {
+			t.Errorf("Expected no problem for %+v, got:\n%s", tt, o.text)
+		}
+		// The warning about jobs on a Mac does not replace it
+		if tt.goos == "darwin" && tt.warns && len(o.find("API access")) != 2 {
+			t.Errorf("Expected two lines, got:\n%s", o.text)
+		}
+	}
+}
+
+// The server can use another address of a name after its next start.
+func TestAPIAccess_Name(t *testing.T) {
+	dnstest.Use(t, map[string][]string{"local.test": {"127.0.0.1", "::1"}, "mixed.test": {"127.0.0.1", "2001:db8::1"}})
+	for _, tt := range []struct {
+		goos, listen, mode string
+		warns              bool
+	}{
+		{"linux", "local.test:0", "none", false},
+		{"linux", "mixed.test:0", "none", true},
+		{"linux", "mixed.test:0", "", true},
+		{"linux", "mixed.test:0", "required", false},
+		{"darwin", "mixed.test:0", "", false}, // The default is required
+	} {
+		s := newSetup(t)
+		s.opts.GOOS = tt.goos
+		s.rest = "api: {listen: '" + tt.listen + "', auth: {mode: '" + tt.mode + "'}}\n"
+		o := s.run()
+		if got := strings.Contains(o.text, "the name in api.listen, "+tt.listen+", also has an address"); got != tt.warns || o.problems != 0 {
+			t.Errorf("Expected a warning for %+v: %t, got:\n%s", tt, tt.warns, o.text)
+		}
+		if tt.warns && !strings.Contains(o.text, "Use localhost or an IP address in api.listen, or set api.auth.mode to required") {
+			t.Errorf("Expected what to do, got:\n%s", o.text)
 		}
 	}
 }

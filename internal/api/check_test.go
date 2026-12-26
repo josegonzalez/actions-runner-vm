@@ -17,13 +17,13 @@ func TestCheckListen_Port(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.APIConfig{Listen: l.Addr().String()}
-	if err := CheckListen(t.Context(), cfg); err != nil {
+	if _, err := CheckListen(t.Context(), cfg); err != nil {
 		t.Errorf("Expected no error for a port that is in use, got %v", err)
 	}
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckListen(t.Context(), cfg); err != nil {
+	if _, err := CheckListen(t.Context(), cfg); err != nil {
 		t.Errorf("Expected no error, got %v", err)
 	}
 	if l, err = net.Listen("tcp", cfg.Listen); err != nil {
@@ -39,7 +39,7 @@ func TestCheckListen_PrivilegedPort(t *testing.T) {
 	if err == nil {
 		_ = l.Close()
 	}
-	got := CheckListen(t.Context(), config.APIConfig{Listen: address})
+	_, got := CheckListen(t.Context(), config.APIConfig{Listen: address})
 	if (got == nil) != (err == nil) {
 		t.Errorf("Expected the same as %v, got %v", err, got)
 	}
@@ -60,17 +60,17 @@ func TestCheckListen_ServerHasPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.APIConfig{Listen: l.Addr().String()}
-	if err := CheckListen(t.Context(), cfg); err != nil {
+	if _, err := CheckListen(t.Context(), cfg); err != nil {
 		t.Errorf("Expected no error while a server listens, got %v", err)
 	}
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckListen(t.Context(), cfg); !errors.Is(err, os.ErrPermission) {
+	if _, err := CheckListen(t.Context(), cfg); !errors.Is(err, os.ErrPermission) {
 		t.Errorf("Expected a missing permission, got %v", err)
 	}
 	mayBind = func(net.TCPAddr) bool { return true }
-	if err := CheckListen(t.Context(), cfg); err != nil {
+	if _, err := CheckListen(t.Context(), cfg); err != nil {
 		t.Errorf("Expected no error, got %v", err)
 	}
 }
