@@ -379,7 +379,7 @@ func TestCommand(t *testing.T) {
 		}
 		text := strings.Join(got, " ")
 		if got[0] != "ssh" || !strings.Contains(text, " -F /dev/null -o IdentitiesOnly=yes ") || slices.Contains(got, "-t") != terminal ||
-			!strings.Contains(text, " -i "+b.keyPath()+" ") || !strings.Contains(text, " -o UserKnownHostsFile=/dev/null ") ||
+			!strings.Contains(text, " -i "+b.keyPath()+" ") || !strings.Contains(text, " -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null ") ||
 			!strings.HasSuffix(text, ` root@172.16.0.2 -- 'echo' 'it'\''s a'`) {
 			t.Errorf("Unexpected command with terminal %t: %q", terminal, got)
 		}

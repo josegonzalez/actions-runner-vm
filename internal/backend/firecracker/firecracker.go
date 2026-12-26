@@ -1198,7 +1198,7 @@ func shellQuote(s string) string {
 
 // sshArgs builds the ssh arguments to run a command in a VM. SSH joins the
 // remote command into one shell string, so each argument is quoted. It uses
-// neither the configuration of the host and the user nor other keys: a job can have
+// neither configuration, known hosts nor other keys of the host and the user: a job can have
 // root in the VM, and must not get an agent, variables or a way to another network.
 func sshArgs(key, ip string, cmd []string) []string {
 	quoted := make([]string, len(cmd))
@@ -1211,6 +1211,7 @@ func sshArgs(key, ip string, cmd []string) []string {
 		"-i", key,
 		"-o", "StrictHostKeyChecking=no",
 		"-o", "UserKnownHostsFile=/dev/null",
+		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=5",
 		"-o", "LogLevel=ERROR",

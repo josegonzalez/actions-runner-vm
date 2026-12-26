@@ -17,6 +17,8 @@ Jobs run as a [normal user](backends.md#the-user-that-runs-jobs), which arvm add
 
 To have the container images of your jobs ready as well, pull them in a [setup script](backends.md#preparing-images-and-tools).
 
+On the `docker` backend, Docker passes the `proxies` in the `config.json` of its client on to every container, with every runtime. This is the file of the user that runs arvm. Every job can read these addresses, also a password in them.
+
 ## Incus containers
 
 Set `nested: true` on the pool. Docker cannot work in a default Incus container, so arvm also enables `security.nesting` and lets Incus handle the `mknod` and `setxattr` system calls.
@@ -65,7 +67,6 @@ pools:
 - `settings.runtime` is `sysbox-runc` by default.
 - The image must contain an init, Docker, `bash`, `curl` and `tar`, and should contain `sudo`. Nestybox's `systemd-docker` images do, as do images built on them. It can also [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - `disk_gb` is ignored, because Docker can only limit a container's disk with some storage drivers.
-- If the `config.json` of Docker's client has `proxies`, Docker passes them on to every container, so jobs can read them. That includes a password in the address. It applies to the configuration of the user that runs arvm, with every runtime.
 
 **Ubuntu 25.04 and later:** containers fail to start with `failed to pre-register with sysbox-fs`, because AppArmor only allows FUSE mounts in a few directories. Install `fuse3` and add these lines to `/etc/apparmor.d/local/fusermount3`:
 

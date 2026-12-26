@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,8 @@ func TestOrbVariables(t *testing.T) {
 		t.Setenv(name, "from-arvm")
 	}
 	t.Setenv("LC_ALL", "C")
+	// The values can be secrets of whoever runs the test
+	names := regexp.MustCompile(`(?m)^\w+=`)
 	for name, call := range map[string]func(ctx context.Context) error{
 		"create": func(ctx context.Context) error {
 			_, err := o.b.Create(ctx, types.InstanceSpec{Name: "m1", Image: "ubuntu"})
@@ -98,7 +101,7 @@ func TestOrbVariables(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := string(variables); strings.Contains(got, "from-arvm") || !strings.Contains(got, "LC_ALL=C\n") || !strings.Contains(got, "HOME=") {
-			t.Errorf("%s: expected only the short list of variables, got %s", name, got)
+			t.Errorf("%s: expected only the short list of variables, got %q", name, names.FindAllString(got, -1))
 		}
 	}
 }
