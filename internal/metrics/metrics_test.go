@@ -18,6 +18,7 @@ import (
 // recordAll records each metric at least once.
 func recordAll(m *metrics.Metrics) {
 	m.JobCompleted("p", "succeeded")
+	m.JobWaited("p", -time.Second)
 	m.JobDuration("p", time.Minute)
 	m.RunnerProvisioned("p", "b", time.Minute)
 	m.ProvisioningFailed("p", "b")
@@ -41,6 +42,8 @@ func TestHandler(t *testing.T) {
 
 	metricstest.Parse(t, w.Body).Check(t, "arvm_", metricstest.Series{
 		`arvm_jobs_completed_total{pool="p",result="succeeded"}`:                         1,
+		`arvm_job_wait_seconds_count{pool="p"}`:                                          1,
+		`arvm_job_wait_seconds_sum{pool="p"}`:                                            0,
 		`arvm_job_duration_seconds_count{pool="p"}`:                                      1,
 		`arvm_job_duration_seconds_sum{pool="p"}`:                                        60,
 		`arvm_runner_provisioning_duration_seconds_count{backend="b",pool="p"}`:          1,
@@ -76,6 +79,28 @@ func TestConventions(t *testing.T) {
 	for _, p := range problems {
 		t.Errorf("%s: %s", p.Metric, p.Text)
 	}
+}
+
+// Prometheus finds quantiles between the limits of the buckets.
+func TestJobWaited_Buckets(t *testing.T) {
+	m := metrics.New()
+	m.JobWaited("p", 42*time.Second)
+	w := httptest.NewRecorder()
+	m.Handler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, want := range []string{`arvm_job_wait_seconds_bucket{pool="p",le="30"} 0`, `arvm_job_wait_seconds_bucket{pool="p",le="45"} 1`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("Expected %s in:\n%s", want, w.Body.String())
+		}
+	}
+}
+
+func TestAddGitHubPool(t *testing.T) {
+	m := metrics.New()
+	m.AddGitHubPool("p")
+	metricstest.Gather(t, m).Check(t, "arvm_", metricstest.Series{
+		`arvm_job_wait_seconds_count{pool="p"}`: 0,
+		`arvm_job_wait_seconds_sum{pool="p"}`:   0,
+	})
 }
 
 func TestAddPool(t *testing.T) {
