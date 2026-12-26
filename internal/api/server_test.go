@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -554,4 +555,23 @@ func TestDeleteRunner_ClientDisconnects(t *testing.T) {
 	<-served
 	release()
 	waitDeleted(t, s, b)
+}
+
+func TestPools_Available(t *testing.T) {
+	srv, s := setupTestServer(t)
+	defer s.Close()
+	works := true
+	srv.poolMgr.WatchBackends(func(name string) bool { return works && name == "test-backend" })
+	for _, works = range []bool{true, false} {
+		for path, want := range map[string]string{
+			"/api/v1/pools":                  fmt.Sprintf(`"available":%v`, works),
+			"/api/v1/pools/test-pool/status": fmt.Sprintf(`"available":%v`, works),
+		} {
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, newRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+				t.Errorf("%s: expected %s, got %d, %s", path, want, w.Code, w.Body)
+			}
+		}
+	}
 }

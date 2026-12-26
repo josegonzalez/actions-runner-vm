@@ -35,7 +35,7 @@ sudo systemctl status arvm
 
 ## Give the service access to a backend
 
-The `arvm` user needs permission to use the backend's command line tool, which your own user may already have. Without it, arvm exits at startup with `failed to initialize backends`.
+The `arvm` user needs permission to use the backend's command line tool, which your own user may already have. Without it, arvm exits at startup with `failed to initialize backends`, and systemd starts it again. If another backend works, arvm [starts without this one](multiple-hosts.md#hosts-that-are-down) and logs an error.
 
 Access to these tools is usually granted through a group. For Incus on most distributions:
 

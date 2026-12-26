@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cloudinit"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -191,4 +194,53 @@ func SettingsArgs(settings map[string]string) []string {
 		args = append(args, "-c", fmt.Sprintf("%s=%s", k, settings[k]))
 	}
 	return args
+}
+
+// CheckAccess returns an error unless the server of a remote answers, trusts the client
+// and has the project. Both can be empty. command returns a command of the backend's
+// tool for the project. The version that the tools print is no such check, since they
+// also print one for a server that does not answer.
+func CheckAccess(ctx context.Context, command func(ctx context.Context, args ...string) *exec.Cmd, remote, project string) error {
+	server := ""
+	list := []string{"list"}
+	if remote != "" {
+		server = remote + ":"
+		list = append(list, server)
+	}
+	if err := check(ctx, command(ctx, append(list, "--format", "csv", "-c", "n")...)); err != nil {
+		return fmt.Errorf("failed to list instances: %w", err)
+	}
+	if project == "" {
+		return nil
+	}
+	// The list is just empty if there is no such project
+	if err := check(ctx, command(ctx, "project", "show", server+project)); err != nil {
+		return fmt.Errorf("failed to look up project %s: %w", project, err)
+	}
+	return nil
+}
+
+// check runs a command without its output, which can have the names of instances. The
+// error has the end of what the command printed to stderr, without characters that could
+// control a terminal, since it can come from the server.
+func check(ctx context.Context, cmd *exec.Cmd) error {
+	_, err := cli.Output(ctx, cmd)
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return fmt.Errorf("%w: %s", err, printable(exitErr.Stderr))
+	}
+	return err
+}
+
+// printable returns the end of an output for an error.
+func printable(output []byte) string {
+	const limit = 2 << 10
+	output = output[max(0, len(output)-limit):]
+	text := strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
+			return '?'
+		}
+		return r
+	}, strings.ToValidUTF8(string(output), "?"))
+	return strings.TrimSpace(text)
 }

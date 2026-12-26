@@ -456,6 +456,8 @@ func (b *fakeBackends) Initialize(ctx context.Context) error {
 	return b.initializeErr
 }
 
+func (b *fakeBackends) Retry(context.Context, func(ctx context.Context, name string)) {}
+
 func (b *fakeBackends) Maintain(ctx context.Context) {
 	close(b.started)
 	<-ctx.Done()
@@ -525,5 +527,93 @@ func TestRunMaintainsBackends(t *testing.T) {
 				t.Error("Expected Maintain to end before Run returns")
 			}
 		})
+	}
+}
+
+// returningBackends has a backend that works again right after the start. Its next
+// attempt only ends with its context.
+type returningBackends struct {
+	*fakeBackends
+	attempt    chan struct{}
+	databaseOK func() error
+	ended      chan error // Gets what databaseOK says when the attempt has ended
+}
+
+func (b *returningBackends) Retry(ctx context.Context, prepare func(ctx context.Context, name string)) {
+	prepare(ctx, "x")
+	close(b.attempt)
+	<-ctx.Done()
+	// Fails the test if Run does not wait
+	time.Sleep(50 * time.Millisecond)
+	b.ended <- b.databaseOK()
+}
+
+// cleaningRunners records the backends that it cleans up, once it is started.
+type cleaningRunners struct {
+	recordingRunners
+	cleaned []string
+}
+
+func (r *cleaningRunners) CleanUpBackend(_ context.Context, name string) {
+	if r.runnersStarted.Load() == 1 {
+		r.cleaned = append(r.cleaned, name)
+	}
+}
+
+func TestRunRetriesBackends(t *testing.T) {
+	srv, rec := newTestServer(t, "127.0.0.1:0"), &recorder{}
+	rec.use(srv)
+	backends := &returningBackends{
+		fakeBackends: &fakeBackends{started: make(chan struct{})},
+		attempt:      make(chan struct{}),
+		databaseOK:   srv.store.DB().Ping,
+		ended:        make(chan error, 1),
+	}
+	runners := &cleaningRunners{recordingRunners: recordingRunners{rec}}
+	srv.backends, srv.runnerMgr = backends, runners
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- srv.Run(ctx) }()
+	select {
+	case <-backends.attempt:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Expected the backends to be tried again")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Expected Run to return")
+	}
+	select {
+	case err := <-backends.ended:
+		if err != nil {
+			t.Errorf("Expected the database to be open until the attempt has ended, got %v", err)
+		}
+	default:
+		t.Error("Expected the attempt to end before Run returns")
+	}
+	if len(runners.cleaned) != 1 || runners.cleaned[0] != "x" {
+		t.Errorf("Expected x to be cleaned up after the start, got %v", runners.cleaned)
+	}
+}
+
+// The pools must know which backends work.
+func TestPoolsWatchBackends(t *testing.T) {
+	srv := newTestServer(t, "")
+	if !srv.poolMgr.Get("p1").Available {
+		t.Error("Expected the pool to be available at first")
+	}
+	t.Setenv("PATH", t.TempDir()) // Without docker
+	if err := srv.backends.Initialize(context.Background()); err == nil {
+		t.Error("Expected an error, since no backend works")
+	}
+	if srv.poolMgr.Get("p1").Available {
+		t.Error("Expected the pool to be unavailable")
 	}
 }

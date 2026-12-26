@@ -11,6 +11,7 @@ import (
 type PoolSummary struct {
 	Name       string
 	Enabled    bool
+	Available  bool // Whether its backend works
 	MaxRunners int
 }
 
@@ -34,7 +35,7 @@ func Overview(d *dispatcher.Dispatcher, poolMgr *pool.Manager, s *store.Store) (
 		ActiveJobs: d.GetActiveJobs(),
 	}
 	for _, p := range poolMgr.Snapshot() {
-		sum.Pools = append(sum.Pools, PoolSummary{Name: p.Config.Name, Enabled: p.Enabled, MaxRunners: p.Config.MaxRunners})
+		sum.Pools = append(sum.Pools, PoolSummary{Name: p.Config.Name, Enabled: p.Enabled, Available: p.Available, MaxRunners: p.Config.MaxRunners})
 	}
 
 	counts, err := s.CountRunners()

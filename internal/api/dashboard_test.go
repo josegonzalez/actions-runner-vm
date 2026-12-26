@@ -1055,3 +1055,22 @@ func TestOverviewMatchesMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboard_BackendUnavailable(t *testing.T) {
+	srv, s := setupDashboard(t, "none")
+	createRunner(t, s, "1", "removed", "busy") // Its pool has no backend
+	const badge = "backend unavailable</span>"
+	works := true
+	srv.poolMgr.WatchBackends(func(string) bool { return works })
+	for _, works = range []bool{true, false} {
+		for _, path := range []string{"/", "/pools"} {
+			want := 0
+			if !works {
+				want = 1
+			}
+			if got := strings.Count(visit(srv, http.MethodGet, path, "", "").Body.String(), badge); got != want {
+				t.Errorf("%s: expected %d badges with works=%v, got %d", path, want, works, got)
+			}
+		}
+	}
+}

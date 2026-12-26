@@ -80,6 +80,10 @@ func (b *Backend) instanceName(name string) string {
 }
 
 func (b *Backend) Initialize(ctx context.Context) error {
+	if err := lxc.CheckAccess(ctx, b.incusCmd, b.remote, b.project); err != nil {
+		return fmt.Errorf("incus not available: %w", err)
+	}
+
 	args := []string{"version"}
 	if b.remote != "" {
 		args = append(args, b.remote+":")
@@ -87,7 +91,7 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	cmd := b.incusCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("incus CLI not available: %w", err)
+		b.log.Warn().Err(err).Msg("Failed to get the version of Incus")
 	}
 	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("Incus initialized")
 	return nil

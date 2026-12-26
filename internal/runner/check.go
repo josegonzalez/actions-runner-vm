@@ -155,7 +155,12 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 	state := r.State
 	// The caller holds the mutex. Each attempt that fails updates the runner
 	due := func(r *store.Runner) bool {
-		return r.State == state && m.deletions[r.ID] == nil && m.now().Sub(r.UpdatedAt) > retryDelay
+		if r.State != state || m.deletions[r.ID] != nil {
+			return false
+		}
+		// The last attempt may have failed only since the backend did not work
+		returned := r.InstanceID.String != "" && r.UpdatedAt.Before(m.returned[r.BackendType])
+		return returned || m.now().Sub(r.UpdatedAt) > retryDelay
 	}
 	if r.GitHubRunnerID.Int64 == 0 || (r.InstanceID.String == "" && state == string(StateFailed)) {
 		m.cleanupUnregistered(r.ID, due)

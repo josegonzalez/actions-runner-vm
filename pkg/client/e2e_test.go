@@ -277,6 +277,8 @@ type e2eBackends struct{ types.Backend }
 
 func (b e2eBackends) Get(string) (types.Backend, error) { return b.Backend, nil }
 
+func (b e2eBackends) Configured(string) (types.Backend, error) { return b.Backend, nil }
+
 // eventually waits until check returns no error.
 func eventually(t *testing.T, what string, check func() error) {
 	t.Helper()

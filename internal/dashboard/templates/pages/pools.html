@@ -21,7 +21,7 @@
 <td><a id="pool-runners-{{.Config.Config.Name}}" href="/runners?pool={{.Config.Config.Name}}">{{.Config.Config.Name}}</a></td>
 <td>{{.Config.Config.Backend}}</td>
 <td class="font-monospace small">{{join .Config.Config.Labels ", "}}</td>
-<td>{{if .Config.Enabled}}<span class="badge tint-ok">enabled</span>{{else}}<span class="badge tint-warn">disabled</span>{{end}}</td>
+<td>{{if .Config.Enabled}}<span class="badge tint-ok">enabled</span>{{else}}<span class="badge tint-warn">disabled</span>{{end}}{{if not .Config.Available}} <span class="badge tint-warn">backend unavailable</span>{{end}}</td>
 <td class="text-end">{{.Config.Config.MaxRunners}}</td>
 {{with .Status}}<td class="text-end">{{.TotalRunners}}</td><td class="text-end">{{.IdleRunners}}</td><td class="text-end">{{.BusyRunners}}</td><td class="text-end">{{.PendingRunners}}</td>{{else}}<td></td><td></td><td></td><td></td>{{end}}
 <td class="text-end text-nowrap">

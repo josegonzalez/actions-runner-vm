@@ -47,14 +47,19 @@ func New(maxRunners int, runnerCreator RunnerCreator, poolMgr *pool.Manager, log
 }
 
 // Capacity returns how many jobs a group can run at once. It excludes disabled
-// pools and global capacity that other groups are using.
+// pools, free places on backends that do not work and global capacity that other
+// groups are using.
 func (d *Dispatcher) Capacity(g pool.Group) (int, error) {
 	total, err := d.poolMgr.ActiveRunners("")
 	if err != nil {
 		return 0, fmt.Errorf("failed to count active runners: %w", err)
 	}
 
-	limit, active := 0, 0
+	limit, err := d.poolMgr.BusyOnUnavailable(g)
+	if err != nil {
+		return 0, err
+	}
+	active := 0
 	for _, p := range d.poolMgr.EnabledConfigs(g) {
 		limit += p.MaxRunners
 	}

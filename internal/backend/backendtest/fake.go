@@ -37,6 +37,9 @@ type Backends struct{ backend types.Backend }
 // Get returns the backend.
 func (b Backends) Get(name string) (types.Backend, error) { return b.backend, nil }
 
+// Configured returns the backend.
+func (b Backends) Configured(name string) (types.Backend, error) { return b.backend, nil }
+
 // Append adds to the runner's log.
 func (f *Fake) Append(text string) {
 	f.mu.Lock()

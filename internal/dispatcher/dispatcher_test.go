@@ -234,3 +234,63 @@ func TestJobCounts(t *testing.T) {
 		t.Errorf("Expected 3 queued jobs, got %d", got)
 	}
 }
+
+// A backend that does not work gets no runners. Its busy runners still count, since
+// GitHub counts their jobs, and its idle ones, since they may well run.
+func TestUnavailableBackend(t *testing.T) {
+	works := false
+	start := func(t *testing.T) (*Dispatcher, *fakeCreator, pool.Group) {
+		t.Helper()
+		works = false
+		d, f, poolMgr, g := setup(t, 100, config.PoolConfig{Name: "on-x", Backend: "x", MaxRunners: 5}, config.PoolConfig{Name: "on-y", Backend: "y", MaxRunners: 5}, config.PoolConfig{Name: "off", Backend: "x", MaxRunners: 5})
+		if err := poolMgr.Disable("off"); err != nil {
+			t.Fatal(err)
+		}
+		poolMgr.WatchBackends(func(name string) bool { return works || name == "y" })
+		return d, f, g
+	}
+	wantCapacity := func(t *testing.T, d *Dispatcher, g pool.Group, want int) {
+		t.Helper()
+		if got, err := d.Capacity(g); err != nil || got != want {
+			t.Errorf("Expected a capacity of %d, got %d, %v", want, got, err)
+		}
+	}
+
+	t.Run("jobs", func(t *testing.T) {
+		d, f, g := start(t)
+		converge(t, d, g, Demand{Assigned: 7})
+		expectCreated(t, f, "on-y", "on-y", "on-y", "on-y", "on-y")
+		wantCapacity(t, d, g, 5)
+
+		works = true
+		wantCapacity(t, d, g, 10)
+		converge(t, d, g, Demand{Assigned: 7})
+		expectCreated(t, f, "on-y", "on-y", "on-y", "on-y", "on-y", "on-x", "on-x")
+	})
+	t.Run("busy runners", func(t *testing.T) {
+		d, f, g := start(t)
+		for _, id := range []string{"1", "2", "3"} {
+			addRunner(t, f, id, "on-x", "busy")
+		}
+		addRunner(t, f, "4", "on-x", "terminating")
+		addRunner(t, f, "5", "off", "busy")
+		addRunner(t, f, "6", "off", "idle")
+		wantCapacity(t, d, g, 9)
+		works = true
+		wantCapacity(t, d, g, 10)
+	})
+	t.Run("idle runner", func(t *testing.T) {
+		d, f, g := start(t)
+		addRunner(t, f, "1", "on-x", "idle")
+		wantCapacity(t, d, g, 5)
+		converge(t, d, g, Demand{Assigned: 1})
+		expectCreated(t, f)
+
+		// It was offline, so it is being deleted
+		if err := f.store.UpdateRunner(&store.Runner{ID: "1", Name: "1", PoolID: "on-x", State: "terminating"}); err != nil {
+			t.Fatal(err)
+		}
+		converge(t, d, g, Demand{Assigned: 1})
+		expectCreated(t, f, "on-y")
+	})
+}

@@ -73,10 +73,17 @@ func (b *Backend) imageName(image string) string {
 }
 
 func (b *Backend) Initialize(ctx context.Context) error {
-	cmd := b.lxcCmd(ctx, "version")
-	output, err := cli.CombinedOutput(ctx, cmd)
+	if err := lxc.CheckAccess(ctx, b.lxcCmd, b.remote, b.project); err != nil {
+		return fmt.Errorf("lxd not available: %w", err)
+	}
+
+	args := []string{"version"}
+	if b.remote != "" {
+		args = append(args, b.remote+":")
+	}
+	output, err := cli.CombinedOutput(ctx, b.lxcCmd(ctx, args...))
 	if err != nil {
-		return fmt.Errorf("lxc CLI not available: %w", err)
+		b.log.Warn().Err(err).Msg("Failed to get the version of LXD")
 	}
 	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("LXD initialized")
 	return nil

@@ -28,7 +28,7 @@
 {{range .Rows -}}
 <tr>
 <th scope="row"><a id="pool-runners-{{.Name}}" href="/runners?pool={{.Name}}">{{.Name}}</a></th>
-<td>{{if not .InConfig}}<span class="badge tint-neutral">not in the configuration</span>{{else if .Enabled}}<span class="badge tint-ok">enabled</span>{{else}}<span class="badge tint-warn">disabled</span>{{end}}</td>
+<td>{{if not .InConfig}}<span class="badge tint-neutral">not in the configuration</span>{{else if .Enabled}}<span class="badge tint-ok">enabled</span>{{else}}<span class="badge tint-warn">disabled</span>{{end}}{{if and .InConfig (not .Available)}} <span class="badge tint-warn">backend unavailable</span>{{end}}</td>
 <td>{{if .InConfig}}{{.MaxRunners}}{{end}}</td>
 {{- $pool := .Name}}
 {{range .Counts}}<td class="text-end" data-pool="{{$pool}}" data-state="{{.State}}">{{.Count}}</td>{{end}}

@@ -50,6 +50,7 @@ type Server struct {
 // backends is the part of backend.Coordinator that the server controls.
 type backends interface {
 	Initialize(ctx context.Context) error
+	Retry(ctx context.Context, prepare func(ctx context.Context, name string))
 	Maintain(ctx context.Context)
 }
 
@@ -57,6 +58,7 @@ type backends interface {
 type runnerManager interface {
 	Start(ctx context.Context) error
 	RemoveMoved(ctx context.Context)
+	CleanUpBackend(ctx context.Context, name string)
 	Stop()
 }
 
@@ -141,6 +143,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 
 	// Initialize pool manager
 	poolMgr := pool.NewManager(cfg.Pools, s, log.WithComponent("pool"))
+	poolMgr.WatchBackends(coord.Available)
 
 	baseMaxAges, err := baseMaxAges(cfg.Backends)
 	if err != nil {
@@ -349,6 +352,10 @@ func (s *Server) Run(ctx context.Context) error {
 		l.Close()
 		return err
 	}
+
+	// Try again to initialize the backends that do not work
+	stopRetry := startBackground(ctx, func(ctx context.Context) { s.backends.Retry(ctx, s.runnerMgr.CleanUpBackend) })
+	defer stopRetry()
 
 	// Delete old data
 	stopCleanup := s.startCleanup(ctx, cleanupInterval)

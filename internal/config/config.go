@@ -386,6 +386,10 @@ func (c *Config) Validate() error {
 		if b.Type == "" {
 			return fmt.Errorf("backend type is required for %q", b.Name)
 		}
+		// The tools would take these for options
+		if strings.HasPrefix(b.Remote, "-") || strings.HasPrefix(b.Project, "-") {
+			return fmt.Errorf("backend %q must not have a remote or project that starts with -", b.Name)
+		}
 		if types.BackendType(b.Type) == types.BackendFirecracker && b.Settings["kernel"] == "" {
 			return fmt.Errorf("backend %q must have settings.kernel, since its type is firecracker", b.Name)
 		}
