@@ -805,6 +805,24 @@ func TestGitea_RemoveLimit(t *testing.T) {
 	})
 }
 
+// The limit can end while runners still wait for the lists.
+func TestGitea_LimitWhileWaiting(t *testing.T) {
+	testGitea(t, func(t *testing.T, gt *giteaTest) {
+		gt.m.gitea.settle = 2 * giteaRemoveLimit
+		gt.both("r1", 1, StateIdle, "online", time.Hour)
+		gt.both("r2", 2, StateIdle, "online", time.Hour)
+		go func() { _, _ = gt.m.gitea.RemoveUnlessBusy(context.Background(), "r1", 1) }()
+		time.Sleep(time.Second)
+		if _, err := gt.m.gitea.RemoveUnlessBusy(context.Background(), "r2", 2); err == nil {
+			t.Error("Expected an error")
+		}
+		synctest.Wait()
+		if gt.m.gitea.open != nil {
+			t.Error("Expected nobody to join the lists that ended")
+		}
+	})
+}
+
 // The answer after an error comes from a later check, also after a restart.
 func TestGitea_AsksUntilAnswer(t *testing.T) {
 	gt := newGiteaTest(t)

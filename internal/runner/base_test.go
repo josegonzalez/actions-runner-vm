@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/orbstack"
@@ -352,6 +353,25 @@ func newBaseTest(t *testing.T, opts baseOptions) *baseTest {
 	return bt
 }
 
+// testBase runs f in fake time, see testConnection. Time does not pass while something
+// waits for the lock of the bases.
+func testBase(t *testing.T, opts baseOptions, f func(t *testing.T, bt *baseTest)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		bt := newBaseTest(t, opts)
+		bt.s.DB().SetMaxOpenConns(1)
+		f(t, bt)
+	})
+}
+
+// wantTook checks how much fake time passed since start.
+func wantTook(t *testing.T, start time.Time, want time.Duration) {
+	t.Helper()
+	if took := time.Since(start); took != want {
+		t.Errorf("Expected it to take %s, took %s", want, took)
+	}
+}
+
 func (bt *baseTest) now() time.Time {
 	bt.mu.Lock()
 	defer bt.mu.Unlock()
@@ -645,57 +665,63 @@ func (bt *baseTest) hang(ctx context.Context) error {
 }
 
 func TestBase_WaitsForDocker(t *testing.T) {
-	bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{nestedPool()}})
-	attempts := 0
-	bt.b.onDocker = func(context.Context) (*types.ExecResult, error) {
-		if attempts++; attempts%3 != 0 {
-			return &types.ExecResult{ExitCode: 1, Stderr: "cannot connect"}, nil
+	testBase(t, baseOptions{pools: []config.PoolConfig{nestedPool()}}, func(t *testing.T, bt *baseTest) {
+		attempts := 0
+		bt.b.onDocker = func(context.Context) (*types.ExecResult, error) {
+			if attempts++; attempts%3 != 0 {
+				return &types.ExecResult{ExitCode: 1, Stderr: "cannot connect"}, nil
+			}
+			return &types.ExecResult{}, nil
 		}
-		return &types.ExecResult{}, nil
-	}
-	r := bt.run("p1")
-	bt.wantState(r.ID, StateIdle, "")
-	base := bt.base(0)
-	build := strings.Replace(base, types.BasePrefix, types.BuildPrefix, 1)
-	bt.want([]string{"docker info", "seal", "register"},
-		"docker info "+build, "docker info "+build, "docker info "+build, "seal "+build+" "+base,
-		"docker info "+r.Name, "docker info "+r.Name, "docker info "+r.Name, "register "+r.Name)
+		r := bt.run("p1")
+		bt.wantState(r.ID, StateIdle, "")
+		base := bt.base(0)
+		build := strings.Replace(base, types.BasePrefix, types.BuildPrefix, 1)
+		bt.want([]string{"docker info", "seal", "register"},
+			"docker info "+build, "docker info "+build, "docker info "+build, "seal "+build+" "+base,
+			"docker info "+r.Name, "docker info "+r.Name, "docker info "+r.Name, "register "+r.Name)
 
-	bt.m.bases.limits.docker = 20 * time.Millisecond
-	bt.b.onDocker = func(ctx context.Context) (*types.ExecResult, error) { return nil, bt.hang(ctx) }
-	bt.wantState(bt.run("p1").ID, StateFailed, "docker did not start within 20ms")
-	bt.wantCount("register", 1)
+		bt.m.bases.limits.docker = 20 * time.Millisecond
+		bt.b.onDocker = func(ctx context.Context) (*types.ExecResult, error) { return nil, bt.hang(ctx) }
+		start := time.Now()
+		bt.wantState(bt.run("p1").ID, StateFailed, "docker did not start within 20ms")
+		wantTook(t, start, 20*time.Millisecond)
+		bt.wantCount("register", 1)
+	})
 }
 
 func TestBase_BuildWithoutDockerFails(t *testing.T) {
 	for _, rebuild := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rebuild=%v", rebuild), func(t *testing.T) {
-			bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{nestedPool()}})
-			bt.m.bases.limits.docker = 20 * time.Millisecond
-			old, build := bt.base(8*day), strings.Replace(bt.base(0), types.BasePrefix, types.BuildPrefix, 1)
-			// Only the Docker of the old base works
-			bt.b.onDockerIn = func(ctx context.Context, name string) (*types.ExecResult, error) {
-				if name == build {
-					return &types.ExecResult{ExitCode: 1, Stderr: "cannot connect"}, nil
+			testBase(t, baseOptions{pools: []config.PoolConfig{nestedPool()}}, func(t *testing.T, bt *baseTest) {
+				bt.m.bases.limits.docker = 20 * time.Millisecond
+				old, build := bt.base(8*day), strings.Replace(bt.base(0), types.BasePrefix, types.BuildPrefix, 1)
+				// Only the Docker of the old base works
+				bt.b.onDockerIn = func(ctx context.Context, name string) (*types.ExecResult, error) {
+					if name == build {
+						return &types.ExecResult{ExitCode: 1, Stderr: "cannot connect"}, nil
+					}
+					return &types.ExecResult{}, nil
 				}
-				return &types.ExecResult{}, nil
-			}
-			if rebuild {
-				bt.b.add(old)
-			}
-			r := bt.run("p1")
+				if rebuild {
+					bt.b.add(old)
+				}
+				start := time.Now()
+				r := bt.run("p1")
+				wantTook(t, start, 20*time.Millisecond)
 
-			if rebuild {
-				bt.wantState(r.ID, StateIdle, "")
-				if !bt.b.has(old) {
-					t.Error("Expected the old base to be kept")
+				if rebuild {
+					bt.wantState(r.ID, StateIdle, "")
+					if !bt.b.has(old) {
+						t.Error("Expected the old base to be kept")
+					}
+				} else {
+					bt.wantState(r.ID, StateFailed, "docker did not start within 20ms: exit code 1: cannot connect")
 				}
-			} else {
-				bt.wantState(r.ID, StateFailed, "docker did not start within 20ms: exit code 1: cannot connect")
-			}
-			bt.wantCount("seal", 0)
-			bt.want([]string{"delete"}, "delete "+build)
-			bt.builds(0, 1, 0)
+				bt.wantCount("seal", 0)
+				bt.want([]string{"delete"}, "delete "+build)
+				bt.builds(0, 1, 0)
+			})
 		})
 	}
 }
@@ -1270,17 +1296,20 @@ func TestBase_BuildTimeLimits(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			bt := newBaseTest(t, baseOptions{})
-			tt.set(bt)
-			ids := []string{bt.start(context.Background(), "p1"), bt.start(context.Background(), "p1")}
-			bt.m.wg.Wait()
-			for _, id := range ids {
-				bt.wantState(id, StateFailed, tt.want)
-			}
-			bt.wantCount("create", 1)
-			bt.wantCount("delete arvm.build.", 1)
-			bt.wantCount("seal", 0)
-			bt.builds(0, 1, 0)
+			testBase(t, baseOptions{}, func(t *testing.T, bt *baseTest) {
+				tt.set(bt)
+				start := time.Now()
+				ids := []string{bt.start(context.Background(), "p1"), bt.start(context.Background(), "p1")}
+				bt.m.wg.Wait()
+				wantTook(t, start, 20*time.Millisecond)
+				for _, id := range ids {
+					bt.wantState(id, StateFailed, tt.want)
+				}
+				bt.wantCount("create", 1)
+				bt.wantCount("delete arvm.build.", 1)
+				bt.wantCount("seal", 0)
+				bt.builds(0, 1, 0)
+			})
 		})
 	}
 }
@@ -1306,18 +1335,21 @@ func TestBase_CloneTimeLimit(t *testing.T) {
 }
 
 func TestBase_DeleteTimeLimit(t *testing.T) {
-	bt := newBaseTest(t, baseOptions{})
-	bt.m.bases.limits.remove = 20 * time.Millisecond
-	bt.b.add(bt.base(8 * day))
-	bt.b.onDelete = func(ctx context.Context, name string) error {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	bt.wantState(bt.run("p1").ID, StateIdle, "")
-	if !strings.Contains(bt.log.String(), "Failed to delete base") {
-		t.Error("Expected the error to be logged")
-	}
-	bt.wantState(bt.run("p1").ID, StateIdle, "")
+	testBase(t, baseOptions{}, func(t *testing.T, bt *baseTest) {
+		bt.m.bases.limits.remove = 20 * time.Millisecond
+		bt.b.add(bt.base(8 * day))
+		bt.b.onDelete = func(ctx context.Context, name string) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		start := time.Now()
+		bt.wantState(bt.run("p1").ID, StateIdle, "")
+		wantTook(t, start, 20*time.Millisecond)
+		if !strings.Contains(bt.log.String(), "Failed to delete base") {
+			t.Error("Expected the error to be logged")
+		}
+		bt.wantState(bt.run("p1").ID, StateIdle, "")
+	})
 }
 
 // removals are the ways in which a runner can be gone while it is provisioned.
@@ -1765,46 +1797,58 @@ func TestBase_BuildTimeIsUTC(t *testing.T) {
 
 func TestBase_OtherTimeLimits(t *testing.T) {
 	t.Run("listing at startup", func(t *testing.T) {
-		bt := newBaseTest(t, baseOptions{})
-		bt.m.bases.limits.remove = 20 * time.Millisecond
-		bt.b.onList = bt.hang
-		if err := bt.m.Start(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		bt.m.Stop()
-		bt.wantCount("list", 1)
+		testBase(t, baseOptions{}, func(t *testing.T, bt *baseTest) {
+			bt.m.bases.limits.remove = 20 * time.Millisecond
+			bt.b.onList = bt.hang
+			start := time.Now()
+			if err := bt.m.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			bt.m.Stop()
+			wantTook(t, start, 20*time.Millisecond)
+			bt.wantCount("list", 1)
+		})
 	})
 	t.Run("listing before cloning", func(t *testing.T) {
-		bt := newBaseTest(t, baseOptions{})
-		bt.m.bases.limits.clone = 20 * time.Millisecond
-		bt.b.onList = bt.hang
-		bt.wantState(bt.run("p1").ID, StateFailed, "failed to list bases: context deadline exceeded")
+		testBase(t, baseOptions{}, func(t *testing.T, bt *baseTest) {
+			bt.m.bases.limits.clone = 20 * time.Millisecond
+			bt.b.onList = bt.hang
+			start := time.Now()
+			bt.wantState(bt.run("p1").ID, StateFailed, "failed to list bases: context deadline exceeded")
+			wantTook(t, start, 20*time.Millisecond)
+		})
 	})
 	t.Run("listing after a build", func(t *testing.T) {
-		bt := newBaseTest(t, baseOptions{})
-		bt.m.bases.limits.remove = 20 * time.Millisecond
-		bt.b.add(bt.base(8 * day))
-		bt.b.onList = func(ctx context.Context) error {
-			if bt.b.has(bt.base(0)) {
-				return bt.hang(ctx)
+		testBase(t, baseOptions{}, func(t *testing.T, bt *baseTest) {
+			bt.m.bases.limits.remove = 20 * time.Millisecond
+			bt.b.add(bt.base(8 * day))
+			bt.b.onList = func(ctx context.Context) error {
+				if bt.b.has(bt.base(0)) {
+					return bt.hang(ctx)
+				}
+				return nil
 			}
-			return nil
-		}
-		bt.wantState(bt.run("p1").ID, StateIdle, "")
-		bt.wantCount("list", 2)
+			start := time.Now()
+			bt.wantState(bt.run("p1").ID, StateIdle, "")
+			wantTook(t, start, 20*time.Millisecond)
+			bt.wantCount("list", 2)
+		})
 	})
 	t.Run("deleting a failed build", func(t *testing.T) {
-		bt := newBaseTest(t, baseOptions{})
-		if bt.m.deleteTimeout != 30*time.Second {
-			t.Errorf("Expected 30 seconds, got %s", bt.m.deleteTimeout)
-		}
-		bt.m.deleteTimeout = 20 * time.Millisecond
-		bt.b.onBuild = failInstall
-		bt.b.onDelete = func(ctx context.Context, name string) error { return bt.hang(ctx) }
-		bt.wantState(bt.run("p1").ID, StateFailed, "no space left")
-		if !strings.Contains(bt.log.String(), "Failed to delete the machine of a failed build") {
-			t.Error("Expected the error to be logged")
-		}
+		testBase(t, baseOptions{}, func(t *testing.T, bt *baseTest) {
+			if bt.m.deleteTimeout != 30*time.Second {
+				t.Errorf("Expected 30 seconds, got %s", bt.m.deleteTimeout)
+			}
+			bt.m.deleteTimeout = 20 * time.Millisecond
+			bt.b.onBuild = failInstall
+			bt.b.onDelete = func(ctx context.Context, name string) error { return bt.hang(ctx) }
+			start := time.Now()
+			bt.wantState(bt.run("p1").ID, StateFailed, "no space left")
+			wantTook(t, start, 20*time.Millisecond)
+			if !strings.Contains(bt.log.String(), "Failed to delete the machine of a failed build") {
+				t.Error("Expected the error to be logged")
+			}
+		})
 	})
 }
 

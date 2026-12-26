@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -93,8 +92,10 @@ func TestSetupLimits(t *testing.T) {
 			testConnection(t, func(t *testing.T, tt *connectionTest) {
 				tt.m.limits = short
 				tc.setup(tt.tracked)
+				start := time.Now()
 				id := tt.start()
 				tt.m.wg.Wait()
+				wantTook(t, start, limit)
 				tt.want(id, StateFailed, false)
 				tt.wantMessage(id, tc.want)
 				tt.wantFailures(1) // Also checks that the pool backs off
@@ -108,6 +109,7 @@ func TestSetupLimits(t *testing.T) {
 			tt.m.limits.install = limit
 			// Without it, the limits of the installation and the request end at the same time
 			tt.b.onExec = func(context.Context, string) error { time.Sleep(time.Millisecond); return nil }
+			start := time.Now()
 			id, err := tt.m.CreateRunner(context.Background(), "test-pool", func(ctx context.Context, _ string) (*types.JITConfig, error) {
 				return nil, hang(ctx)
 			})
@@ -115,6 +117,7 @@ func TestSetupLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.m.wg.Wait()
+			wantTook(t, start, limit)
 			tt.want(id, StateFailed, false)
 			tt.wantMessage(id, "failed to register runner: took longer than 50ms")
 			tt.wantFailures(1)
@@ -509,14 +512,14 @@ func TestSkippedRunnersAreOnlyWarnedAboutWhenDue(t *testing.T) {
 
 // A clone that was stopped at its limit is not forgotten either.
 func TestCloneAppearsAfterLimit(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{clonePool("p1", "b1")}})
-		bt.s.DB().SetMaxOpenConns(1) // See testConnection
+	testBase(t, baseOptions{pools: []config.PoolConfig{clonePool("p1", "b1")}}, func(t *testing.T, bt *baseTest) {
 		bt.b.add(bt.base(0))
 		bt.m.bases.limits.clone = 200 * time.Millisecond
 		var clone string
 		bt.b.onClone = func(ctx context.Context, _, name string) error { clone = name; return hang(ctx) }
+		start := time.Now()
 		r := bt.run("p1")
+		wantTook(t, start, 200*time.Millisecond)
 		bt.wantState(r.ID, StateFailed, "failed to clone")
 		if got := bt.m.Get(r.ID); got.InstanceID != clone {
 			t.Errorf("Expected the instance to be tracked, got %+v", got)

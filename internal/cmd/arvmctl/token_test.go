@@ -299,11 +299,11 @@ func TestTokenCreate_Hint(t *testing.T) {
 			}
 			server := httptest.NewServer(handler)
 			defer server.Close()
-			if tt.name == "connection refused" {
-				server.Close()
-			}
 			oldURL := serverURL
 			serverURL = server.URL
+			if tt.name == "connection refused" {
+				serverURL = "http://127.0.0.1:1" // Nothing listens there
+			}
 			defer func() { serverURL = oldURL }()
 
 			var out bytes.Buffer

@@ -789,38 +789,39 @@ func TestJITConfigIsNotInLimitLogs(t *testing.T) {
 	} {
 		for _, deleted := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, deleted=%t", tc.name, deleted), func(t *testing.T) {
-				tt := newTracked(t)
-				tt.m.limits.install = 100 * time.Millisecond
-				tt.answer(types.RemovalDone, nil)
-				tt.b.onExec = func(ctx context.Context, script string) error {
-					if script != startScript {
-						return nil
-					}
-					if deleted {
-						runners, err := tt.s.ListRunners("", "")
-						if err != nil || len(runners) != 1 {
-							return errTest
+				testConnection(t, func(t *testing.T, tt *connectionTest) {
+					tt.m.limits.install = 100 * time.Millisecond
+					tt.answer(types.RemovalDone, nil)
+					tt.b.onExec = func(ctx context.Context, script string) error {
+						if script != startScript {
+							return nil
 						}
-						tt.m.jitConfigs.Delete(runners[0].ID)
+						if deleted {
+							runners, err := tt.s.ListRunners("", "")
+							if err != nil || len(runners) != 1 {
+								return errTest
+							}
+							tt.m.jitConfigs.Delete(runners[0].ID)
+						}
+						<-ctx.Done()
+						return errors.New("killed: " + tc.shown)
 					}
-					<-ctx.Done()
-					return errors.New("killed: " + tc.shown)
-				}
-				id, err := tt.m.CreateRunner(context.Background(), "test-pool", func(context.Context, string) (*types.JITConfig, error) {
-					return &types.JITConfig{RunnerID: 42, Encoded: tc.config}, nil
+					id, err := tt.m.CreateRunner(context.Background(), "test-pool", func(context.Context, string) (*types.JITConfig, error) {
+						return &types.JITConfig{RunnerID: 42, Encoded: tc.config}, nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					tt.m.wg.Wait()
+					for where, text := range map[string]string{"log": tt.log.String(), "message": tt.m.Get(id).ErrorMessage} {
+						if !strings.Contains(text, "killed: ***") || strings.Contains(text, tc.shown[:24]) || strings.Contains(text, tc.shown[len(tc.shown)-24:]) {
+							t.Errorf("Expected the %s to have the error without the JIT config, got %.300s", where, text)
+						}
+					}
+					if !strings.Contains(tt.log.String(), "Stopped a step at its time limit") {
+						t.Error("Expected a message about the limit")
+					}
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				tt.m.wg.Wait()
-				for where, text := range map[string]string{"log": tt.log.String(), "message": tt.m.Get(id).ErrorMessage} {
-					if !strings.Contains(text, "killed: ***") || strings.Contains(text, tc.shown[:24]) || strings.Contains(text, tc.shown[len(tc.shown)-24:]) {
-						t.Errorf("Expected the %s to have the error without the JIT config, got %.300s", where, text)
-					}
-				}
-				if !strings.Contains(tt.log.String(), "Stopped a step at its time limit") {
-					t.Error("Expected a message about the limit")
-				}
 			})
 		}
 	}
@@ -929,48 +930,53 @@ func TestGiteaCredentialsAreNeverShown(t *testing.T) {
 
 // The runner can be deleted while its start hangs, so its secrets are forgotten.
 func TestGiteaCredentialsAreNotInLimitLogs(t *testing.T) {
-	gt := newGiteaTest(t)
-	gt.m.limits.install = 100 * time.Millisecond
-	gt.b.onExec = func(ctx context.Context, script string) error {
-		if script != giteaStartScript {
-			return nil
+	testGitea(t, func(t *testing.T, gt *giteaTest) {
+		gt.m.limits.install = 100 * time.Millisecond
+		gt.b.onExec = func(ctx context.Context, script string) error {
+			if script != giteaStartScript {
+				return nil
+			}
+			runners, err := gt.s.ListRunners("", "")
+			if err != nil || len(runners) != 1 {
+				return errTest
+			}
+			gt.m.jitConfigs.Delete(runners[0].ID)
+			<-ctx.Done()
+			return errors.New("killed: " + giteaToken)
 		}
-		runners, err := gt.s.ListRunners("", "")
-		if err != nil || len(runners) != 1 {
-			return errTest
+		id := gt.startGitea(context.Background())
+		gt.m.wg.Wait()
+		if message := gt.m.Get(id).ErrorMessage; !strings.Contains(message, "killed: ***") {
+			t.Errorf("Expected the masked error, got %q", message)
 		}
-		gt.m.jitConfigs.Delete(runners[0].ID)
-		<-ctx.Done()
-		return errors.New("killed: " + giteaToken)
-	}
-	id := gt.startGitea(context.Background())
-	gt.m.wg.Wait()
-	if !strings.Contains(gt.log.String(), "Stopped a step at its time limit") {
-		t.Error("Expected a message about the limit")
-	}
-	if strings.Contains(gt.log.String(), giteaToken) || strings.Contains(gt.m.Get(id).ErrorMessage, giteaToken) {
-		t.Error("Found the token")
-	}
+		if !strings.Contains(gt.log.String(), "Stopped a step at its time limit") {
+			t.Error("Expected a message about the limit")
+		}
+		if strings.Contains(gt.log.String(), giteaToken) || strings.Contains(gt.m.Get(id).ErrorMessage, giteaToken) {
+			t.Error("Found the token")
+		}
+	})
 }
 
 // At its limit, a registration is not dropped, since Gitea would keep it.
 func TestGitea_RegistrationAtLimit(t *testing.T) {
-	gt := newGiteaTest(t)
-	gt.m.limits.install = 50 * time.Millisecond
-	registered := make(chan struct{})
-	id, err := gt.m.CreateRunner(context.Background(), "test-pool", func(ctx context.Context, name string) (*types.JITConfig, error) {
-		defer close(registered)
-		<-ctx.Done()
-		time.Sleep(50 * time.Millisecond)
-		return gt.g.jit(ctx, name)
+	testGitea(t, func(t *testing.T, gt *giteaTest) {
+		gt.m.limits.install = 50 * time.Millisecond
+		registered := make(chan struct{})
+		id, err := gt.m.CreateRunner(context.Background(), "test-pool", func(ctx context.Context, name string) (*types.JITConfig, error) {
+			defer close(registered)
+			<-ctx.Done()
+			time.Sleep(50 * time.Millisecond)
+			return gt.g.jit(ctx, name)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gt.m.wg.Wait()
+		<-registered
+		gt.want(id, StateFailed, false)
+		if gt.g.has(42) || len(gt.b.execs) != 3 {
+			t.Error("Expected the runner to be removed from Gitea without being started")
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gt.m.wg.Wait()
-	<-registered
-	gt.want(id, StateFailed, false)
-	if gt.g.has(42) || len(gt.b.execs) != 3 {
-		t.Error("Expected the runner to be removed from Gitea without being started")
-	}
 }

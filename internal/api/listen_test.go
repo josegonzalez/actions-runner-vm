@@ -127,7 +127,7 @@ func TestListen_WarnsAboutName(t *testing.T) {
 func TestNameOpenToNetwork_NoAnswer(t *testing.T) {
 	dnstest.Use(t, nil)
 	start := time.Now()
-	if NameOpenToNetwork(t.Context(), config.APIConfig{Listen: "unknown.test:0", Auth: config.AuthConfig{Mode: "none"}}) {
+	if NameOpenToNetwork(t.Context(), config.APIConfig{Listen: dnstest.Silent + ":0", Auth: config.AuthConfig{Mode: "none"}}) {
 		t.Error("Expected no warning without an answer")
 	}
 	if took := time.Since(start); took < time.Second || took > 4*time.Second {

@@ -61,7 +61,9 @@ func TestNested_DockerDoesNotStart(t *testing.T) {
 		tt.b.onDocker = func() (*types.ExecResult, error) {
 			return &types.ExecResult{ExitCode: 1, Stderr: "cannot connect"}, nil
 		}
+		start := time.Now()
 		id, calls := tt.startNested(true, config.ProviderGitHub)
+		wantTook(t, start, 50*time.Millisecond)
 		tt.want(id, StateFailed, false)
 		tt.wantMessage(id, "docker did not start within 50ms: exit code 1: cannot connect")
 		tt.wantFailures(1)
