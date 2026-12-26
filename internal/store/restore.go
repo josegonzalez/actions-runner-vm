@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,6 +18,9 @@ import (
 
 // ErrInUse means that another process uses a database that is to be replaced.
 var ErrInUse = errors.New("another process uses the database, so stop it and try again")
+
+// ErrUnfinished means that a database cannot be read before an unfinished change is undone.
+var ErrUnfinished = errors.New("it has an unfinished change")
 
 // swapTimeout is how many milliseconds a restore waits for other processes.
 var swapTimeout = 5000
@@ -78,6 +82,9 @@ func Restore(ctx context.Context, path string, lock *FileLock, backup string, op
 	}
 	if r.current != nil && !r.current.Mode().IsRegular() {
 		return result, fmt.Errorf("%s is not a regular file", path)
+	}
+	if err := checkOtherFiles(path); err != nil {
+		return result, err
 	}
 
 	// The copy is checked instead of the backup, which could change until then
@@ -181,6 +188,9 @@ func (r *restore) changes(backup *Contents) (changes Changes) {
 	if r.current == nil {
 		return changes
 	}
+	if err := CheckEmpty(r.path); err != nil {
+		return Changes{Unreadable: err}
+	}
 	var runners []*Runner
 	var revoked []string
 	c, err := openConn(r.ctx, r.path, "mode=ro&_busy_timeout=5000")
@@ -190,6 +200,9 @@ func (r *restore) changes(backup *Contents) (changes Changes) {
 	}
 	if err == nil {
 		revoked, err = c.revokedTokens(r.ctx)
+	}
+	if isUnfinished(err) {
+		err = ErrUnfinished
 	}
 	if err != nil {
 		return Changes{Unreadable: err}
@@ -223,6 +236,9 @@ func (r *restore) replace() error {
 	if r.current == nil {
 		return r.replaceMoved(name)
 	}
+	if CheckEmpty(r.path) != nil {
+		return r.replaceMoved(name)
+	}
 
 	old, err := openConn(r.ctx, r.path, "mode=ro&_busy_timeout=5000")
 	if err != nil {
@@ -231,12 +247,19 @@ func (r *restore) replace() error {
 	}
 	defer old.close()
 	version, err := r.keep(old, name)
+	undone := false
 	if primaryCode(err) == sqlitelib.SQLITE_READONLY {
-		// SQLite must undo an unfinished change first, as at the next start
-		if err := r.recover(); err != nil {
-			return keepError(err)
+		// SQLite must undo an unfinished change first, as at the next start. If that
+		// fails, it has already changed the files, so a copy shows whether it works
+		if err = r.tryRecover(); err == nil {
+			if err := recoverDatabase(r.ctx, r.path); err != nil {
+				return fmt.Errorf("failed to undo an unfinished change in the current database, although that worked with a copy: %w", err)
+			}
+			undone = true
+			if version, err = r.keep(old, name); err != nil && !isDamage(err) {
+				return fmt.Errorf("failed to copy the current database, in which only an unfinished change was undone: %w", err)
+			}
 		}
-		version, err = r.keep(old, name)
 	}
 	if err != nil && r.ctx.Err() == nil && isDamage(err) {
 		old.close()
@@ -246,7 +269,11 @@ func (r *restore) replace() error {
 		return keepError(err)
 	}
 	r.result.Copy = name
-	return r.replaceHealthy(old, version)
+	err = r.replaceHealthy(old, version)
+	if err != nil && undone && !r.result.Restored {
+		err = fmt.Errorf("%w. An unfinished change in the current database was already undone", err)
+	}
+	return err
 }
 
 func keepError(err error) error {
@@ -287,15 +314,127 @@ func (r *restore) keep(old *conn, name string) (int64, error) {
 	return version, err
 }
 
-// recover lets SQLite undo a change that was not finished when a process ended.
-func (r *restore) recover() error {
-	c, err := openConn(r.ctx, r.path, "mode=rw&_busy_timeout=5000")
+// recoverDatabase lets SQLite undo a change that was not finished when a process ended.
+func recoverDatabase(ctx context.Context, path string) error {
+	return do("undo change", func() error {
+		c, err := openConn(ctx, path, "mode=rw&_busy_timeout=5000")
+		if err != nil {
+			return err
+		}
+		defer c.close()
+		var n int
+		return c.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master").Scan(&n)
+	})
+}
+
+// tryRecover does the same with a private copy of the current database, and checks the
+// result. The current files stay as they are. If they are damaged, isDamage reports that
+// for the error.
+func (r *restore) tryRecover() (err error) {
+	tmp, err := createTemp(r.path + ".check-*")
 	if err != nil {
 		return err
 	}
-	defer c.close()
-	var n int
-	return c.QueryRowContext(r.ctx, "SELECT COUNT(*) FROM sqlite_master").Scan(&n)
+	defer func() { err = withCleanup(err, tmp.discard()) }()
+
+	// Closing a file of the database releases the locks that SQLite has on it in this
+	// process. It has none here
+	var copied []fs.FileInfo
+	for _, suffix := range []string{"", "-wal", "-journal"} {
+		info, err := r.copyCurrent(tmp, suffix)
+		if err != nil {
+			return fmt.Errorf("failed to copy it to %s for a check: %w", filepath.Dir(r.path), err)
+		}
+		copied = append(copied, info)
+	}
+	for i, suffix := range []string{"", "-wal", "-journal"} {
+		if now, err := os.Lstat(r.path + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		} else if err == nil != (copied[i] != nil) || err == nil && !sameState(now, copied[i]) {
+			return ErrInUse
+		}
+	}
+
+	if err := recoverDatabase(r.ctx, tmp.Name()); err != nil {
+		return err
+	}
+	return do("check undone change", func() error {
+		c, err := openCopy(r.ctx, tmp.Name())
+		if err != nil {
+			return err
+		}
+		defer c.close()
+		return c.checkIntegrity(r.ctx)
+	})
+}
+
+// copyCurrent copies a file of the current database to the temporary one, or to a new one
+// next to it. It returns nil if there is no such file.
+func (r *restore) copyCurrent(tmp *tempFile, suffix string) (info fs.FileInfo, err error) {
+	err = do("copy to check "+suffix, func() error {
+		from, err := os.OpenFile(r.path+suffix, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if from, err = regularFile(from); err != nil {
+			return err
+		}
+		defer func() { _ = from.Close() }()
+		if info, err = from.Stat(); err != nil {
+			return err
+		}
+		if suffix == "" {
+			return tmp.fill(r.ctx, from)
+		}
+		to, err := os.OpenFile(tmp.Name()+suffix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(to, contextReader{r.ctx, from})
+		return errors.Join(err, to.Close())
+	})
+	return info, err
+}
+
+// sameState reports whether a file is still the same and was not written to.
+func sameState(a, b fs.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// CheckEmpty returns an error if the database at path is empty, but has files of an earlier
+// one. SQLite takes it for a new database and deletes them, even if it only reads.
+func CheckEmpty(path string) error {
+	info, err := os.Stat(path)
+	if err == nil && info.Size() == 0 && (hasContent(path+"-journal") || missing(path+"-wal") != nil || missing(path+"-shm") != nil) {
+		return fmt.Errorf("%w: %s is empty, but has a -wal, -shm or -journal file", errDamaged, path)
+	}
+	return nil
+}
+
+// checkOtherFiles returns an error if a file that SQLite keeps for the database at path is
+// something else, such as a named pipe. SQLite would wait for that forever.
+func checkOtherFiles(path string) error {
+	for _, suffix := range FileSuffixes[1:] {
+		info, err := os.Lstat(path + suffix)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path+suffix)
+		}
+	}
+	return nil
+}
+
+func hasContent(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Size() > 0
 }
 
 // prepareNext gives the copy of the backup its mode, so that only its name is left
@@ -418,7 +557,7 @@ func (r *restore) replaceHealthy(old *conn, version int64) error {
 	}
 	for _, suffix := range FileSuffixes[1:] {
 		if _, err := os.Lstat(r.path + suffix); err == nil {
-			return fmt.Errorf("%s still exists: %w", r.path+suffix, ErrInUse)
+			return fmt.Errorf("%s still exists: %w. If no process does, move this file to another directory", r.path+suffix, ErrInUse)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

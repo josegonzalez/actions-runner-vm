@@ -267,6 +267,10 @@ func printRestore(out io.Writer, backup string, c *store.Contents, changes store
 
 	if changes.Unreadable != nil {
 		fmt.Fprintln(out, "\nTokens that were revoked since the backup work again. Their number is unknown")
+		if errors.Is(changes.Unreadable, store.ErrUnfinished) {
+			_, err := fmt.Fprintln(out, "\nThe current database has an unfinished change, so arvm cannot compare it with the backup. Look for runners that are newer than the backup on the backends")
+			return err
+		}
 		fmt.Fprintf(out, "\nThe current database cannot be read, so look for runners that are newer than the backup on the backends: %s\n", printable(changes.Unreadable.Error()))
 		return nil
 	}

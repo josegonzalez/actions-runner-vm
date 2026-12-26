@@ -144,7 +144,8 @@ arvm database restore --config config.yaml backup.db
 
 Before the question, the command checks the backup. It shows the newest time in it and how many revoked tokens work again, whether arvm will be [paused](#pause) and which pools a command disabled or enabled, and lists the runners that arvm will not know or will delete. [Restore](configuration.md#restore) says what to do about them. Only `y` or `yes` restores it. Without a terminal, for example in a script, nothing changes unless you add `--yes`. The exit code is 0 if you answer no, and 1 after an error.
 
-- The current database is kept as a file next to it, such as `state.db.before-restore-20261225T100000Z`, which you can restore too. If it has something that must be removed first, the command says so. arvm never deletes it. If the current database is damaged, its files are renamed instead.
+- The current database is kept as a file next to it, such as `state.db.before-restore-20261225T100000Z`, which you can restore too. If it has something that must be removed first, the command says so. arvm never deletes it. If the current database is damaged, its files are renamed instead. Until then, nothing changes in the database, its `-wal` and its `-journal` file. SQLite can change or create the `-shm` file, or create an empty `-wal` file. That is also so if `state.db` is empty, but has a `-wal`, `-shm` or `-journal` file next to it.
+- If the database can be read, but its `-wal` or `-journal` file is damaged, SQLite drops that file, as at the next start of arvm. The kept database then lacks the changes that were only in it.
 - If the command fails or you press Ctrl-C, the current database stays in place with all of its changes.
 - A backup from an older version of arvm is updated at the next start. One from a newer version is refused.
 - The command fails if a server or another process uses the database, or if the file system does not support locks.

@@ -85,6 +85,15 @@ func execDatabase(t *testing.T, path string, queries ...string) {
 // eventsOf returns the events of a database in a line, after checking it.
 func eventsOf(t *testing.T, path string) string {
 	t.Helper()
+	if hasContent(path + "-journal") {
+		// SQLite has to undo a change first, which must not change these files
+		undone := filepath.Join(t.TempDir(), "undone.db")
+		for _, suffix := range []string{"", "-journal"} {
+			writeTestFile(t, undone+suffix, readTestFile(t, path+suffix))
+		}
+		execDatabase(t, undone, "DELETE FROM settings WHERE key = 'none'")
+		path = undone
+	}
 	c, err := openConn(t.Context(), path, "mode=ro")
 	if err != nil {
 		t.Fatal(err)

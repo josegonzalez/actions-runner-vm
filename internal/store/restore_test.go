@@ -246,7 +246,7 @@ func (rt *restoreTest) wantKept(c restoreCase, result RestoreResult) {
 func (rt *restoreTest) temporary() []string {
 	rt.Helper()
 	return slices.DeleteFunc(filesIn(rt.T, rt.dir), func(name string) bool {
-		return !strings.Contains(name, ".tmp-") && !strings.Contains(name, ".restore-")
+		return !strings.Contains(name, ".tmp-") && !strings.Contains(name, ".restore-") && !strings.Contains(name, ".check-")
 	})
 }
 
@@ -291,7 +291,7 @@ func TestRestore(t *testing.T) {
 // A failure at any step leaves the current database with all of its changes, and
 // the next restore works.
 func TestRestore_FailureAtEachStep(t *testing.T) {
-	for _, c := range differentCases {
+	for _, c := range append(journalCases(t), differentCases...) {
 		t.Run(c.name, func(t *testing.T) {
 			complete := newRestoreTest(t, c)
 			steps := failStep(t, "")
@@ -342,7 +342,7 @@ func TestRestore_FailureAtEachStep(t *testing.T) {
 }
 
 func TestRestore_CanceledAtEachStep(t *testing.T) {
-	for _, c := range differentCases {
+	for _, c := range append(journalCases(t), differentCases...) {
 		t.Run(c.name, func(t *testing.T) {
 			complete := newRestoreTest(t, c)
 			steps := failStep(t, "")
@@ -409,7 +409,7 @@ func TestKilledRestore(t *testing.T) {
 // Killing a restore before any step loses nothing. The database is only missing
 // if it was damaged or missing before.
 func TestRestore_Killed(t *testing.T) {
-	for _, c := range differentCases {
+	for _, c := range append(journalCases(t), differentCases...) {
 		t.Run(c.name, func(t *testing.T) {
 			for at, killed := 0, true; killed; at++ {
 				rt := newRestoreTest(t, c)

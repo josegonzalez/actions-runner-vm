@@ -164,6 +164,12 @@ func Backup(ctx context.Context, path, target string) (contents *Contents, size 
 	if !info.Mode().IsRegular() {
 		return nil, 0, fmt.Errorf("%s is not a regular file", path)
 	}
+	if err := checkOtherFiles(path); err != nil {
+		return nil, 0, err
+	}
+	if err := CheckEmpty(path); err != nil {
+		return nil, 0, err
+	}
 	c, err := openConn(ctx, path, "mode=ro&_busy_timeout=5000")
 	if err != nil {
 		return nil, 0, readError(path, err)
@@ -203,11 +209,21 @@ func belongsTo(file, path string) bool {
 
 // readError adds what to do to errors about permissions.
 func readError(path string, err error) error {
+	if isUnfinished(err) {
+		return fmt.Errorf("a change in %s was interrupted, so start and stop the server once, which undoes it, or restore a backup: %w", path, err)
+	}
 	switch primaryCode(err) {
 	case sqlitelib.SQLITE_CANTOPEN, sqlitelib.SQLITE_READONLY, sqlitelib.SQLITE_PERM:
 		return fmt.Errorf("failed to read %s, which may need the user that runs the server: %w", path, err)
 	}
 	return err
+}
+
+// isUnfinished reports whether an error means that SQLite must undo an unfinished change
+// before it can read a database.
+func isUnfinished(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code() == sqlitelib.SQLITE_READONLY_ROLLBACK
 }
 
 // primaryCode returns SQLite's code for an error without the details in the

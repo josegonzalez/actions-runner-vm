@@ -145,7 +145,7 @@ func (d *doctor) contents(ctx context.Context, file string) (refused *Result, ch
 		return &r, nil
 	}
 	return refuse(fmt.Sprintf("arvm cannot use %s: %v", file, err),
-		"Stop arvm and replace the file by a copy, or move it away with its -wal and -shm files. arvm then starts without its runners and API tokens"), nil
+		"Stop arvm and replace the file by a copy, or move it away with its -wal, -shm and -journal files. arvm then starts without its runners and API tokens"), nil
 }
 
 var (
