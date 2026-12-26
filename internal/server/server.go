@@ -133,10 +133,12 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 // runnerOptions returns what the runner manager takes from the configuration and from
 // GitHub. The client is nil without a github section.
 func runnerOptions(cfg *config.Config, ghClient *github.Client) runner.Options {
+	actions, _ := config.ParseCachedActions(cfg.Global.CachedActions) // Validate checked them
 	options := runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
 		GiteaRunnerVersion:   cfg.Gitea.RunnerVersion,
 		DataDir:              cfg.Global.DataDir,
+		CachedActions:        actions,
 		JobLogDetails:        cfg.Global.JobLogDetails,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
 	}

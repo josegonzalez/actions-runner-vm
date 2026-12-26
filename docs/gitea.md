@@ -211,6 +211,7 @@ The [image requirements](backends.md#image-requirements) apply, with these diffe
 - **Removing runners:** before arvm removes a runner that may have a job, it disables the runner and reads Gitea's running jobs. This can take up to 2 minutes. If arvm cannot tell, the runner and its instance stay. See [Runners that may have a job](architecture.md#runners-that-may-have-a-job).
 - **Job history:** a job that a waiting runner starts and finishes between two requests may be missing. Jobs have no link to their run, no `workflow` and no `assigned_at`.
 - **Job log details:** [`global.job_log_details`](configuration.md#details-in-the-log-of-a-job) only applies to GitHub.
+- **Cached actions:** runners for Gitea do not use the files of [`global.cached_actions`](configuration.md#actions-on-the-host).
 
 If a repository is deleted, or the token cannot see it anymore, arvm cannot ask for its jobs. Jobs of it whose runner arvm no longer has are completed without a result.
 

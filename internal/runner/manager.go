@@ -84,6 +84,9 @@ type Options struct {
 	RunnerChecksums func(ctx context.Context, version string) (map[string]string, error)
 	// DataDir is where downloaded runners are kept. If it is empty, instances download them.
 	DataDir string
+	// CachedActions are downloaded into DataDir and copied into the instances of backends
+	// on this host.
+	CachedActions []config.CachedAction
 	// JobLogDetails shows a runner's pool and image in the log of its job on GitHub.
 	JobLogDetails bool
 	// LastOldJob is the ID in the database of the last job of an earlier GitHub
@@ -137,7 +140,8 @@ type Manager struct {
 	giteaRunnerVersion string
 	lookUpChecksums    func(ctx context.Context, version string) (map[string]string, error) // Can be nil
 	checksums          checksums
-	downloads          *downloads // Nil if every instance downloads the runner
+	downloads          *downloads   // Nil if every instance downloads the runner
+	actions            *actionCache // Nil if no actions are kept
 	lastOldJob         int64
 	jobLogDetails      bool
 	onFreed            func()
@@ -244,6 +248,7 @@ func NewManager(
 		giteaRunnerVersion: opts.GiteaRunnerVersion,
 		lookUpChecksums:    opts.RunnerChecksums,
 		downloads:          newDownloads(opts.DataDir),
+		actions:            newActionCache(opts.DataDir, opts.CachedActions),
 		lastOldJob:         opts.LastOldJob,
 		jobLogDetails:      opts.JobLogDetails,
 		onFreed:            opts.OnFreed,
@@ -313,6 +318,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	}
 
 	m.cleanDownloads()
+	m.prepareActions()
 	if len(m.bases.maxAges) > 0 {
 		m.bases.cleanup(ctx)
 	}
@@ -344,6 +350,13 @@ func (m *Manager) Start(ctx context.Context) error {
 		defer m.wg.Done()
 		m.jobTimeLoop(ctx)
 	}()
+	if m.actions != nil {
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			m.actionLoop(ctx)
+		}()
+	}
 
 	m.log.Info().Msg("Runner manager started")
 	return nil
@@ -776,6 +789,10 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		info = setupInfo(p.Name, b.Type(), p.Instance.Image)
 	}
 	startArgs := withUser(info, p.Instance.User)
+	if m.copyActions(limited, b, instance.ID, id, p) {
+		startArgs = append(startArgs, make([]string, 2-len(startArgs))...)
+		startArgs = append(startArgs, actionsPath)
+	}
 
 	// Register last, since GitHub expects the runner to connect soon after
 	register := func(ctx context.Context) (*types.JITConfig, error) { return jit(ctx, name) }
@@ -1122,7 +1139,7 @@ const runnerLogPath = "/var/log/arvm-runner.log"
 // The runner also starts if that file cannot be written. Its second argument is the user
 // that runs the runner, or root without one. Root opens the log first. If the first
 // argument is not empty, it is written to .setup_info, which the runner prints in the log of its
-// job. The runner starts without that too. It gets the variables of /etc/environment and
+// job. The runner starts without that too. The third one is for cachedActionsScript. It gets the variables of /etc/environment and
 // of its pool last, so that they do not change those of the script, and /opt/hostedtoolcache as its tool
 // cache unless something else was chosen, also with the runner's own .env file. It prefers the files of a migrated registration
 // to its new one, so those that an image has are deleted.
@@ -1149,7 +1166,7 @@ if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
   [ -z "$ARVM_USER" ] || [ ! -e .setup_info ] || chown "$ARVM_OWNER" .setup_info
 fi
-` + environmentScript + startProgramScript + ownToolCacheScript + `if [ -z "$ARVM_TOOL_CACHE" ] && ! own_tool_cache && make_tool_cache; then
+` + environmentScript + startProgramScript + cachedActionsScript + ownToolCacheScript + `if [ -z "$ARVM_TOOL_CACHE" ] && ! own_tool_cache && make_tool_cache; then
   ARVM_VARIABLES+=(RUNNER_TOOL_CACHE=/opt/hostedtoolcache)
 fi
 (start_program ./run.sh) >"$RUNNER_LOG" 2>&1 </dev/null &

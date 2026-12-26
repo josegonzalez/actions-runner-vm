@@ -56,9 +56,7 @@ var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // downloads keeps runners on arvm's host, so that not every instance downloads one. Users
 // of the host may change the files, so each instance checks what it receives.
 type downloads struct {
-	dir    string
-	client *http.Client
-	free   func(dir string) (uint64, error)
+	fetcher
 
 	mu    sync.Mutex
 	files map[string]*download // By name
@@ -71,23 +69,37 @@ type download struct {
 	warned   bool // About failures since the last success
 }
 
+// fetcher downloads files into a directory.
+type fetcher struct {
+	dir    string
+	client *http.Client
+	free   func(dir string) (uint64, error)
+}
+
+// newFetcher returns a fetcher that follows a redirect if allowed says so.
+func newFetcher(dir string, allowed func(to *url.URL) bool) fetcher {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true // The checksum is that of the file on the server
+	return fetcher{
+		dir: dir,
+		client: &http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if r.URL.Scheme != "https" || len(via) >= 10 || !allowed(r.URL) {
+				return errors.New("unexpected redirect")
+			}
+			return nil
+		}},
+		free: diskspace.Free,
+	}
+}
+
 // newDownloads returns nil without a data directory. Nothing is kept then.
 func newDownloads(dataDir string) *downloads {
 	if dataDir == "" {
 		return nil
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DisableCompression = true // The checksum is that of the file on the server
 	return &downloads{
-		dir: filepath.Join(dataDir, "runners"),
-		client: &http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if r.URL.Scheme != "https" || len(via) >= 10 {
-				return errors.New("unexpected redirect")
-			}
-			return nil
-		}},
-		free:  diskspace.Free,
-		files: make(map[string]*download),
+		fetcher: newFetcher(filepath.Join(dataDir, "runners"), func(*url.URL) bool { return true }),
+		files:   make(map[string]*download),
 	}
 }
 
@@ -318,12 +330,12 @@ func hashReader(r io.Reader) (string, error) {
 
 // sum returns the checksum that the server has next to a file.
 func (d *downloads) sum(ctx context.Context, url string) (string, error) {
-	body, _, err := d.request(ctx, url+".sha256")
+	resp, err := d.request(ctx, url+".sha256")
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(body, 1<<10))
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
 	if err != nil {
 		return "", err
 	}
@@ -334,27 +346,40 @@ func (d *downloads) sum(ctx context.Context, url string) (string, error) {
 	return sum, nil
 }
 
-// load downloads a file under a temporary name, and only renames it if it is complete.
-func (d *downloads) load(ctx context.Context, url, file, want string) (err error) {
-	body, size, err := d.request(ctx, url)
+// load downloads a file that must have a checksum.
+func (d *downloads) load(ctx context.Context, url, file, want string) error {
+	resp, err := d.request(ctx, url)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = body.Close() }()
-	if size < 0 || size > maxDownload {
-		size = maxDownload
+	_, err = d.save(resp, file, maxDownload, func(_ *os.File, sum string) error {
+		if sum != want {
+			return fmt.Errorf("the download has a wrong checksum: expected %s, got %s for %s", want, sum, url)
+		}
+		return nil
+	})
+	return err
+}
+
+// save writes an answer of at most limit bytes to a temporary name, and only renames it
+// if it is complete and check accepts it. It returns the checksum.
+func (d *fetcher) save(resp *http.Response, file string, limit int64, check func(part *os.File, sum string) error) (sum string, err error) {
+	defer func() { _ = resp.Body.Close() }()
+	size := resp.ContentLength
+	if size < 0 || size > limit {
+		size = limit
 	}
 	free, err := d.free(d.dir)
 	if err != nil {
-		return fmt.Errorf("failed to read the free disk space: %w", err)
+		return "", fmt.Errorf("failed to read the free disk space: %w", err)
 	}
 	if need := uint64(size) + downloadReserve; free < need {
-		return fmt.Errorf("only %d MB are free in %s, and arvm needs %d MB for this", free>>20, d.dir, need>>20)
+		return "", fmt.Errorf("only %d MB are free in %s, and arvm needs %d MB for this", free>>20, d.dir, need>>20)
 	}
 
 	part, err := os.CreateTemp(d.dir, filepath.Base(file)+".*"+partSuffix) // Only for this user
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() {
 		if err != nil {
@@ -363,22 +388,36 @@ func (d *downloads) load(ctx context.Context, url, file, want string) (err error
 		}
 	}()
 	hash := sha256.New()
-	// The rest of a file that is too large is missing, so its checksum is wrong
-	if _, err := io.Copy(io.MultiWriter(part, hash), io.LimitReader(body, maxDownload)); err != nil {
-		return fmt.Errorf("failed to download %s: %w", url, err)
+	n, err := io.Copy(io.MultiWriter(part, hash), io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return "", fmt.Errorf("failed to download %s from %s: %w", filepath.Base(file), resp.Request.URL.Host, err)
 	}
-	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
-		return fmt.Errorf("the download has a wrong checksum: expected %s, got %s for %s", want, got, url)
+	if n > limit {
+		return "", fmt.Errorf("%s is larger than %d MB", filepath.Base(file), limit>>20)
+	}
+	sum = hex.EncodeToString(hash.Sum(nil))
+	if err := check(part, sum); err != nil {
+		return "", err
 	}
 	if err := part.Close(); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(part.Name(), file)
+	return sum, os.Rename(part.Name(), file)
 }
 
-// request returns the answer to a request and its size, which is negative if the server
-// does not say it. Reading fails if nothing arrives for a while.
-func (d *downloads) request(ctx context.Context, url string) (io.ReadCloser, int64, error) {
+// statusError is an answer other than 200.
+type statusError struct {
+	host   string
+	status int
+}
+
+func (e statusError) Error() string {
+	return fmt.Sprintf("%s answered with status %d", e.host, e.status)
+}
+
+// request returns the answer to a request. Reading its body fails if nothing arrives for
+// a while.
+func (d *fetcher) request(ctx context.Context, url string) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	timer := time.AfterFunc(downloadStall, func() {
 		cancel(fmt.Errorf("nothing arrived for %s", downloadStall))
@@ -387,7 +426,7 @@ func (d *downloads) request(ctx context.Context, url string) (io.ReadCloser, int
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		body.cancel()
-		return nil, 0, err
+		return nil, err
 	}
 	client := *d.client
 	client.Transport = checkedRedirects{client.Transport}
@@ -395,14 +434,15 @@ func (d *downloads) request(ctx context.Context, url string) (io.ReadCloser, int
 	if err != nil {
 		err = body.reason(withoutAddress(err))
 		body.cancel()
-		return nil, 0, err
+		return nil, err
 	}
 	body.body = resp.Body
+	resp.Body = body
 	if resp.StatusCode != http.StatusOK {
 		_ = body.Close()
-		return nil, 0, fmt.Errorf("%s answered with status %d", req.URL.Host, resp.StatusCode)
+		return nil, statusError{resp.Request.URL.Host, resp.StatusCode}
 	}
-	return body, resp.ContentLength, nil
+	return resp, nil
 }
 
 // withoutAddress leaves only the host of the address in an error of http.Client. A
