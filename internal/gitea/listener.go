@@ -70,6 +70,9 @@ type JobTracker interface {
 	// forget, the record of the job is not needed any more, since the job itself moved.
 	// Otherwise nothing will say how the job of the record ended
 	JobGivenBack(runner string, event types.JobEvent, forget bool) error
+	// JobsChecked is called after each poll that worked, once the jobs that ended before it
+	// began were passed on
+	JobsChecked(began time.Time)
 }
 
 // Listener asks Gitea for jobs, since Gitea does not send them. It passes on the
@@ -282,6 +285,7 @@ func (l *Listener) poll(ctx, runnerCtx context.Context) error {
 	if err := l.load(); err != nil {
 		return err
 	}
+	began := l.now()
 	// A job that starts in the meantime is in both lists instead of in none
 	queued, err := l.api.ListJobs(ctx, JobQueued)
 	if err != nil {
@@ -298,6 +302,9 @@ func (l *Listener) poll(ctx, runnerCtx context.Context) error {
 	l.lookUpAll(ctx, runnerCtx, others)
 	if len(ours)+len(others) > 0 {
 		l.Wake()
+	}
+	if ctx.Err() == nil {
+		l.jobs.JobsChecked(began)
 	}
 	return nil
 }
@@ -868,7 +875,7 @@ func (l *Listener) demand(groups []pool.Group) (demand map[string]dispatcher.Dem
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to load runner %s: %w", t.runner, err)
 			}
-			if r == nil || slices.Contains([]string{"draining", "terminating", "completed", "failed"}, r.State) {
+			if r == nil || slices.Contains([]string{"draining", "kept", "terminating", "completed", "failed"}, r.State) {
 				continue // It does not count as one that runs a job, so the job must not either
 			}
 			if key, ok := groupOf[r.PoolID]; ok {

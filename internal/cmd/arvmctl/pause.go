@@ -110,8 +110,9 @@ func (w drainWait) run(ctx context.Context) error {
 		}
 		var left []client.Runner
 		for _, r := range runners {
-			// The record of a failed runner stays for a while so that it can be inspected
-			if r.State != "failed" || r.InstanceID != "" {
+			// The record of a failed runner stays for a while so that it can be inspected,
+			// and so does the machine of a failed job
+			if r.State != "kept" && (r.State != "failed" || r.InstanceID != "") {
 				left = append(left, r)
 			}
 		}

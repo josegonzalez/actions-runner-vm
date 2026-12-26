@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -719,5 +720,25 @@ func TestPoolsWatchBackends(t *testing.T) {
 	}
 	if srv.poolMgr.Get("p1").Available {
 		t.Error("Expected the pool to be unavailable")
+	}
+}
+
+func TestNew_KeptMachinesWarning(t *testing.T) {
+	valid := newTestServer(t, "127.0.0.1:0")
+	valid.shutdown()
+	for places, want := range map[int]bool{1: true, 2: false} {
+		cfg := *valid.cfg
+		cfg.Pools = append([]config.PoolConfig(nil), cfg.Pools...)
+		cfg.Pools[0].KeepFailed, cfg.Pools[0].MaxRunners = "30m", places
+		cfg.Global.MaxConcurrentRunners = 10
+		var log bytes.Buffer
+		srv, err := New(&cfg, logging.NewWithOutput("warn", &log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.shutdown()
+		if got := strings.Contains(log.String(), "Kept machines can leave no room for jobs"); got != want {
+			t.Errorf("max_runners %d: expected a warning: %v, got %s", places, want, &log)
+		}
 	}
 }

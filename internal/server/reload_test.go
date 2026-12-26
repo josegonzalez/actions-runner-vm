@@ -272,6 +272,29 @@ func TestReload_Slow(t *testing.T) {
 	rt.waitFor(t, func() bool { return rt.srv.poolMgr.Get(rt.srv.cfg.Pools[0].Name).Config.MaxRunners == 9 })
 }
 
+func TestReload_KeepFailed(t *testing.T) {
+	const warning = "Kept machines can leave no room for jobs"
+	rt := startReloads(t, &recorder{})
+	name := rt.srv.cfg.Pools[0].Name
+	for _, tt := range []struct {
+		keep     string
+		places   int
+		warnings int // So far
+	}{{"30m", 5, 0}, {"1h", 1, 1}, {"", 1, 1}} {
+		rt.reload(t, rt.changed(func(cfg *config.Config) {
+			cfg.Global.MaxConcurrentRunners = 10
+			cfg.Pools[0].KeepFailed, cfg.Pools[0].MaxRunners = tt.keep, tt.places
+		}))
+		rt.waitFor(t, func() bool {
+			return rt.srv.poolMgr.Get(name).Config.KeepFailed == tt.keep && strings.Count(rt.log.String(), warning) == tt.warnings
+		})
+	}
+	rt.stop()
+	if text := rt.log.String(); strings.Count(text, warning) != 1 {
+		t.Errorf("Expected one warning, got:\n%s", text)
+	}
+}
+
 // The cleanup that runs already uses the new times.
 func TestReload_Retention(t *testing.T) {
 	rt := startReloads(t, &recorder{})

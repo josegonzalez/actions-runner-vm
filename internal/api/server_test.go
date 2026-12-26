@@ -575,3 +575,30 @@ func TestPools_Available(t *testing.T) {
 		}
 	}
 }
+
+func TestKeptUntil(t *testing.T) {
+	srv, s := setupDashboard(t, "none")
+	createRunner(t, s, "r1", "test-pool", "kept")
+	createRunner(t, s, "r2", "test-pool", "idle")
+	ended := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, err := s.DB().Exec("UPDATE runners SET job_ended_at = ?", ended); err != nil {
+		t.Fatal(err)
+	}
+	// Without the setting, it is deleted at the next check
+	checkNoBody(t, visit(srv, http.MethodGet, "/api/v1/runners/r1", "", ""), "kept_until")
+
+	srv.poolMgr = pool.NewManager([]config.PoolConfig{{Name: "test-pool", Backend: "b", MaxRunners: 2, KeepFailed: "30m"}}, s, srv.log)
+	srv.runnerMgr = runner.NewManager(s, nil, runner.Providers{}, srv.poolMgr, runner.Options{}, srv.log)
+	for path, want := range map[string]string{
+		"/api/v1/runners?state=kept": `"kept_until":"2026-01-02T03:34:05Z"`,
+		"/api/v1/runners/r1":         `"kept_until":"2026-01-02T03:34:05Z"`,
+		"/runners":                   "until 2026-01-02T03:34:05Z",
+		"/runners/r1":                `data-testid="kept-until">2026-01-02T03:34:05Z<`,
+	} {
+		w := visit(srv, http.MethodGet, path, "", "")
+		checkStatus(t, w, http.StatusOK, "")
+		checkBody(t, w, want)
+	}
+	checkNoBody(t, visit(srv, http.MethodGet, "/api/v1/runners/r2", "", ""), "kept_until")
+	checkNoBody(t, visit(srv, http.MethodGet, "/runners/r2", "", ""), "Kept until")
+}

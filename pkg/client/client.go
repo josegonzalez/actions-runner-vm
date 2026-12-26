@@ -41,6 +41,9 @@ type Runner struct {
 	ErrorMessage   string    `json:"error_message,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	// KeptUntil is when the machine of a failed job is deleted. It is zero unless the
+	// state is kept
+	KeptUntil time.Time `json:"kept_until,omitzero"`
 }
 
 // Pool represents a runner pool.

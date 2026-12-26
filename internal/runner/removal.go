@@ -31,10 +31,10 @@ type removal struct {
 }
 
 // askProvider asks a runner's provider to remove it unless it has a job. Without an
-// instance it cannot have one.
+// instance, or once its job is over, it cannot have one.
 func (m *Manager) askProvider(ctx context.Context, r *store.Runner) (types.Removal, error) {
 	if p := m.provider(r.Provider); p != nil {
-		if r.InstanceID.String == "" {
+		if r.InstanceID.String == "" || r.JobEndedAt.Valid {
 			return p.Deregister(ctx, r.Name, r.GitHubRunnerID.Int64)
 		}
 		return p.RemoveUnlessBusy(ctx, r.Name, r.GitHubRunnerID.Int64)
@@ -110,7 +110,7 @@ func (m *Manager) markRemoval(id string, wanted func(r *store.Runner) bool) (r *
 // minutes.
 func (m *Manager) disablesFirst(r *store.Runner) bool {
 	p := m.provider(r.Provider)
-	return p != nil && p.disables() && r.InstanceID.String != ""
+	return p != nil && p.disables() && r.InstanceID.String != "" && !r.JobEndedAt.Valid
 }
 
 // endRemoval applies an answer to a runner, if it still has a record, and then

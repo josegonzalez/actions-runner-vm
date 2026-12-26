@@ -27,7 +27,7 @@ func scrape(t *testing.T, srv *Server, token string) metricstest.Series {
 
 func runnerSeries(pool string, counts map[string]float64) metricstest.Series {
 	series := metricstest.Series{}
-	for _, state := range []string{"pending", "provisioning", "registering", "idle", "busy", "terminating", "failed"} {
+	for _, state := range []string{"pending", "provisioning", "registering", "idle", "busy", "kept", "terminating", "failed"} {
 		series[fmt.Sprintf(`arvm_runners{pool=%q,state=%q}`, pool, state)] = counts[state]
 	}
 	return series

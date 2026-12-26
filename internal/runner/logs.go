@@ -68,9 +68,10 @@ func (o output) from(position int64) (text string, cut bool) {
 
 func (o output) end() int64 { return o.start + int64(len(o.text)) }
 
-// hasOutput reports whether a runner may have been started in its instance.
+// hasOutput reports whether a runner may have been started in its instance, and its output
+// is still read from there.
 func hasOutput(r *store.Runner) bool {
-	return r != nil && r.InstanceID.String != "" && r.GitHubRunnerID.Valid
+	return r != nil && r.InstanceID.String != "" && r.GitHubRunnerID.Valid && !r.OutputFinal
 }
 
 // readOutput reads the output of the Actions runner from its instance, starting
@@ -223,7 +224,7 @@ func (m *Manager) GetLogs(ctx context.Context, id string) (string, error) {
 }
 
 // FollowLogs passes the logs of a runner to emit, first what exists and then
-// what is added, until the runner is gone or ctx ends. The first call is made
+// what is added, until the runner is gone or kept, or ctx ends. The first call is made
 // right away, possibly with an empty text. It returns ErrNotFound without
 // calling emit if there is nothing to follow.
 func (m *Manager) FollowLogs(ctx context.Context, id string, emit func(text string) error) error {
@@ -238,6 +239,7 @@ func (m *Manager) FollowLogs(ctx context.Context, id string, emit func(text stri
 		if err != nil {
 			return err
 		}
+		final := hasFinalLogs(r)
 		logs, err := m.store.ListRunnerLogs(id, lastID)
 		if err != nil {
 			return err
@@ -260,7 +262,7 @@ func (m *Manager) FollowLogs(ctx context.Context, id string, emit func(text stri
 				return err
 			}
 		}
-		if r == nil {
+		if final {
 			return nil
 		}
 

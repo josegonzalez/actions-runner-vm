@@ -43,6 +43,8 @@ Anyone can open a pull request from a fork, and its jobs run the code and the wo
 6. **For organizations,** the default runner group does not allow public repositories unless you turn that on. Keep it off, and use a repository scope for the one public repository that needs arvm.
 7. **Use a separate GitHub App** that is installed only on the public repository, since its private key is on the host.
 
+8. **Do not set [`keep_failed`](configuration.md#keep-the-machine-of-a-failed-job)** for the pool. A job could fail on purpose, and its processes would keep running with the machine's network.
+
 You can also send the jobs of pull requests from forks to GitHub's runners. This covers the `pull_request`, `pull_request_review` and `pull_request_review_comment` events, which all run the workflow file of the pull request:
 
 ```yaml

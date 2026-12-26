@@ -100,7 +100,9 @@ func (s *Store) migrate() error {
 			completed_at DATETIME,
 			disabled INTEGER NOT NULL DEFAULT 0,
 			job_stopped_at DATETIME,
-			job_stop_limit TEXT
+			job_stop_limit TEXT,
+			job_ended_at DATETIME,
+			output_final INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_runners_pool ON runners(pool_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_runners_state ON runners(state)`,
@@ -184,6 +186,8 @@ func (s *Store) migrate() error {
 		{"runners", "disabled", "INTEGER NOT NULL DEFAULT 0"},
 		{"runners", "job_stopped_at", "DATETIME"},
 		{"runners", "job_stop_limit", "TEXT"},
+		{"runners", "job_ended_at", "DATETIME"},
+		{"runners", "output_final", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := s.addColumn(c.table, c.name, c.definition); err != nil {
 			return err
@@ -243,12 +247,19 @@ type Runner struct {
 	// JobStopLimit. Only SetJobStopped changes them.
 	JobStoppedAt sql.NullTime
 	JobStopLimit sql.NullString
+	// JobEndedAt is when the runner's job ended. It is not set for a job that ended with
+	// an older version of arvm.
+	JobEndedAt sql.NullTime
+	// OutputFinal means that arvm has read the output of a kept runner, or tried to, and
+	// does not read it again. Only SetOutputFinal changes it.
+	OutputFinal bool
 }
 
 // runnerColumns are the columns that scanRunner reads.
 const runnerColumns = `id, name, pool_id, backend_type, provider, instance_id, github_runner_id, jit_config,
 	state, current_job_id, error_message, created_at, updated_at,
-	started_at, registered_at, busy_at, completed_at, disabled, job_stopped_at, job_stop_limit`
+	started_at, registered_at, busy_at, completed_at, disabled, job_stopped_at, job_stop_limit, job_ended_at,
+	output_final`
 
 // scanRunner reads a runner from a row of runnerColumns.
 func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
@@ -257,7 +268,8 @@ func scanRunner(row interface{ Scan(dest ...any) error }) (*Runner, error) {
 		&r.ID, &r.Name, &r.PoolID, &r.BackendType, &r.Provider, &r.InstanceID, &r.GitHubRunnerID,
 		&r.JITConfig, &r.State, &r.CurrentJobID, &r.ErrorMessage, &r.CreatedAt,
 		&r.UpdatedAt, &r.StartedAt, &r.RegisteredAt, &r.BusyAt, &r.CompletedAt,
-		&r.Disabled, &r.JobStoppedAt, &r.JobStopLimit,
+		&r.Disabled, &r.JobStoppedAt, &r.JobStopLimit, &r.JobEndedAt,
+		&r.OutputFinal,
 	)
 	return r, err
 }
@@ -285,6 +297,9 @@ func (s *Store) GetRunnerByName(name string) (*Runner, error) {
 // GetRunnerByProviderID retrieves the latest runner with the given ID at its
 // provider. IDs can repeat, for example after the provider was reinstalled.
 func (s *Store) GetRunnerByProviderID(provider string, id int64) (*Runner, error) {
+	if id == 0 {
+		return nil, nil // Several runners without a registration can have it
+	}
 	return s.getRunner("provider = ? AND github_runner_id = ? ORDER BY julianday(created_at) DESC, rowid DESC LIMIT 1",
 		cmp.Or(provider, config.ProviderGitHub), id)
 }
@@ -304,11 +319,12 @@ func (s *Store) UpdateRunner(r *Runner) error {
 		UPDATE runners SET
 			instance_id = ?, github_runner_id = ?, jit_config = ?, state = ?,
 			current_job_id = ?, error_message = ?, updated_at = ?,
-			started_at = ?, registered_at = ?, busy_at = ?, completed_at = ?
+			started_at = ?, registered_at = ?, busy_at = ?, completed_at = ?,
+			job_ended_at = ?
 		WHERE id = ?
 	`, r.InstanceID, r.GitHubRunnerID, r.JITConfig, r.State, r.CurrentJobID,
 		r.ErrorMessage, r.UpdatedAt, r.StartedAt, r.RegisteredAt, r.BusyAt,
-		r.CompletedAt, r.ID)
+		r.CompletedAt, r.JobEndedAt, r.ID)
 	return err
 }
 
@@ -325,6 +341,13 @@ func (s *Store) SetRunnerDisabled(id string, disabled bool) error {
 func (s *Store) SetJobStopped(id, limit string, at time.Time) error {
 	_, err := s.db.Exec("UPDATE runners SET job_stopped_at = ?, job_stop_limit = ? WHERE id = ?",
 		sql.NullTime{Time: at, Valid: limit != ""}, sql.NullString{String: limit, Valid: limit != ""}, id)
+	return err
+}
+
+// SetOutputFinal saves that the output of a runner is not read any more. It does not count
+// as an update of the runner.
+func (s *Store) SetOutputFinal(id string) error {
+	_, err := s.db.Exec("UPDATE runners SET output_final = 1 WHERE id = ?", id)
 	return err
 }
 
@@ -651,11 +674,11 @@ func (s *Store) CountActiveRunners(poolID string) (int, error) {
 	return count, nil
 }
 
-// CountRunnersOf counts the runners of a provider, except failed and terminating ones
-// whose instance is gone, so that they cannot have a job.
+// CountRunnersOf counts the runners of a provider that may have a job. Those whose job is
+// over do not count, nor do failed and terminating ones whose instance is gone.
 func (s *Store) CountRunnersOf(provider string) (int, error) {
 	var count int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM runners WHERE provider = ?
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM runners WHERE provider = ? AND job_ended_at IS NULL
 		AND (state NOT IN ('failed', 'terminating') OR COALESCE(instance_id, '') != '')`,
 		cmp.Or(provider, config.ProviderGitHub)).Scan(&count)
 	return count, err

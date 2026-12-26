@@ -85,7 +85,7 @@ The exit code is 1 if there is at least one problem. Otherwise it is 0, also wit
 
 ### Open a shell in a runner
 
-`arvm shell` opens a shell as root in the instance of a runner, for example to find out why a job hangs. It looks up the runner in the database and starts the tool that its backend uses, such as `docker`, `incus`, `orb` or `ssh`.
+`arvm shell` opens a shell as root in the instance of a runner, for example to find out why a job hangs, or why it failed if its pool [keeps the machine](configuration.md#keep-the-machine-of-a-failed-job). It looks up the runner in the database and starts the tool that its backend uses, such as `docker`, `incus`, `orb` or `ssh`.
 
 ```bash
 arvm shell --config config.yaml <runner>                          # by ID or name, see arvmctl runner list
@@ -97,8 +97,8 @@ arvm shell --config config.yaml <runner> --print                  # only print t
 For the [service](systemd.md), run it with `sudo arvm shell <runner>`. As root, a remote that is only set up for the user `arvm` does not work. Use `sudo -H -u arvm arvm shell <runner>` then. `sudo` also removes variables such as `DOCKER_HOST`, so set them after it, as in `sudo DOCKER_HOST=... arvm shell <runner>`.
 
 - **Who can use it:** everyone who can read arvm's configuration, write to its database and use the backend. Such a user could also run the backend's tool directly, so there is no setting that turns the command off. It is not in the API, the [dashboard](dashboard.md) or `arvmctl`, and no [token](http-api.md#scopes) allows it.
-- **Which runners:** those with an instance that are `provisioning`, `registering`, `idle`, `busy` or `failed`. The server can be running or stopped.
-- **The runner's job:** if one is running, the command says so, since what you change affects it. The instance is deleted as usual when the job ends, also with an open shell, which then ends too.
+- **Which runners:** those with an instance that are `provisioning`, `registering`, `idle`, `busy`, [`kept`](configuration.md#keep-the-machine-of-a-failed-job) or `failed`. The server can be running or stopped. If the instance is stopped, the backend's tool fails, for example since the container is not running. Only `orb` starts the machine again instead.
+- **The runner's job:** if one is running, the command says so, since what you change affects it. The instance is deleted as usual when the job ends, also with an open shell, which then ends too. A kept machine is deleted at its `kept_until`, and a shell does not change that.
 - **What a job can do:** jobs can be root in their instance, so they can see and change what you type in it. Don't enter passwords there or connect to other machines from it. For Firecracker, `arvm shell` does not use your own SSH configuration, keys or agent.
 - **On Orbstack:** the shell starts in `/root` of the machine and not in your current directory. A machine with `isolated: "false"` can still read and change the files of your Mac. `orb` passes some of your variables on to the machine, such as `HTTPS_PROXY`. `arvm shell` leaves out all but those for the terminal and the language, but the command that `--print` shows does not.
 - **With Docker:** if you close the terminal without leaving the shell, its programs keep running in the container until that is deleted.
@@ -206,7 +206,7 @@ Jobs wait during a pause:
 - **GitHub:** arvm stays connected. For about a minute, until GitHub knows of the pause, it can still assign jobs to arvm. These wait until arvm resumes, and no other runner gets them. GitHub cancels jobs that are queued for more than 24 hours.
 - **Gitea:** arvm takes no jobs. They stay in Gitea's queue, so other runners of Gitea that have their labels can take them.
 
-With `--wait`, the command prints how many runners are left whenever that changes, and exits once there are none. It does not wait for `failed` runners whose instance is deleted, and says how many of them are kept. At the end, it also prints how many jobs wait.
+With `--wait`, the command prints how many runners are left whenever that changes, and exits once there are none. It does not wait for [kept machines](configuration.md#keep-the-machine-of-a-failed-job) of failed jobs, or for `failed` runners whose instance is deleted, and says how many of them are kept. At the end, it also prints how many jobs wait.
 
 - There is no time limit. Ctrl-C ends the waiting with exit code 1, but not the pause.
 - If nothing changes for a minute, it prints the names and states of the runners that are not `busy`, since removing them may not work. An `idle` or `registering` runner stays until GitHub or Gitea confirms that it has no job, so look at the log of arvm for the reason. If the [backend of a runner is unavailable](multiple-hosts.md#hosts-that-are-down), its instance cannot be deleted until the backend works again, and the command says so.
@@ -248,7 +248,7 @@ arvm stays connected to GitHub, and keeps asking [Gitea](gitea.md), for a disabl
 | `arvmctl pool list` | List pools with their backend, labels and limit. |
 | `arvmctl pool status <pool-name>` | Count a pool's idle, busy and pending runners. |
 | `arvmctl pool enable <pool-name>` | Allow new runners in a pool. |
-| `arvmctl pool disable <pool-name>` | Stop creating runners in a pool, and remove those that have no job. |
+| `arvmctl pool disable <pool-name>` | Stop creating runners in a pool, and remove those that have no job, also a [kept machine](configuration.md#keep-the-machine-of-a-failed-job). |
 
 ```bash
 arvmctl pool disable linux-runners

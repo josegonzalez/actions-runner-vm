@@ -323,3 +323,48 @@ func TestConverge_ChangedLimits(t *testing.T) {
 		t.Errorf("Expected a capacity of 1, got %d, %v", capacity, err)
 	}
 }
+
+func TestKeptRunners(t *testing.T) {
+	kept, busy := "kept", "busy"
+	for name, tt := range map[string]struct {
+		limit    int
+		pools    []config.PoolConfig
+		runners  [][2]string // Pool and state
+		disabled string
+		capacity int
+		created  int // For one waiting job
+	}{
+		"only place":       {10, []config.PoolConfig{{Name: "a", MaxRunners: 1}}, [][2]string{{"a", kept}}, "", 0, 0},
+		"two places":       {10, []config.PoolConfig{{Name: "a", MaxRunners: 2}}, [][2]string{{"a", kept}}, "", 1, 1},
+		"with a busy one":  {10, []config.PoolConfig{{Name: "a", MaxRunners: 2}}, [][2]string{{"a", kept}, {"a", busy}}, "", 1, 0},
+		"global limit":     {2, []config.PoolConfig{{Name: "a", MaxRunners: 5}}, [][2]string{{"a", kept}}, "", 1, 1},
+		"in another group": {1, []config.PoolConfig{{Name: "a", MaxRunners: 5}}, [][2]string{{"other", kept}}, "", 0, 0},
+		"disabled pool":    {10, []config.PoolConfig{{Name: "a", MaxRunners: 2}, {Name: "b", MaxRunners: 2}}, [][2]string{{"a", kept}}, "a", 2, 1},
+		"more than allowed": {
+			10, []config.PoolConfig{{Name: "a", MaxRunners: 1}, {Name: "b", MaxRunners: 2}}, [][2]string{{"a", kept}, {"a", kept}}, "", 2, 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, f, poolMgr, g := setup(t, tt.limit, tt.pools...)
+			running := 0
+			for i, r := range tt.runners {
+				addRunner(t, f, fmt.Sprintf("r%d", i), r[0], r[1])
+				if r[1] == busy {
+					running++
+				}
+			}
+			if tt.disabled != "" {
+				if err := poolMgr.Disable(tt.disabled); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := d.Capacity(g); err != nil || got != tt.capacity {
+				t.Errorf("Expected capacity %d, got %d, %v", tt.capacity, got, err)
+			}
+			converge(t, d, g, Demand{Assigned: running + 1, Running: running})
+			if len(f.created) != tt.created {
+				t.Errorf("Expected %d new runners, got %v", tt.created, f.created)
+			}
+		})
+	}
+}

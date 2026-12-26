@@ -32,6 +32,7 @@ const (
 	StateRegistering  State = "registering"
 	StateIdle         State = "idle"
 	StateBusy         State = "busy"
+	StateKept         State = "kept"
 	StateDraining     State = "draining"
 	StateTerminating  State = "terminating"
 	StateCompleted    State = "completed"
@@ -41,7 +42,7 @@ const (
 // States lists the states that runners can be in. Draining and completed are
 // not used.
 var States = []State{
-	StatePending, StateProvisioning, StateRegistering, StateIdle, StateBusy, StateTerminating, StateFailed,
+	StatePending, StateProvisioning, StateRegistering, StateIdle, StateBusy, StateKept, StateTerminating, StateFailed,
 }
 
 // Runner represents a runner instance.
@@ -58,6 +59,7 @@ type Runner struct {
 	ErrorMessage   string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	KeptUntil      time.Time // Zero unless the state is StateKept
 }
 
 // Backends looks up backends by name.
@@ -164,10 +166,16 @@ type Manager struct {
 	notConnected map[string]bool
 	// returned is when a backend that did not work was usable again. checkNow starts a
 	// round of checks then.
-	returned map[string]time.Time
-	checkNow chan struct{}
-	endings  map[string]ending // Of runners that are being deleted
-	stopping map[string]bool   // Their job is being stopped at its time limit
+	returned   map[string]time.Time
+	checkNow   chan struct{}
+	endings    map[string]ending // Of runners that are being deleted
+	stopping   map[string]bool   // Their job is being stopped at its time limit
+	keptOutput map[string]bool   // Kept runners whose output is being saved
+	// unknownSince is when a provider first did not know a busy runner whose result can
+	// still arrive.
+	unknownSince map[string]time.Time
+	// jobsChecked is when the last poll began in which Gitea answered.
+	jobsChecked time.Time
 	// lastAsked is the runner that checkConnections asked about last.
 	lastAsked string
 	// lastFailed has the runner whose request ended the last round of checks
@@ -258,6 +266,8 @@ func NewManager(
 		checkNow:        make(chan struct{}, 1),
 		endings:         make(map[string]ending),
 		stopping:        make(map[string]bool),
+		keptOutput:      make(map[string]bool),
+		unknownSince:    make(map[string]time.Time),
 	}
 	if providers.Gitea != nil {
 		m.gitea = newGiteaProvider(providers.Gitea, s, log)
@@ -1065,10 +1075,14 @@ func (m *Manager) Get(id string) *Runner {
 	if r == nil {
 		return nil
 	}
-	return fromStore(r)
+	return m.fromStore(r)
 }
 
-func fromStore(r *store.Runner) *Runner {
+func (m *Manager) fromStore(r *store.Runner) *Runner {
+	var keptUntil time.Time
+	if r.State == string(StateKept) {
+		keptUntil, _ = m.keptUntil(r)
+	}
 	return &Runner{
 		ID:             r.ID,
 		Name:           r.Name,
@@ -1082,6 +1096,7 @@ func fromStore(r *store.Runner) *Runner {
 		ErrorMessage:   r.ErrorMessage.String,
 		CreatedAt:      r.CreatedAt,
 		UpdatedAt:      r.UpdatedAt,
+		KeptUntil:      keptUntil,
 	}
 }
 
@@ -1094,7 +1109,7 @@ func (m *Manager) List(poolID, state string) ([]*Runner, error) {
 
 	result := make([]*Runner, 0, len(runners))
 	for _, r := range runners {
-		result = append(result, fromStore(r))
+		result = append(result, m.fromStore(r))
 	}
 	return result, nil
 }
@@ -1286,7 +1301,8 @@ func (m *Manager) assignJob(job *store.Job, r *store.Runner, event types.JobEven
 }
 
 // JobCompleted records a job's result and deletes its runner in the background,
-// since a runner only runs one job. The deletion does not end with the context.
+// since a runner only runs one job. If the job failed, its pool can keep the runner for a
+// while. The deletion does not end with the context.
 // It can be called more than once for the same job.
 func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 	if event.RunnerName == "" && event.Provider != config.ProviderGitea {
@@ -1342,12 +1358,28 @@ func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 			return err
 		}
 	}
-	if r == nil || r.State == string(StateTerminating) {
+	if r == nil || r.State == string(StateKept) {
+		return nil
+	}
+	if !r.JobEndedAt.Valid {
+		r.JobEndedAt = sql.NullTime{Time: jobEnd(event.FinishedAt, received), Valid: true}
+		if err := m.store.UpdateRunner(r); err != nil {
+			return fmt.Errorf("failed to save runner %s: %w", r.ID, err)
+		}
+	}
+	if r.State == string(StateTerminating) {
 		return nil
 	}
 	m.log.Info().Str("runner", r.ID).Int64("job_id", event.RequestID).Str("result", event.Result).Msg("Job completed")
 	if event.Result == resultAbandoned {
 		m.lose(r.ID) // GitHub ended the job, not the runner
+	}
+	if event.Result == resultFailed {
+		if kept, err := m.keepFailed(r, event.RequestID); err != nil {
+			return fmt.Errorf("failed to keep runner %s: %w", r.ID, err)
+		} else if kept {
+			return nil
+		}
 	}
 	if m.stopped {
 		// Delete it after the next start

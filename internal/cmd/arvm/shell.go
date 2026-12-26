@@ -59,6 +59,7 @@ var shellStates = map[runner.State]bool{
 	runner.StateRegistering:  true,
 	runner.StateIdle:         true,
 	runner.StateBusy:         true,
+	runner.StateKept:         true,
 	runner.StateFailed:       true,
 }
 

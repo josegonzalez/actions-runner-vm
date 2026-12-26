@@ -76,7 +76,7 @@ func (st *shellTest) add(name, backend string, state runner.State, instance stri
 		st.Fatal(err)
 	}
 	r.InstanceID = sql.NullString{String: instance, Valid: instance != ""}
-	if state == runner.StateBusy {
+	if state == runner.StateBusy || state == runner.StateKept {
 		r.CurrentJobID = sql.NullInt64{Int64: 7, Valid: true}
 	}
 	if err := st.s.UpdateRunner(r); err != nil {
@@ -190,9 +190,11 @@ func TestShell_Refused(t *testing.T) {
 	st.add("ending", "here", runner.StateTerminating, "machine")
 	st.add("waiting", "here", runner.StatePending, "")
 	st.add("starting", "here", runner.StateProvisioning, "")
+	st.add("empty", "here", runner.StateKept, "")
 	st.add("removed", "old", runner.StateIdle, "machine")
 	for name, want := range map[string]string{
 		"ending": "is terminating", "waiting": "is pending", "starting": "is provisioning and has no machine",
+		"empty":   "is kept and has no machine",
 		"removed": "the backend old of the runner is not in the configuration", "nobody": "runner not found: nobody",
 	} {
 		if _, err := st.run(name); err == nil || !strings.Contains(err.Error(), want) {
@@ -272,6 +274,7 @@ func TestShell_Record(t *testing.T) {
 		{"shell in a busy runner", "bob", "", runner.StateBusy, nil, `bob {"job_id":7,"pool":"p","user":"bob"}`},
 		{"command", "bob", "", runner.StateIdle, []string{"--", "cat", "/etc/os-release"}, `bob {"pool":"p","user":"bob"}`},
 		{"with sudo", "root", "alice", runner.StateIdle, nil, `root {"pool":"p","sudo_user":"alice","user":"root"}`},
+		{"kept runner", "bob", "", runner.StateKept, nil, `bob {"job_id":7,"pool":"p","user":"bob"}`},
 		{"root", "root", "", runner.StateFailed, nil, `root {"pool":"p","user":"root"}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

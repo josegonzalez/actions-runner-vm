@@ -20,19 +20,19 @@ func (d *doctor) configurationCheck() check {
 	return check{
 		name: "configuration",
 		slow: "Check the disk or network file system of the files that the configuration names, and whether the host name in api.listen can be resolved",
-		run:  func(ctx context.Context) []Result { return []Result{d.configuration(ctx)} },
+		run:  func(ctx context.Context) []Result { return d.configuration(ctx) },
 	}
 }
 
 // configuration makes the checks of arvm serve that need nothing but the
 // configuration and the files that it names.
-func (d *doctor) configuration(ctx context.Context) Result {
+func (d *doctor) configuration(ctx context.Context) []Result {
 	cfg, path, err := d.Load()
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			return problem(err.Error(), d.otherUser(path))
+			return []Result{problem(err.Error(), d.otherUser(path))}
 		}
-		return problem(err.Error(), "Correct this, or give the right file with --config. See "+docs+"configuration.md")
+		return []Result{problem(err.Error(), "Correct this, or give the right file with --config. See "+docs+"configuration.md")}
 	}
 	var addr net.Addr
 	var openName bool
@@ -63,7 +63,7 @@ func (d *doctor) configuration(ctx context.Context) Result {
 		if err := step.check(); err != nil {
 			r := problem(err.Error(), step.fix)
 			r.learned = learned
-			return r
+			return []Result{r}
 		}
 	}
 	listen := cfg.API
@@ -71,7 +71,11 @@ func (d *doctor) configuration(ctx context.Context) Result {
 	openName = api.NameOpenToNetwork(ctx, listen)
 	r := ok("%s", path)
 	r.learned = learned
-	return r
+	results := []Result{r}
+	for _, text := range cfg.KeepFailedWarnings() {
+		results = append(results, warning(text, "Raise the limit, or remove keep_failed. See "+docs+"configuration.md#keep-the-machine-of-a-failed-job"))
+	}
+	return results
 }
 
 // listen is api.CheckListen, but does not print a value that is not an address.

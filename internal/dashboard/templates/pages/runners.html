@@ -33,7 +33,7 @@
 <td>{{.PoolID}}</td>
 <td>{{.BackendType}}</td>
 <td>{{.Provider}}</td>
-<td>{{template "state" (print .State)}}</td>
+<td>{{template "state" (print .State)}}{{if not .KeptUntil.IsZero}} <span class="small text-secondary text-nowrap">until {{time .KeptUntil}}</span>{{end}}</td>
 <td>{{if .CurrentJobID}}{{.CurrentJobID}}{{end}}</td>
 <td class="text-nowrap">{{time .CreatedAt}}</td>
 <td class="text-end text-nowrap">

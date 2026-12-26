@@ -132,7 +132,7 @@ func TestCompare_EverySetting(t *testing.T) {
 	walk("", func(cfg *Config) reflect.Value { return reflect.ValueOf(cfg).Elem() })
 
 	want := []string{
-		"global.log_level", "global.max_concurrent_runners", "pools[linux].max_runners", "pools[linux].min_runners",
+		"global.log_level", "global.max_concurrent_runners", "pools[linux].max_runners", "pools[linux].min_runners", "pools[linux].keep_failed",
 		"logging.runner_logs.retention_days", "logging.job_history.retention_days",
 	}
 	if !slices.Equal(reloadable, want) {

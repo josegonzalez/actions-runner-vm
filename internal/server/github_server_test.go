@@ -128,6 +128,11 @@ func TestNew_GitHubServerChange(t *testing.T) {
 	failedWithoutInstance.InstanceID = sql.NullString{}
 	terminatingWithoutInstance := failedWithoutInstance
 	terminatingWithoutInstance.State = "terminating" // Only its registration is left
+	ended := func(state string) store.Runner {
+		r := aRunner("r1", state)
+		r.JobEndedAt = sql.NullTime{Time: time.Now(), Valid: true}
+		return r
+	}
 	giteaRunner := aRunner("r1", "busy")
 	giteaRunner.Provider = config.ProviderGitea
 
@@ -163,6 +168,9 @@ func TestNew_GitHubServerChange(t *testing.T) {
 		{name: "idle", starts: []start{add(aRunner("r1", "idle")), refused(one)}},
 		{name: "registering", starts: []start{add(aRunner("r1", "registering")), refused(one)}},
 		{name: "terminating", starts: []start{add(aRunner("r1", "terminating")), refused(one)}},
+		{name: "terminating after its job", starts: []start{add(ended("terminating")), allowed}},
+		{name: "kept", starts: []start{add(ended("kept")), allowed}},
+		{name: "kept and busy", starts: []start{add(ended("kept"), aRunner("r2", "busy")), refused(one)}},
 		{name: "two runners", starts: []start{add(aRunner("r1", "busy"), aRunner("r2", "idle")), refused(two)}},
 		{name: "changed back", starts: []start{add(aRunner("r1", "busy")), refused(one), add(), refused(one)}},
 		{name: "no runners", starts: []start{add(), {api: serverB, stored: "github.example.com", add: []store.Runner{aRunner("r1", "busy")}},

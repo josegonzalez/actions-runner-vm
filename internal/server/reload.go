@@ -89,5 +89,6 @@ func (s *Server) applyReload(cfg *config.Config) {
 	s.poolMgr.SetLimits(cfg.Pools)
 	s.dispatcher.SetMaxRunners(cfg.Global.MaxConcurrentRunners)
 	s.retention.Store(&cfg.Logging)
+	warnKeepFailed(s.log, cfg)
 	s.reload.running = cfg
 }
