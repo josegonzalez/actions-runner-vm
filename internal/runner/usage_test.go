@@ -3,11 +3,14 @@ package runner
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -33,7 +36,7 @@ func (tt *tracked) wantUsageOfJob(want store.JobUsage) {
 func number(n int64) sql.NullInt64 { return sql.NullInt64{Int64: n, Valid: true} }
 
 var (
-	usageLine = "312410000 3092368588 4096"
+	usageLine = "312410000 3092368588 4096 5000"
 	usageWant = store.JobUsage{
 		CPUSeconds:      sql.NullFloat64{Float64: 312.41, Valid: true},
 		MemoryPeakBytes: number(3092368588),
@@ -77,7 +80,7 @@ func TestUsage_WithoutJob(t *testing.T) {
 // Whatever a job writes into the file, everything else is still saved.
 func TestUsage_Changed(t *testing.T) {
 	for name, content := range map[string]string{
-		"empty": "", "text": "a b c\n", "fields": "1 2 3 4\n", "lines": "1 2 3\n0 9 0 0 0 0 0\n", "negative": "-1 2 3\n", "large": strings.Repeat("1", 1<<20), "large line": "1 2 3" + strings.Repeat(" ", 1<<20),
+		"empty": "", "text": "a b c d\n", "fields": "1 2 3 4 5 6\n", "lines": "1 2 3 4\n0 9 0 0 0 0 0\n", "negative": "-1 2 3 4\n", "large": strings.Repeat("1", 1<<20), "large line": "1 2 3 4" + strings.Repeat(" ", 1<<20),
 	} {
 		t.Run(name, func(t *testing.T) {
 			et := newEndingTest(t, types.BackendDocker, StateIdle, map[string]string{runnerLogPath: "output\n", cgroupCounter: "oom_kill 1\n", jobusage.Path: content})
@@ -144,7 +147,7 @@ func TestUsage_DiskOfBackend(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				tt := newTracked(t)
 				tt.b.instance.Append("output\n")
-				tt.b.instance.SetUsage("- 10 -")
+				tt.b.instance.SetUsage("- 10 - -")
 				tt.b.disk = tc.start
 				began, started := time.Now(), time.Duration(-1)
 				tt.b.onStart = func() { started = time.Since(began) }
@@ -189,7 +192,7 @@ func TestUsage_Kept(t *testing.T) {
 		kt.wantUsageOfJob(want)
 
 		kt.b.disk = func(context.Context) (int64, error) { return 9000, nil }
-		kt.b.instance.SetUsage("999 999 999")
+		kt.b.instance.SetUsage("999 999 999 0")
 		kt.restart(kt.gh)
 		kt.check()
 		kt.after(31 * time.Minute)
@@ -212,7 +215,7 @@ func TestUsage_SharedLimit(t *testing.T) {
 		tt.b.disk = func(ctx context.Context) (int64, error) { <-ctx.Done(); return 0, ctx.Err() }
 		tt.b.instance.OnRead(func(context.Context) (*types.ExecResult, error) {
 			time.Sleep(tt.m.logTimeout / 2)
-			return &types.ExecResult{Stdout: "0 0 0 0 0 0 0\n7000000 8 -\n"}, nil
+			return &types.ExecResult{Stdout: "0 0 0 0 0 0 0\n7000000 8 - 0\n"}, nil
 		})
 		began := time.Now()
 		if err := tt.m.JobCompleted(t.Context(), types.JobEvent{RequestID: 5, RunnerName: tt.m.Get(id).Name, Result: "succeeded"}); err != nil {
@@ -224,4 +227,94 @@ func TestUsage_SharedLimit(t *testing.T) {
 		}
 		tt.wantUsageOfJob(store.JobUsage{CPUSeconds: sql.NullFloat64{Float64: 7, Valid: true}, MemoryPeakBytes: number(8)})
 	})
+}
+
+// The script that measures can miss the last seconds of a job.
+func TestUsage_LastSeconds(t *testing.T) {
+	stat := func(ticks int) string { return fmt.Sprintf("cpu  %d 1 2 9999 8888 3 4 7777 0 0\n", ticks-10) }
+	const unknown = -1
+	for name, tc := range map[string]struct {
+		typ   types.BackendType
+		line  string
+		files map[string]string
+		age   time.Duration // Of the numbers
+		want  float64
+	}{
+		"VM":                {types.BackendIncusVM, "3000000 1 - 2000000", map[string]string{"/proc/stat": stat(900)}, 0, 7},
+		"VM without number": {types.BackendIncusVM, "3000000 1 - 2000000", nil, 0, 3},
+		"container":         {types.BackendDocker, "3000000 1 - 2000000", map[string]string{"/sys/fs/cgroup/cpu.stat": "usage_usec 8500000\nuser_usec 1\n", "/sys/fs/cgroup/memory.current": "1\n", "/proc/stat": stat(900)}, 0, 6.5},
+		"host's cgroup":     {types.BackendDocker, "3000000 1 - 2000000", map[string]string{"/sys/fs/cgroup/cpu.stat": "usage_usec 8500000\n"}, 0, 3},
+		"no job was seen":   {types.BackendIncusVM, "- 1 - -", map[string]string{"/proc/stat": stat(900)}, 0, unknown},
+		"long after it":     {types.BackendIncusVM, "3000000 1 - 2000000", map[string]string{"/proc/stat": stat(900)}, 3 * time.Minute, 3},
+		"changed by a job":  {types.BackendDocker, "3000000 1 - 2000000", map[string]string{"/sys/fs/cgroup/cpu.stat": "usage_usec " + strings.Repeat("9", 1<<20) + "\n", "/sys/fs/cgroup/memory.current": "1\n"}, 0, unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			et := newEndingTest(t, tc.typ, StateIdle, tc.files)
+			et.write(runnerLogPath, "output\n")
+			et.write(jobusage.Path, tc.line+"\n")
+			written := time.Now().Add(-tc.age)
+			if err := os.Chtimes(et.b.root+jobusage.Path, written, written); err != nil {
+				t.Fatal(err)
+			}
+			et.jobStarted("r1")
+			et.complete("succeeded")
+			want := sql.NullFloat64{Float64: tc.want, Valid: true}
+			if tc.want == unknown {
+				want = sql.NullFloat64{}
+			}
+			if got := et.usageOf().CPUSeconds; got != want {
+				t.Errorf("Expected %v, got %v", want, got)
+			}
+			et.wantEntries("runner", "output\n")
+		})
+	}
+}
+
+// Both the start and the end of a job of Gitea are from Gitea, however late arvm sees it.
+// Otherwise the average number of CPUs would be too high.
+func TestUsage_GiteaTimes(t *testing.T) {
+	et := newEndingTest(t, types.BackendFirecracker, StateIdle, map[string]string{jobusage.Path: "200000000 1 1 0\n"})
+	if _, err := et.s.DB().Exec("UPDATE runners SET provider = 'gitea', github_runner_id = 7"); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().Add(-time.Second)
+	event := types.JobEvent{Provider: config.ProviderGitea, RequestID: 5, RunnerID: 7, RunnerName: "r1", StartedAt: end.Add(-100 * time.Second)}
+	if err := et.m.JobStarted(event); err != nil {
+		t.Fatal(err)
+	}
+	event.FinishedAt, event.Result = end, "succeeded"
+	if err := et.m.JobCompleted(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	et.m.wg.Wait()
+	jobs, err := et.s.ListJobs(time.Now().Add(-time.Hour), "")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("Expected one job, got %v, %v", jobs, err)
+	}
+	if took := jobs[0].CompletedAt.Time.Sub(jobs[0].StartedAt.Time); took != 100*time.Second || jobs[0].Usage.CPUSeconds.Float64 != 200 {
+		t.Errorf("Expected 200 seconds of CPU time in 100 seconds, got %v in %s", jobs[0].Usage.CPUSeconds, took)
+	}
+}
+
+// The start script measures as fits the instance.
+func TestUsage_Kind(t *testing.T) {
+	for typ, want := range map[types.BackendType]string{types.BackendDocker: "container", types.BackendIncusVM: "vm"} {
+		tt := newTracked(t)
+		tt.b.typ = typ
+		tt.start()
+		tt.m.wg.Wait()
+		started := 0
+		for _, call := range tt.b.execs {
+			if call.cmd[2] != startScript {
+				continue
+			}
+			started++
+			if len(call.cmd) != 7 || call.cmd[6] != want {
+				t.Errorf("Expected %s for %s, got %q", want, typ, call.cmd[3:])
+			}
+		}
+		if started != 1 {
+			t.Errorf("Expected one start, got %d", started)
+		}
+	}
 }

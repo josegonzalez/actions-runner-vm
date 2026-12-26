@@ -87,10 +87,23 @@ func (m *Manager) setUntouched(id string, untouched bool) {
 // in between. The numbers are the position and the size of the output, how many processes
 // were killed for lack of memory, and the position and the size of both logs. Its
 // arguments are the file with the output, the most bytes of it, the file with the counter
-// of the kernel, the most bytes of each log, the file with what the job used, and the
-// directories in which the runner can be. Without any, it does not read the logs.
-const endScript = `output=$1 most=$2 counter=$3 most_log=$4 usage_file=$5
-shift 5
+// of the kernel, the most bytes of each log, the file with what the job used, the kind of
+// the instance as for that file, and the directories in which the runner can be. Without
+// any, it does not read the logs.
+//
+// It adds the present CPU time to what the job used, but only soon after the runner has
+// ended. Later, it would count what else happened in the instance.
+const endScript = jobusage.ReadCPU + `output=$1 most=$2 counter=$3 most_log=$4 usage_file=$5 kind=$6
+shift 6
+used=
+if [ -f "$usage_file" ]; then
+  used=$(head -c 100 "$usage_file")
+  if [ -n "$used" ] && [ -n "$(find "$usage_file" -mmin -1 2>/dev/null)" ]; then
+    now=$(read_cpu "$kind" 2>/dev/null | head -c 100)
+    used="$used${now:+ $now}"
+  fi
+fi
+case $used in *[!0-9\ -]*) used= ;; esac
 range() {
   start=0 size=0
   [ -f "$1" ] || return 0
@@ -124,9 +137,6 @@ range "$output" "$most"; output_start=$start output_size=$size
 newest Runner; runner=$file; range "$runner" "$most_log"; runner_start=$start runner_size=$size
 newest Worker; worker=$file; range "$worker" "$most_log"; worker_start=$start worker_size=$size
 echo "$output_start $output_size $killed $runner_start $runner_size $worker_start $worker_size"
-used=
-if [ -f "$usage_file" ]; then used=$(head -c 100 "$usage_file"); fi
-case $used in *[!0-9\ -]*) used= ;; esac
 echo "$used"
 show "$output" "$output_start" "$output_size"
 show "$runner" "$runner_start" "$runner_size"
@@ -228,7 +238,7 @@ func (m *Manager) readRemains(ctx context.Context, r *store.Runner) (remains, er
 		return remains{}, err
 	}
 	cmd := []string{
-		"sh", "-c", endScript, "end", runnerLogPath, strconv.Itoa(maxLogBytes), killCounter(b.Type()), strconv.Itoa(maxDiagBytes), jobusage.Path,
+		"sh", "-c", endScript, "end", runnerLogPath, strconv.Itoa(maxLogBytes), killCounter(b.Type()), strconv.Itoa(maxDiagBytes), jobusage.Path, jobusage.Kind(b.Type()),
 	}
 	if end.lost && r.Provider != config.ProviderGitea {
 		cmd = append(cmd, runnerDirs...)

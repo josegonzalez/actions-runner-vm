@@ -135,9 +135,10 @@ To choose limits, look at what earlier jobs used. The [job list](dashboard.md#jo
 | Disk | The most space in use at one time, apart from what was in use when the runner started. With Orbstack, it is the space in use at the end of the job, so files that the job had deleted by then are missing. |
 
 - The numbers are those of the whole instance: the runner, the job and its containers. For VMs, the memory includes the operating system.
-- arvm measures in the instance, every 5 seconds. It can miss shorter peaks. For a job that takes only a few seconds, the CPU time can be missing, and the memory can be that from before the job.
+- arvm measures in the instance, every 5 seconds. It can miss shorter peaks. The CPU time is read once more at the end. For a job that takes only a few seconds, it can be missing, and the memory can be that from before the job.
+- With Orbstack, the number for the disk is missing if the machine cannot write everything to the disk within a few seconds, for example while other machines write a lot.
 - Docker and Incus containers have no number for the disk, since their file system can be one that they share with others.
-- CPU time and memory are missing for containers on hosts with cgroup v1, and for those that use the cgroup namespace of the host.
+- CPU time and memory are missing for containers on hosts with cgroup v1. For containers that use the cgroup namespace of the host, they are missing or those of the host.
 - All numbers are missing if the instance no longer answers at the end, or if its image lacks `bash` or a tool such as `sleep`. The job runs anyway.
 - If the machine of a failed job is [kept](configuration.md#keep-the-machine-of-a-failed-job), what happens in it after the job does not count.
 - A job can change its own numbers, for example with `sudo`. Nothing in arvm depends on them.

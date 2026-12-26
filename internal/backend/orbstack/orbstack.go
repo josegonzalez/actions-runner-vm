@@ -284,8 +284,17 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 func (b *Backend) MeasuresDisk() bool { return true }
 
 // DiskUse returns the size of a machine, without the parts that a clone still shares with
-// its base.
+// its base. Orbstack only knows the size of what is on the disk, so the machine writes
+// everything first. That takes longer while other machines write a lot, since all of them
+// share a file system.
 func (b *Backend) DiskUse(ctx context.Context, id string) (int64, error) {
+	result, err := b.Exec(ctx, id, []string{"sync", "-f", "/"}, nil)
+	if err != nil {
+		return 0, fmt.Errorf("failed to write everything to the disk: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return 0, fmt.Errorf("failed to write everything to the disk: exit code %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
+	}
 	output, err := orb(ctx, "info", id, "-f", "json")
 	if err != nil {
 		return 0, fmt.Errorf("failed to get machine info: %w", err)

@@ -549,5 +549,6 @@ func (b *fakeBackend) runEndScript(ctx context.Context, cmd []string) (*types.Ex
 			args[i] = b.root + arg
 		}
 	}
+	args[1] = strings.NewReplacer("/proc/", b.root+"/proc/", "/sys/", b.root+"/sys/").Replace(args[1])
 	return cli.Run(ctx, exec.CommandContext(ctx, cmd[0], args...), nil)
 }
