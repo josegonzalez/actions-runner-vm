@@ -13,6 +13,7 @@ Run `arvm` on the machine that has access to your backends.
 | `arvm token create` | Create an API token directly in the server's database. Use it for the [first token](http-api.md#create-the-first-token), as the user that runs the server. Run as root, it gives the database files it creates to the owner of the directory that holds the database, which must already exist. |
 | `arvm token list` | List the API tokens in the server's database as JSON, with the same [fields](http-api.md#token-fields) as the API. The server can be running. It never shows the tokens themselves. Run as root, it handles the files it creates like `token create`. |
 | `arvm shell <runner>` | [Open a shell](#open-a-shell-in-a-runner) or run a command in the instance of a runner, given by its ID or name. |
+| `arvm webhook test` | Send one test message to the [webhook for problems](notifications.md). The server can be running. |
 | `arvm scale-set prune` | Delete the [scale sets](#unused-scale-sets) on GitHub that no pool uses, after a question. |
 | `arvm database backup <file>` | Copy the server's database to a new file. The server can be running. See [Back up and restore the database](#back-up-and-restore-the-database). |
 | `arvm database restore <file>` | Replace the server's database by a backup, after a question. Stop the server first. |
@@ -21,7 +22,7 @@ Run `arvm` on the machine that has access to your backends.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `doctor`, `token create`, `token list`, `shell`, `scale-set prune`, `database backup` and `database restore`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
+| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `doctor`, `token create`, `token list`, `shell`, `webhook test`, `scale-set prune`, `database backup` and `database restore`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
 | `--name`, `-n` | None | Name of the token, for `token create`. |
 | `--scope` | `read` | What the token [allows](http-api.md#scopes), for `token create`: `read`, `write` or `admin`. |
 | `--expires-in` | None | How long the token is valid, for `token create`, as a duration such as `90m`, `12h`, `7d` or `1d12h`. The command prints the exact end. Without the flag, the token does not [expire](http-api.md#use-a-token). An empty value is an error. |

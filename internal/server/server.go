@@ -24,6 +24,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
+	"github.com/josegonzalez/actions-runner-vm/internal/notify"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	runnerversion "github.com/josegonzalez/actions-runner-vm/internal/runner/version"
@@ -56,6 +57,8 @@ type Server struct {
 	reload *reloadFile
 	// retention is set by a reload, and replaces that of cfg
 	retention atomic.Pointer[config.LoggingConfig]
+	// answers has the providers that are asked for jobs
+	answers []answers
 }
 
 // backends is the part of backend.Coordinator that the server controls.
@@ -154,6 +157,9 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	}
 
 	warnKeepFailed(log, cfg)
+	if text := cfg.Notifications.Warning(); text != "" {
+		log.Warn().Msg(text)
+	}
 
 	// Initialize pool manager
 	poolMgr := pool.NewManager(cfg.Pools, s, log.WithComponent("pool"))
@@ -193,10 +199,12 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	// Initialize the listeners
 	var listeners []jobListener
 	var watchRunnerVersion, watchRateLimits func(ctx context.Context)
+	var asked []answers
 	if ghClient != nil {
 		listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.GroupsOf(config.ProviderGitHub), disp, runnerMgr, log.WithComponent("listener"))
 		listeners = append(listeners, listener)
 		apiServer.WatchGitHub(listener.LastResponse)
+		asked = append(asked, answers{config.ProviderGitHub, "GitHub", listener.LastResponse, problemAfter})
 
 		installed := cmp.Or(cfg.Global.RunnerVersion, runnerversion.Default)
 		watchRunnerVersion = func(ctx context.Context) { ghClient.WatchRunnerVersion(ctx, installed) }
@@ -212,6 +220,8 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		listeners = append(listeners, listener)
 		if len(poolMgr.GroupsOf(config.ProviderGitea)) > 0 {
 			apiServer.WatchGitea(listener.LastResponse, interval)
+			last := func() (time.Time, bool) { return listener.LastResponse(), true }
+			asked = append(asked, answers{config.ProviderGitea, "Gitea", last, problemAfter + interval})
 		}
 	}
 
@@ -231,6 +241,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		dispatcher: disp,
 		listeners:  listeners,
 		apiServer:  apiServer,
+		answers:    asked,
 
 		watchRunnerVersion: watchRunnerVersion,
 		watchRateLimits:    watchRateLimits,
@@ -393,7 +404,7 @@ func (s *Server) Run(ctx context.Context) error {
 	stopCleanup := s.startCleanup(ctx, cleanupInterval)
 	defer stopCleanup()
 
-	for _, watch := range []func(context.Context){s.watchRunnerVersion, s.watchRateLimits} {
+	for _, watch := range []func(context.Context){s.watchRunnerVersion, s.watchRateLimits, s.watchProblems} {
 		if watch != nil {
 			stopWatch := startBackground(ctx, watch)
 			defer stopWatch()
@@ -481,6 +492,20 @@ func warnKeepFailed(log *logging.Logger, cfg *config.Config) {
 	for _, text := range cfg.KeepFailedWarnings() {
 		log.Warn().Str("reason", text).Msg("Kept machines can leave no room for jobs")
 	}
+}
+
+// watchProblems sends messages about problems to the webhook, if there is one.
+func (s *Server) watchProblems(ctx context.Context) {
+	address := s.cfg.Notifications.WebhookURL
+	if address == "" {
+		if err := notify.Forget(s.store); err != nil {
+			s.log.Error().Err(err).Msg("Failed to delete which problems were reported")
+		}
+		return
+	}
+	started := time.Now()
+	statuses := func(now time.Time) []notify.Status { return s.problems(started, now) }
+	notify.New(address, statuses, s.store, s.log.WithComponent("notify")).Run(ctx)
 }
 
 // startCleanup deletes data older than its retention in the background, now and

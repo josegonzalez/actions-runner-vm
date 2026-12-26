@@ -455,6 +455,17 @@ api:
 | `tls.cert_file`, `tls.key_file` | None | Certificate and key, needed when TLS is enabled. |
 | `dashboard.enabled` | `false` | Serve the [web dashboard](dashboard.md) at `/`. It follows `auth.mode` and token scopes like the API. |
 
+## Notifications
+
+arvm can send a message when it has a problem that keeps jobs from running. Without this setting, it sends nothing.
+
+```yaml
+notifications:
+  webhook_url: https://hooks.slack.com/services/<your-webhook>
+```
+
+The address is a secret, so keep the file private. See [Messages about problems](notifications.md) for Slack, Discord, a test, and what arvm reports.
+
 ## Storage
 
 arvm remembers runners and jobs in an SQLite database, so that it can clean up after a restart.

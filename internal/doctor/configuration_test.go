@@ -368,3 +368,33 @@ func TestCredentialFix(t *testing.T) {
 		t.Errorf("Expected no advice for an error without a path, got %q", got)
 	}
 }
+
+// The address of the webhook is a secret, also in what a tool prints.
+func TestConfiguration_Webhook(t *testing.T) {
+	const address = "https://hooks.example.com/services/T000/XXXX"
+	s := newSetup(t)
+	s.rest += "notifications: {webhook_url: '" + address + "'}\n"
+	s.tool("docker", "echo 'cannot reach "+address+"' >&2; exit 1")
+	if o := s.run(); strings.Contains(o.text, "XXXX") || !strings.Contains(o.text, "cannot reach") {
+		t.Errorf("Expected the error without the address, got:\n%s", o.text)
+	}
+}
+
+func TestConfiguration_WebhookWithoutTLS(t *testing.T) {
+	for address, warned := range map[string]bool{
+		"http://hooks.example.com/XXXX":  true,
+		"http://localhost:8080/XXXX":     false,
+		"https://hooks.example.com/XXXX": false,
+	} {
+		s := newSetup(t)
+		s.rest += "notifications: {webhook_url: '" + address + "'}\n"
+		o := s.run()
+		found := o.find("configuration")
+		if want := map[bool]int{false: 1, true: 2}[warned]; len(found) != want || strings.Contains(o.text, "XXXX") {
+			t.Fatalf("Expected %d lines without the address, got:\n%s", want, o.text)
+		}
+		if warned && (found[1].status != "warning" || !strings.Contains(found[1].text, "http://") || !strings.Contains(found[1].fix, "notifications.md")) {
+			t.Errorf("Expected a warning, got:\n%s", o.text)
+		}
+	}
+}

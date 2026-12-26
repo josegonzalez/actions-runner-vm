@@ -198,3 +198,7 @@ logging:
     retention_days: 7
   job_history:
     retention_days: 30
+
+# Get a message when runners keep failing, or GitHub or a backend does not answer
+# notifications:
+#   webhook_url: https://hooks.slack.com/services/<your-webhook>  # a secret

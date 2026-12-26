@@ -26,6 +26,7 @@ func (d *doctor) addSecret(secret string) {
 func (d *doctor) addConfigSecrets(cfg *config.Config) {
 	d.addSecret(cfg.GitHub.PrivateKey)
 	d.addSecret(cfg.Gitea.Token)
+	d.addSecret(cfg.Notifications.WebhookURL)
 	// What was set by mistake can be anything
 	for _, value := range []string{cfg.GitHub.PrivateKeyPath, cfg.API.TLS.CertFile, cfg.API.TLS.KeyFile, cfg.Gitea.TokenPath} {
 		if !d.isFile(value) {

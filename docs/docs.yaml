@@ -9,6 +9,7 @@ docs:
   - nested-containers.md
   - firecracker.md
   - systemd.md
+  - notifications.md
   - http-api.md
   - dashboard.md
   - architecture.md

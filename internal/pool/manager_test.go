@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -230,8 +231,8 @@ func TestProvisionBackoff(t *testing.T) {
 	m, s := setupTest(t)
 	defer s.Close()
 
-	m.ProvisionFailed("pool-1")
-	m.ProvisionFailed("pool-1")
+	m.ProvisionFailed("pool-1", "r1")
+	m.ProvisionFailed("pool-1", "r1")
 	if !m.BackingOff("pool-1") || m.BackingOff("pool-2") {
 		t.Error("Expected only pool-1 to back off")
 	}
@@ -243,7 +244,7 @@ func TestProvisionBackoff(t *testing.T) {
 		r := m.retries["pool-1"]
 		r.until = time.Now().Add(-time.Second)
 		m.retries["pool-1"] = r
-		m.ProvisionFailed("pool-1")
+		m.ProvisionFailed("pool-1", "r1")
 	}
 	if got := m.retries["pool-1"].delay; got != maxBackoff {
 		t.Errorf("Expected the delay to be capped at %s, got %s", maxBackoff, got)
@@ -253,6 +254,45 @@ func TestProvisionBackoff(t *testing.T) {
 	if m.BackingOff("pool-1") {
 		t.Error("Expected success to clear the delay")
 	}
+}
+
+func TestAttempts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, s := setupTest(t)
+		defer func() { _ = s.Close() }()
+		start := time.Now()
+		want := func(want Attempts) {
+			t.Helper()
+			if got := m.Attempts("pool-1"); got != want {
+				t.Errorf("Expected %+v, got %+v", want, got)
+			}
+		}
+		want(Attempts{})
+		m.ProvisionFailed("pool-1", "r1")
+		m.ProvisionFailed("pool-1", "r2")
+		want(Attempts{Failures: 1, First: start, Last: start, Runner: "r2"})
+		time.Sleep(minBackoff)
+		m.ProvisionFailed("pool-1", "r3")
+		want(Attempts{Failures: 2, First: start, Last: start.Add(minBackoff), Runner: "r3"})
+		m.ProvisionSucceeded("pool-1")
+		want(Attempts{Works: true})
+		m.ForgetFailures("pool-1")
+		want(Attempts{Works: true})
+
+		m.ProvisionFailed("pool-1", "r4")
+		m.ForgetFailures("pool-1")
+		want(Attempts{})
+		m.ProvisionFailed("pool-1", "r5") // During the delay, which goes on
+		start = time.Now()
+		want(Attempts{Failures: 1, First: start, Last: start, Runner: "r5"})
+		time.Sleep(StaleFailures)
+		m.ProvisionFailed("pool-1", "r6")
+		start = time.Now()
+		want(Attempts{Failures: 1, First: start, Last: start, Runner: "r6"})
+		if got := m.Attempts("pool-2"); got != (Attempts{}) {
+			t.Errorf("Expected nothing about another pool, got %+v", got)
+		}
+	})
 }
 
 func TestGetStatus(t *testing.T) {

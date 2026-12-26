@@ -1131,7 +1131,7 @@ func TestJobEndsBeforeStartReturns(t *testing.T) {
 	for name, exitCode := range map[string]int{"works": 0, "fails": 1} {
 		t.Run(name, func(t *testing.T) {
 			tt := newTracked(t)
-			tt.m.poolMgr.ProvisionFailed("test-pool")
+			tt.m.poolMgr.ProvisionFailed("test-pool", "r1")
 			tt.b.results = map[string]*types.ExecResult{startScript: {ExitCode: exitCode}}
 			tt.b.onStart = func() {
 				runners, _ := tt.s.ListRunners("", "")

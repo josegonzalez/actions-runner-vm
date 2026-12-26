@@ -700,6 +700,9 @@ func (s *Store) EndOldJobs(provider string) error {
 // 3339. There is no such setting while it is not paused.
 const SettingPausedSince = "paused_since"
 
+// SettingReportedProblems is the key of the problems that notify has reported.
+const SettingReportedProblems = "reported_problems"
+
 // GetSetting returns a value that arvm remembers across restarts, and whether
 // there is one.
 func (s *Store) GetSetting(key string) (value string, found bool, err error) {

@@ -559,7 +559,7 @@ func (m *Manager) fail(r *store.Runner, message string) {
 		m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to record runner failure")
 	}
 	m.metrics.ProvisioningFailed(r.PoolID, r.BackendType)
-	m.poolMgr.ProvisionFailed(r.PoolID)
+	m.poolMgr.ProvisionFailed(r.PoolID, r.ID)
 
 	r.State = string(StateFailed)
 	r.ErrorMessage = sql.NullString{String: message, Valid: true}
