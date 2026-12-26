@@ -17,7 +17,8 @@ import (
 const reconcileGrace = 2 * time.Minute
 
 // outage has the errors of providers that cannot be reached in a round of checks.
-// Other runners wait for the next round then, since each request could take long.
+// Other runners wait for the next round then, since each request could take long. A
+// provider that has answered has an entry without an error.
 type outage map[string]error
 
 // isOutage reports whether other requests to the provider would fail like this one.
@@ -27,8 +28,13 @@ func isOutage(err error) bool {
 
 // noteFailure records the error of a request about a runner, which may be nil.
 func (m *Manager) noteFailure(down outage, r *store.Runner, err error) {
-	if isOutage(err) {
+	if !isOutage(err) {
+		err = nil
+	}
+	if down[r.Provider] == nil {
 		down[r.Provider] = err
+	}
+	if err != nil {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.lastFailed[r.Provider] = r.ID
@@ -38,7 +44,9 @@ func (m *Manager) noteFailure(down outage, r *store.Runner, err error) {
 // check does one round of checks on all runners. It only waits for providers,
 // since instances are deleted in the background.
 func (m *Manager) check(ctx context.Context) {
-	down := outage{}
+	// A request to remove a runner can always fail for that runner alone, which must not
+	// keep others from being replaced
+	down, lookups := outage{}, outage{}
 	for _, r := range m.listToCheck() {
 		switch State(r.State) {
 		case StateRegistering:
@@ -46,26 +54,65 @@ func (m *Manager) check(ctx context.Context) {
 		case StateTerminating, StateFailed:
 			m.checkStale(ctx, r, down)
 		default:
+			before := down[r.Provider]
 			m.checkRunning(ctx, r, down)
+			if before == nil {
+				lookups[r.Provider] = down[r.Provider]
+			}
 		}
 	}
-	m.checkConnections(ctx, down)
+	m.checkConnections(ctx, lookups)
 }
 
 // ask asks a provider about a runner like removeUnlessBusy, unless something else
 // does already. An answer that can take minutes does not hold up the round of checks.
-// All that need one in the same round are asked together.
+// All that need one in the same round are asked together, once the provider has answered
+// a short request.
 func (m *Manager) ask(ctx context.Context, r *store.Runner, down outage, wanted func(r *store.Runner) bool, apply func(r *store.Runner, answer types.Removal, err error)) {
 	if m.disablesFirst(r) {
-		m.wg.Add(1)
-		go func() {
-			defer m.wg.Done()
-			_, _ = m.removeUnlessBusy(ctx, r.ID, false, wanted, apply)
-		}()
+		if _, known := down[r.Provider]; !known && m.canAsk(r.ID, wanted) {
+			_, err := m.lookUp(ctx, r)
+			m.noteFailure(down, r, err)
+			if m.skipped(ctx, r, down, wanted) {
+				return
+			}
+		}
+		m.askLater(ctx, r, wanted, apply)
 		return
 	}
-	_, err := m.removeUnlessBusy(ctx, r.ID, false, wanted, apply)
-	m.noteFailure(down, r, err)
+	asked, err := m.removeUnlessBusy(ctx, r.ID, false, wanted, apply)
+	if asked {
+		m.noteFailure(down, r, err)
+	}
+}
+
+// askLater is like ask, but always in the background.
+func (m *Manager) askLater(ctx context.Context, r *store.Runner, wanted func(r *store.Runner) bool, apply func(r *store.Runner, answer types.Removal, err error)) {
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		_, _ = m.removeUnlessBusy(ctx, r.ID, false, wanted, apply)
+	}()
+}
+
+// canAsk reports whether removeUnlessBusy would ask about a runner now.
+func (m *Manager) canAsk(id string, wanted func(r *store.Runner) bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := m.store.GetRunner(id)
+	return err == nil && r != nil && m.removals[id] == nil && wanted(r)
+}
+
+// found is what a provider says about a runner.
+type found struct{ exists, online bool }
+
+// lookUp asks a provider whether it knows a runner.
+func (m *Manager) lookUp(ctx context.Context, r *store.Runner) (found, error) {
+	p := m.provider(r.Provider)
+	return bounded(ctx, m.requestTimeout, func(ctx context.Context) (found, error) {
+		exists, online, err := p.RunnerExists(ctx, r.Name, r.GitHubRunnerID.Int64)
+		return found{exists, online}, err
+	})
 }
 
 // listToCheck returns the runners that need checks. It starts after the one
@@ -192,7 +239,9 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 			err = errHasJob
 		}
 		m.warnKept(r, err)
-		if !isOutage(err) { // After an outage, the next round tries again
+		// After an outage, the next round tries again. A provider that disables the
+		// runner has just answered, so this attempt counts
+		if !isOutage(err) || m.disablesFirst(r) {
 			m.save(r)
 		}
 	})
@@ -273,7 +322,7 @@ func (m *Manager) RemoveMoved(ctx context.Context) {
 			continue
 		}
 		if m.disablesFirst(r) {
-			m.removeIdle(ctx, r, down)
+			m.askLater(ctx, r, isIdle, m.idleAnswer)
 			continue
 		}
 		// The first round of checks may ask about it already
@@ -330,12 +379,7 @@ func (m *Manager) reconcile(ctx context.Context, r *store.Runner, down outage) {
 	if down[r.Provider] != nil || ctx.Err() != nil || !m.settled(r) {
 		return
 	}
-	type status struct{ exists, online bool }
-	p := m.provider(r.Provider)
-	found, err := bounded(ctx, m.requestTimeout, func(ctx context.Context) (status, error) {
-		exists, online, err := p.RunnerExists(ctx, r.Name, r.GitHubRunnerID.Int64)
-		return status{exists, online}, err
-	})
+	found, err := m.lookUp(ctx, r)
 	m.noteFailure(down, r, err)
 	switch {
 	case err != nil:

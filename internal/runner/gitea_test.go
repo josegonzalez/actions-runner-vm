@@ -556,7 +556,7 @@ func TestGitea_SeveralStoredJobs(t *testing.T) {
 func TestGitea_JobGivenBack(t *testing.T) {
 	givenBack := func(gt *giteaTest, id int64) {
 		gt.Helper()
-		if err := gt.m.JobGivenBack("r1", types.JobEvent{Provider: "gitea", RequestID: id, RunnerID: 42, RunnerName: "r1"}); err != nil {
+		if err := gt.m.JobGivenBack("r1", types.JobEvent{Provider: "gitea", RequestID: id, RunnerID: 42, RunnerName: "r1"}, true); err != nil {
 			gt.Error(err)
 		}
 	}
@@ -631,6 +631,71 @@ func TestGitea_JobGivenBack(t *testing.T) {
 		givenBack(gt, 7)
 		if jobs := gt.jobs(); len(jobs) != 1 || jobs[0].Result.String != "succeeded" {
 			t.Errorf("Expected the job to be kept, got %+v", jobs)
+		}
+	})
+}
+
+// While Gitea cannot be reached, a round of checks only asks about one runner. Once it
+// can be reached, the next round asks about all.
+func TestGitea_ChecksDuringOutage(t *testing.T) {
+	testGitea(t, func(t *testing.T, gt *giteaTest) {
+		ids := []string{"r0", "r1", "r2", "r3", "r4"}
+		states := []State{StateTerminating, StateFailed, StateRegistering, StateTerminating, StateIdle}
+		for i, id := range ids {
+			gt.both(id, int64(40+i), states[i], "online", time.Hour)
+		}
+		gt.must(gt.s.SetRunnerDisabled("r4", true))
+		requests := func() (n int) {
+			for i := range ids {
+				n += gt.b.calls.count(fmt.Sprintf("get %d", 40+i))
+			}
+			return n
+		}
+		gt.g.onGet = func(int64) error { return errUnreachable }
+		gt.startOnce()
+		before := requests()
+		for i := range 5 {
+			gt.check()
+			gt.m.wg.Wait()
+			if got := requests() - before; got != i+1 {
+				t.Errorf("Expected %d requests after round %d, got %d", i+1, i+1, got)
+			}
+		}
+		for _, id := range ids {
+			gt.wantWarnings(id, 1)
+		}
+		gt.g.onGet = nil
+		gt.check()
+		gt.m.wg.Wait()
+		for i, id := range ids {
+			if states[i] == StateFailed {
+				gt.want(id, StateFailed, false)
+			} else {
+				gt.wantGone(id)
+			}
+		}
+	})
+}
+
+// If Gitea can be reached, but not be asked whether a runner has a job, for example
+// since the token lacks a permission, the attempt counts.
+func TestGitea_RemovalFailsAlways(t *testing.T) {
+	testGitea(t, func(t *testing.T, gt *giteaTest) {
+		gt.both("r1", 42, StateTerminating, "online", time.Hour)
+		gt.both("r2", 43, StateFailed, "online", time.Hour)
+		gt.g.onDisable = func(int64) error { return errUnreachable }
+		for i, want := range []int{1, 1, 1, 2} {
+			if want == 2 {
+				later(gt.m, 6*time.Minute)
+			}
+			gets := gt.b.calls.count("get 42") + gt.b.calls.count("get 43")
+			gt.check()
+			gt.m.wg.Wait()
+			if got := gt.b.calls.count("get 42") + gt.b.calls.count("get 43"); (i == 1 || i == 2) && got != gets {
+				t.Errorf("Expected no request before an attempt is due, got %d", got-gets)
+			}
+			gt.wantCalls("disable 42", want)
+			gt.wantCalls("disable 43", want)
 		}
 	})
 }

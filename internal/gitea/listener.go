@@ -66,8 +66,9 @@ type JobTracker interface {
 	JobStarted(event types.JobEvent) error
 	JobCompleted(ctx context.Context, event types.JobEvent) error
 	// JobGivenBack is called if a job that started waits for a runner again, or has
-	// another one now. runner is the ID of arvm's runner that it left, which may be gone
-	JobGivenBack(runner string, event types.JobEvent) error
+	// another one now. runner is the ID of arvm's runner that it left, which may be gone. With
+	// forget, the record of the job is not needed any more, since the job itself moved
+	JobGivenBack(runner string, event types.JobEvent, forget bool) error
 }
 
 // Listener asks Gitea for jobs, since Gitea does not send them. It passes on the
@@ -134,6 +135,12 @@ func (t *trackedJob) givenBack(job Job) bool {
 		(job.RunnerID != 0 || job.Status != JobInProgress)
 }
 
+// same reports whether a job with the same ID is this one for sure. After Gitea was
+// installed again, it can be another one.
+func (j Job) same(other Job) bool {
+	return j.Repository != "" && j.Repository == other.Repository && j.RunID != 0 && j.RunID == other.RunID
+}
+
 // hasLeft is like givenBack, but also works if the runner was gone when arvm started.
 // Its ID in Gitea is not known then, so only a job that waits, or that another runner of
 // arvm has, has left it for sure. The caller holds stateMu.
@@ -141,8 +148,8 @@ func (l *Listener) hasLeft(t *trackedJob, job Job) bool {
 	if !t.stored || t.runner == "" || t.job.RunnerID != 0 {
 		return t.givenBack(job)
 	}
-	if job.Repository != t.job.Repository || job.RunID != t.job.RunID {
-		return false // Another job with the same ID, from after Gitea was installed again
+	if !t.job.same(job) {
+		return false
 	}
 	if job.RunnerID == 0 {
 		return job.Status != JobInProgress && job.Status != JobCompleted
@@ -495,7 +502,7 @@ func (l *Listener) giveBack(job Job) {
 	if t == nil || !l.hasLeft(t, job) {
 		return
 	}
-	if err := l.jobs.JobGivenBack(t.runner, jobEvent(t.job)); err != nil {
+	if err := l.jobs.JobGivenBack(t.runner, jobEvent(t.job), t.job.same(job)); err != nil {
 		// The next poll tries again
 		l.log.Error().Err(err).Int64("job_id", job.ID).Msg("Failed to record that a job left its runner")
 		return

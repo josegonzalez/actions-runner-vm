@@ -302,19 +302,22 @@ func (g *giteaProvider) hasStoredJob(ctx context.Context, name string, id int64)
 }
 
 // JobGivenBack forgets that a runner had a job, since Gitea took the job back from it.
-// Gitea does that if the runner did not get the answer with the job. The job is stored
-// again when it starts. If arvm still has the runner, it can take another job, and the
-// check of idle runners notices if it is gone.
-func (m *Manager) JobGivenBack(runner string, event types.JobEvent) error {
+// Gitea does that if the runner did not get the answer with the job. With
+// forget, the record of the job is deleted, and the job is stored again when it starts.
+// If arvm still has the runner, it can take another job, and the check of idle runners
+// notices if it is gone.
+func (m *Manager) JobGivenBack(runner string, event types.JobEvent, forget bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, runner)
-	if err != nil {
-		return fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
-	}
-	if job != nil && !job.CompletedAt.Valid {
-		if err := m.store.DeleteJob(job.ID); err != nil {
-			return fmt.Errorf("failed to delete job %d: %w", event.RequestID, err)
+	if forget {
+		job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, runner)
+		if err != nil {
+			return fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
+		}
+		if job != nil && !job.CompletedAt.Valid {
+			if err := m.store.DeleteJob(job.ID); err != nil {
+				return fmt.Errorf("failed to delete job %d: %w", event.RequestID, err)
+			}
 		}
 	}
 	r, err := m.store.GetRunner(runner)
