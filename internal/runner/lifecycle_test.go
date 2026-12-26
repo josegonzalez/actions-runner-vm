@@ -119,6 +119,10 @@ func (v backendView) Get(ctx context.Context, id string) (*types.Instance, error
 
 func (v backendView) Type() types.BackendType { return v.f.typ }
 
+func (v backendView) InstanceSettings() []types.InstanceSetting {
+	return []types.InstanceSetting{types.SettingNetworkMbitPerSecond}
+}
+
 func (v backendView) CreatesLocally() bool { return v.f.local }
 
 func (v backendView) OnThisHost(context.Context) bool { return v.f.onHost }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +39,13 @@ func (tt *tracked) hangIn(script string) {
 	}
 }
 
+// slow limits the network of the pool's runners, which can have a setup script.
+func (tt *tracked) slow(setupScript string) {
+	p := tt.m.poolMgr.Get("test-pool").Config
+	p.Instance.NetworkMbitPerSecond, p.Instance.SetupScript = 1, setupScript
+	tt.m.poolMgr = pool.NewManager([]config.PoolConfig{p}, tt.s, tt.m.log)
+}
+
 func (tt *tracked) wantMessage(id, want string) {
 	tt.Helper()
 	if r := tt.m.Get(id); r == nil || r.ErrorMessage != want {
@@ -53,6 +62,7 @@ func TestDefaultLimits(t *testing.T) {
 
 func TestSetupLimits(t *testing.T) {
 	const limit = 50 * time.Millisecond
+	const slowNetwork = " (the pool limits its runners with instance.network_mbit_per_second: 1, which also slows down their setup)"
 	short := limits{create: long, ready: long, install: long, connect: long, remove: long, late: long}
 	for _, tc := range []struct {
 		name  string
@@ -82,6 +92,26 @@ func TestSetupLimits(t *testing.T) {
 			tt.m.poolMgr = pool.NewManager([]config.PoolConfig{nested}, tt.s, tt.m.log)
 			tt.hangIn(dockerInstallScript)
 		}, "failed to install runner: took longer than 50ms"},
+		{"install with a slow network", func(tt *tracked) {
+			tt.m.limits.install = limit
+			tt.slow("")
+			tt.hangIn(installScript)
+		}, "failed to install runner: took longer than 50ms" + slowNetwork},
+		{"setup script with a slow network", func(tt *tracked) {
+			tt.m.limits.setup = limit
+			script := filepath.Join(tt.TempDir(), "setup")
+			if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o600); err != nil {
+				tt.Fatal(err)
+			}
+			tt.slow(script)
+			tt.hangIn(setupScript)
+		}, "setup script took longer than 50ms" + slowNetwork},
+		{"start with a slow network", func(tt *tracked) {
+			tt.m.limits.install = limit
+			tt.slow("")
+			tt.answer(types.RemovalDone, nil)
+			tt.hangIn(startScript)
+		}, "failed to start runner: took longer than 50ms" + slowNetwork},
 		{"start", func(tt *tracked) {
 			tt.m.limits.install = limit
 			tt.answer(types.RemovalDone, nil)
@@ -125,6 +155,45 @@ func TestSetupLimits(t *testing.T) {
 	})
 }
 
+// settingsBackend applies some settings.
+type settingsBackend struct {
+	types.Backend
+	settings []types.InstanceSetting
+}
+
+func (b *settingsBackend) InstanceSettings() []types.InstanceSetting { return b.settings }
+
+// Only an error about a time limit names the limits of the speed, and only those that
+// the backend applies.
+func TestExplainTimeLimit(t *testing.T) {
+	limits, ignores := &settingsBackend{settings: []types.InstanceSetting{types.SettingDiskMBPerSecond, types.SettingNetworkMbitPerSecond}}, &settingsBackend{}
+	both := config.InstanceConfig{DiskMBPerSecond: 5, NetworkMbitPerSecond: 1}
+	late := types.TimeLimit(errTest)
+	const start, end = " (the pool limits its runners with ", ", which also slows down their setup)"
+	const disk, network = "instance.disk_mb_per_second: 5", "instance.network_mbit_per_second: 1"
+	for _, tc := range []struct {
+		err      error
+		b        types.Backend
+		instance config.InstanceConfig
+		want     string
+	}{
+		{late, limits, both, start + disk + " and " + network + end},
+		{fmt.Errorf("step: %w", late), limits, config.InstanceConfig{NetworkMbitPerSecond: 1}, start + network + end},
+		{late, limits, config.InstanceConfig{DiskMBPerSecond: 5}, start + disk + end},
+		{late, limits, config.InstanceConfig{CPUs: 1}, ""},
+		{late, ignores, both, ""},
+		{errTest, limits, both, ""},
+	} {
+		got := explainTimeLimit(tc.err, tc.b, tc.instance)
+		if got.Error() != tc.err.Error()+tc.want || !errors.Is(got, errTest) {
+			t.Errorf("Expected %q, got %q", tc.err.Error()+tc.want, got)
+		}
+	}
+	if err := explainTimeLimit(nil, limits, both); err != nil {
+		t.Errorf("Expected no error, got %v", err)
+	}
+}
+
 // An error with another cause keeps its text.
 func TestLimitError(t *testing.T) {
 	m := newTracked(t).m
@@ -139,7 +208,7 @@ func TestLimitError(t *testing.T) {
 	if err := m.limitError(ctx, ended, time.Second, "r1", nil); err != nil {
 		t.Errorf("Expected success at the limit to count, got %v", err)
 	}
-	if err := m.limitError(ctx, ended, time.Second, "r1", errTest); !errors.Is(err, errTest) || !strings.HasPrefix(err.Error(), "took longer than 1s: ") {
+	if err := m.limitError(ctx, ended, time.Second, "r1", errTest); !errors.Is(err, errTest) || !errors.Is(err, types.ErrTimeLimit) || !strings.HasPrefix(err.Error(), "took longer than 1s: ") {
 		t.Errorf("Expected the limit and the error, got %v", err)
 	}
 	cancel()

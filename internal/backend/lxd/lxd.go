@@ -47,7 +47,8 @@ func (b *Backend) Name() string {
 
 // InstanceSettings returns the instance settings that the backend applies.
 func (b *Backend) InstanceSettings() []types.InstanceSetting {
-	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData, types.SettingNetwork, types.SettingProfiles}
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData,
+		types.SettingDiskMBPerSecond, types.SettingNetworkMbitPerSecond, types.SettingNetwork, types.SettingProfiles}
 }
 
 func (b *Backend) lxcArgs(args ...string) []string {
@@ -134,7 +135,7 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	if spec.MemoryMB > 0 {
 		args = append(args, "-c", fmt.Sprintf("limits.memory=%dMiB", spec.MemoryMB))
 	}
-	args = append(args, lxc.RootDiskArgs(spec)...)
+	args = append(args, lxc.DeviceArgs(spec)...)
 
 	// Pass backend settings through as instance config, overriding the above
 	return append(args, lxc.SettingsArgs(b.cfg.Settings)...)

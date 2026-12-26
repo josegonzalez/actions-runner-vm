@@ -370,6 +370,8 @@ pools:
 | `instance.cpus` | Backend default | Number of CPUs. |
 | `instance.memory_mb` | Backend default | Memory in MB. |
 | `instance.disk_gb` | Backend default | Disk size in GB. Docker ignores it. See [Resource limits](backends.md#resource-limits). |
+| `instance.disk_mb_per_second` | No limit | Most data that a runner reads or writes on its disk, in MB per second. For the Incus types, LXD and Firecracker. With `incus-container`, not with a `zfs` storage pool. See [Disk and network speed](backends.md#disk-and-network-speed). |
+| `instance.network_mbit_per_second` | No limit | Most data that a runner sends or receives, in Mbit per second, at most `34000`. For the Incus types, LXD and Firecracker. See [Disk and network speed](backends.md#disk-and-network-speed). |
 | `instance.network` | Backend default | Network that the runners use, which must exist on the backend's host. For the Incus types, LXD and Docker. It must not start with `-` or contain `:`. See [Networks and profiles](backends.md#networks-and-profiles) and [Docker's networks](nested-containers.md#network-and-limits-of-docker-containers). |
 | `instance.profiles` | `default` | Profiles that the runners get instead of the default one, for the Incus types and LXD. Later ones win. They must not be empty, start with `-`, contain `:` or be listed twice. A profile can remove the isolation of the runners, and arvm does not check that. See [Networks and profiles](backends.md#networks-and-profiles). |
 | `instance.pids_limit` | No limit | Most processes and threads in a runner's container. Only for Docker with Sysbox. See [Network and limits of Docker containers](nested-containers.md#network-and-limits-of-docker-containers). |

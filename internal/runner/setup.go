@@ -230,7 +230,7 @@ func (m *Manager) runSetupScript(ctx context.Context, b types.Backend, instanceI
 			output = ", output: " + output
 		}
 		if ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("setup script took longer than %s%s", m.limits.setup, output)
+			return types.TimeLimit(fmt.Errorf("setup script took longer than %s%s", m.limits.setup, output))
 		}
 		if output != "" {
 			// limitError would replace the output together with the error that it wraps

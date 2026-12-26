@@ -157,6 +157,45 @@ arvm takes the root disk from the instance's profiles and changes its size, so t
 - The disk must be large enough for the image. If it is not, creating the runner fails with an error that mentions `disk_gb`.
 - Containers in a `dir` storage pool are only limited if the host's file system is ext4 or XFS with project quotas enabled. Otherwise Incus ignores the size, and arvm cannot detect that. Use a pool with another driver, such as `zfs` or `btrfs`. VMs are not affected.
 
+### Disk and network speed
+
+One job that writes or downloads a lot can slow down all others on the host, and everything else in your network. A pool can limit the speed of its runners:
+
+```yaml
+pools:
+  - name: linux
+    backend: incus
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: images:ubuntu/24.04
+      disk_mb_per_second: 200
+      network_mbit_per_second: 100
+    max_runners: 4
+    ephemeral: true
+```
+
+| Type | `disk_mb_per_second` | `network_mbit_per_second` |
+|------|----------------------|---------------------------|
+| `incus-vm` | Yes, with every storage pool | Yes |
+| `lxd` | Yes, with every storage pool, from LXD 5.21 | Yes |
+| `incus-container` | Yes, except with a `zfs` storage pool | Yes |
+| `firecracker` | Yes | Yes |
+| `docker`, `orbstack` | No | No |
+
+- **The limits are for each runner.** Ten runners together can use ten times as much.
+- **Both directions:** Incus and LXD allow the full speed for reading and for writing at the same time. Firecracker counts reading and writing together. The network has the full speed in each direction with all of them.
+- **Units:** 1 MB is 1,000,000 bytes, and 1 Mbit is 1,000,000 bits, so 100 Mbit per second are 12.5 MB per second.
+- **Bursts:** after a pause, Firecracker lets a runner use the amount of two seconds at once.
+- **Names of the devices:** on Incus and LXD, the root disk must be named `root` and the network device `eth0`, as in the default profile. Otherwise creating a runner fails with an error that names the setting. With a [`network`](#networks-and-profiles), arvm creates `eth0`. If a profile has other disks, or a network device with another name, those are not limited.
+- **Limits in profiles:** those of the pool replace the ones that a profile sets for the same device, even if these are lower.
+- **Older versions of LXD:** before 5.21, such as 5.0 LTS, LXD accepts `disk_mb_per_second` for VMs, but does not apply it. arvm does not detect that.
+- **Types of networks:** Incus and LXD can limit devices of the types `bridged`, `p2p` and `routed`, and Incus also `ovn`. With others, such as `macvlan`, creating a runner fails. A `network` that Incus or LXD does not manage becomes `macvlan`, unless it is a bridge.
+- **Storage pools of Incus containers:** in a test with Incus 7.8 and Linux 7.0, the limit worked with `dir` on ext4, `btrfs` and `lvm`. With `zfs`, writing was not limited, although Incus accepts the setting. The same is likely for a `dir` pool on a ZFS file system, which arvm cannot detect. Use another storage pool, or VMs. If a storage pool is on several disks, the limit applies to each of them. What the host has in its memory is read without a limit, and some writes of the file system itself, such as its journal, can be outside the limit.
+
+**The setup of a runner is limited too:** the Actions runner, Docker with `nested`, cloud-init and [`setup_script`](#preparing-images-and-tools). The Actions runner alone has about 145 MB on x64. If each runner downloads it, or gets it over the network from arvm as with Firecracker, that takes 12 seconds with 100 Mbit per second, 2 minutes with 10, and 20 minutes with 1. arvm stops the installation after 30 minutes, and gives `setup_script` another 30, so values below 10 are rarely useful. VMs also boot from the limited disk: in a test, a small Ubuntu VM on Incus was ready after 13 seconds with 1000 MB per second, 22 with 10, and 73 with 2. arvm waits up to five minutes for that. An error about such a time limit names the speed that the pool sets. On Incus and LXD, a runner that arvm [copies from its own host](#downloads-of-the-runner) does not count towards the network limit. To need no transfer at all, use an [image that contains the runner](#images-that-contain-the-runner).
+
+[Bases](#cloning-runners-from-a-base) are not affected, since only Orbstack has them, and it ignores both settings.
+
 ## Installing packages with cloud-init
 
 The images that runners start from are often minimal. They have no `git`, `make` or C compiler, for example, which GitHub's own runners do. Set a pool's `instance.user_data` to the path of a [cloud-init](https://cloudinit.readthedocs.io/) file to install what its jobs need:
@@ -483,9 +522,9 @@ incus profile device add gpu gpu0 gpu
 
 With the profile `gpu`, every job of the pool can use the GPU of the host directly.
 
-- **`profiles` replace the default profile.** Later ones override earlier ones. Together they must have a root disk, which is named `root` if the pool sets `disk_gb`, so most lists start with `default`.
-- **`network` replaces the device `eth0`** of the profiles. If their network device has another name, the instance gets two.
-- **Which value wins:** the pool's own limits and what `nested` sets win over a profile. Everything else comes from the profile. The backend's `settings` win over both.
+- **`profiles` replace the default profile.** Later ones override earlier ones. Together they must have a root disk, which is named `root` if the pool sets `disk_gb` or `disk_mb_per_second`, so most lists start with `default`.
+- **`network` replaces the device `eth0`** of the profiles. If their network device has another name, the instance gets two, and `network_mbit_per_second` only limits `eth0`.
+- **Which value wins:** the pool's own limits, its `user_data` and what `nested` sets win over a profile. Everything else comes from the profile. The backend's `settings` win over both.
 - **A profile can weaken the isolation** of its runners, for example with a privileged container, with nesting although the pool does not set `nested`, or with devices and folders of the host. arvm does not check what is in a profile, so only use those that you know. You can force a value for all pools of a backend in its `settings`, such as `security.privileged: "false"`.
 - **A network decides what jobs can reach,** and arvm does not check that either. `network` can also be a network interface or a bridge of the host. The runners can then be in your own network, where jobs can reach your other machines.
 - **Another project** needs another backend with that `project`.
@@ -518,6 +557,7 @@ pools:
 - Each entry in `settings` is passed to `incus launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb`, `security.nesting` from `nested` and `cloud-init.user-data` from `user_data`.
 - `remote` selects an Incus remote. See [Multiple hosts](multiple-hosts.md).
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
+- `disk_mb_per_second` and `network_mbit_per_second` limit the speed of each runner. See [Disk and network speed](#disk-and-network-speed).
 - `network` and `profiles` select a network and profiles for a pool. See [Networks and profiles](#networks-and-profiles).
 - `user_data` needs an image with cloud-init. See [Installing packages with cloud-init](#installing-packages-with-cloud-init).
 
@@ -546,6 +586,7 @@ pools:
 
 - An image without a server name is taken from `images:`.
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
+- `disk_mb_per_second` and `network_mbit_per_second` limit the speed of each runner. See [Disk and network speed](#disk-and-network-speed).
 - `network` and `profiles` select a network and profiles for a pool. See [Networks and profiles](#networks-and-profiles).
 - `user_data` needs an image with cloud-init. See [Installing packages with cloud-init](#installing-packages-with-cloud-init).
 - Each entry in `settings` is passed to `lxc launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb` and `cloud-init.user-data` from `user_data`.

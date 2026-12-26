@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -102,6 +103,20 @@ func TestWaitForDocker_CallerEnds(t *testing.T) {
 		if err := tt.m.bases.waitForDocker(ctx, b, "i"); err != context.Canceled {
 			t.Fatalf("Expected the caller's error, got %v", err)
 		}
+	}
+}
+
+// With this mark, the message can name the limits of the speed.
+func TestWaitForDocker_MarksTimeLimit(t *testing.T) {
+	tt := newTracked(t)
+	tt.b.onDocker = func() (*types.ExecResult, error) { return &types.ExecResult{ExitCode: 1}, nil }
+	tt.m.bases.limits.docker = time.Millisecond
+	b, err := tt.m.backends.Get("test-backend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.m.bases.waitForDocker(t.Context(), b, "i"); !errors.Is(err, types.ErrTimeLimit) {
+		t.Errorf("Expected an error about the time limit, got %v", err)
 	}
 }
 

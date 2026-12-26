@@ -194,7 +194,8 @@ func (b *Backend) Name() string {
 
 // InstanceSettings returns the instance settings that the backend applies.
 func (b *Backend) InstanceSettings() []types.InstanceSetting {
-	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
+	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData,
+		types.SettingDiskMBPerSecond, types.SettingNetworkMbitPerSecond}
 }
 
 // OnThisHost is always true, since the backend has no remote.
@@ -347,7 +348,7 @@ func (b *Backend) provision(ctx context.Context, spec types.InstanceSpec, m *met
 		return err
 	}
 
-	vm, err := b.vmConfig(spec.Name, m, spec.CPUs, spec.MemoryMB)
+	vm, err := b.vmConfig(spec, m)
 	if err != nil {
 		return err
 	}
@@ -758,10 +759,34 @@ type vmBootSource struct {
 }
 
 type vmDrive struct {
-	DriveID      string `json:"drive_id"`
-	PathOnHost   string `json:"path_on_host"`
-	IsRootDevice bool   `json:"is_root_device"`
-	IsReadOnly   bool   `json:"is_read_only"`
+	DriveID      string         `json:"drive_id"`
+	PathOnHost   string         `json:"path_on_host"`
+	IsRootDevice bool           `json:"is_root_device"`
+	IsReadOnly   bool           `json:"is_read_only"`
+	RateLimiter  *vmRateLimiter `json:"rate_limiter,omitempty"`
+}
+
+// vmRateLimiter limits a drive, or one direction of a network interface.
+type vmRateLimiter struct {
+	Bandwidth vmTokenBucket `json:"bandwidth"`
+}
+
+// vmTokenBucket has the bytes that can be used at once, and the time in milliseconds
+// after which an empty bucket is full again.
+type vmTokenBucket struct {
+	Size       int64 `json:"size"`
+	RefillTime int64 `json:"refill_time"`
+}
+
+// rateLimiter returns a limiter for a number of bytes per second, or nil without a
+// limit. After a pause, two buckets can be used at once, since Firecracker only fills an
+// empty one when it is needed, with all the time since the last time. It lets a request
+// that is larger than the bucket pass and then waits.
+func rateLimiter(bytesPerSecond int64) *vmRateLimiter {
+	if bytesPerSecond <= 0 {
+		return nil
+	}
+	return &vmRateLimiter{vmTokenBucket{Size: bytesPerSecond, RefillTime: 1000}}
 }
 
 type vmMachineConfig struct {
@@ -770,9 +795,11 @@ type vmMachineConfig struct {
 }
 
 type vmNetworkInterface struct {
-	IfaceID     string `json:"iface_id"`
-	GuestMAC    string `json:"guest_mac"`
-	HostDevName string `json:"host_dev_name"`
+	IfaceID       string         `json:"iface_id"`
+	GuestMAC      string         `json:"guest_mac"`
+	HostDevName   string         `json:"host_dev_name"`
+	RxRateLimiter *vmRateLimiter `json:"rx_rate_limiter,omitempty"`
+	TxRateLimiter *vmRateLimiter `json:"tx_rate_limiter,omitempty"`
 }
 
 type vmFile struct {
@@ -783,7 +810,8 @@ type vmFile struct {
 }
 
 // vmConfig builds the Firecracker --config-file JSON for an instance.
-func (b *Backend) vmConfig(name string, m *meta, cpus, memoryMB int) ([]byte, error) {
+func (b *Backend) vmConfig(spec types.InstanceSpec, m *meta) ([]byte, error) {
+	name, cpus, memoryMB := spec.Name, spec.CPUs, spec.MemoryMB
 	if cpus <= 0 {
 		cpus = 1
 	}
@@ -797,6 +825,7 @@ func (b *Backend) vmConfig(name string, m *meta, cpus, memoryMB int) ([]byte, er
 
 	// The kernel configures eth0 from the ip= argument
 	ipArg := fmt.Sprintf("ip=%s::%s:255.255.255.252:%s:eth0:off", m.GuestIP, m.HostIP, name)
+	network := rateLimiter(int64(spec.NetworkMbitPerSecond) * 1_000_000 / 8)
 	return json.MarshalIndent(vmFile{
 		BootSource: vmBootSource{
 			KernelImagePath: b.kernel,
@@ -806,12 +835,15 @@ func (b *Backend) vmConfig(name string, m *meta, cpus, memoryMB int) ([]byte, er
 			DriveID:      "rootfs",
 			PathOnHost:   filepath.Join(b.instanceDir(name), "rootfs.ext4"),
 			IsRootDevice: true,
+			RateLimiter:  rateLimiter(int64(spec.DiskMBPerSecond) * 1_000_000),
 		}},
 		MachineConfig: vmMachineConfig{VCPUCount: cpus, MemSizeMiB: memoryMB},
 		NetworkInterfaces: []vmNetworkInterface{{
-			IfaceID:     "eth0",
-			GuestMAC:    macFor(guest),
-			HostDevName: m.Tap,
+			IfaceID:       "eth0",
+			GuestMAC:      macFor(guest),
+			HostDevName:   m.Tap,
+			RxRateLimiter: network,
+			TxRateLimiter: network,
 		}},
 	}, "", "  ")
 }

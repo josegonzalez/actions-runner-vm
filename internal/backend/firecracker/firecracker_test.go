@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -310,7 +311,7 @@ func TestVMConfigDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	data, err := b.vmConfig("r1", m, 0, 0)
+	data, err := b.vmConfig(types.InstanceSpec{Name: "r1"}, m)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -330,7 +331,7 @@ func TestVMConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	data, err := b.vmConfig("r1", m, 2, 2048)
+	data, err := b.vmConfig(types.InstanceSpec{Name: "r1", CPUs: 2, MemoryMB: 2048}, m)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -354,6 +355,52 @@ func TestVMConfig(t *testing.T) {
 	}
 	if len(vm.Drives) != 1 || !vm.Drives[0].IsRootDevice || vm.Drives[0].IsReadOnly || vm.Drives[0].PathOnHost != filepath.Join(b.instanceDir("r1"), "rootfs.ext4") {
 		t.Errorf("Unexpected drives: %+v", vm.Drives)
+	}
+}
+
+func TestVMConfigSpeed(t *testing.T) {
+	b := newTestBackend(t)
+	m, err := b.newMeta(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		disk, network int
+		want          map[string]int64 // Bytes per second of each limiter
+	}{
+		{0, 0, map[string]int64{}},
+		{200, 0, map[string]int64{"rate_limiter": 200_000_000}},
+		{0, 100, map[string]int64{"rx_rate_limiter": 12_500_000, "tx_rate_limiter": 12_500_000}},
+		{1, 1, map[string]int64{"rate_limiter": 1_000_000, "rx_rate_limiter": 125_000, "tx_rate_limiter": 125_000}},
+		{1_000_000_000, 34_000, map[string]int64{"rate_limiter": 1e15, "rx_rate_limiter": 4_250_000_000, "tx_rate_limiter": 4_250_000_000}},
+	} {
+		data, err := b.vmConfig(types.InstanceSpec{Name: "r1", DiskMBPerSecond: tc.disk, NetworkMbitPerSecond: tc.network}, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Read by name, since Firecracker refuses unknown ones
+		var vm struct {
+			Drives  []map[string]any `json:"drives"`
+			Network []map[string]any `json:"network-interfaces"`
+		}
+		if err := json.Unmarshal(data, &vm); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]any{}
+		for _, device := range []map[string]any{vm.Drives[0], vm.Network[0]} {
+			for name, value := range device {
+				if strings.HasSuffix(name, "rate_limiter") {
+					got[name] = value
+				}
+			}
+		}
+		want := map[string]any{}
+		for name, size := range tc.want {
+			want[name] = map[string]any{"bandwidth": map[string]any{"size": float64(size), "refill_time": 1000.0}}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("Expected %v for %d MB and %d Mbit per second, got %v", want, tc.disk, tc.network, got)
+		}
 	}
 }
 

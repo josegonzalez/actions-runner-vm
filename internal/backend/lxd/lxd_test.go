@@ -122,6 +122,15 @@ func TestLaunchArgs(t *testing.T) {
 	if got != want {
 		t.Errorf("Expected %q, got %q", want, got)
 	}
+
+	// The speed of the disk is set besides its size, and that of the network also for the
+	// device of --network
+	backend, _ = New(config.BackendConfig{Name: "test", Remote: "cluster"}, logging.New("debug"))
+	spec = types.InstanceSpec{Name: "runner", Image: "i", DiskGB: 20, DiskMBPerSecond: 200, NetworkMbitPerSecond: 100, Network: "runners"}
+	got = strings.Join(backend.launchArgs(spec), " ")
+	if want = "launch images:i cluster:runner --vm --network runners -d root,size=20GiB -d root,limits.max=200MB -d eth0,limits.max=100Mbit"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
 }
 
 func TestMain(m *testing.M) {

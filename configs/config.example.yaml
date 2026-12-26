@@ -185,6 +185,8 @@ pools:
   #     cpus: 2
   #     memory_mb: 4096
   #     disk_gb: 20
+  #     disk_mb_per_second: 200  # for each runner, also with Incus and LXD
+  #     network_mbit_per_second: 100
   #   max_runners: 4
   #   ephemeral: true
 

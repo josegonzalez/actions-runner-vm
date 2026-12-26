@@ -433,7 +433,7 @@ func (s *bases) waitForDocker(ctx context.Context, b types.Backend, instanceID s
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return fmt.Errorf("docker did not start within %s: %w", s.limits.docker, last)
+			return types.TimeLimit(fmt.Errorf("docker did not start within %s: %w", s.limits.docker, last))
 		case <-time.After(s.limits.poll):
 		}
 	}

@@ -69,6 +69,7 @@ pools:
 - `settings.runtime` is `sysbox-runc` by default.
 - The image must contain an init, Docker, `bash`, `curl` and `tar`, and should contain `sudo`. Nestybox's `systemd-docker` images do, as do images built on them. It can also [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - `disk_gb` is ignored, because Docker can only limit a container's disk with some storage drivers.
+- `disk_mb_per_second` and `network_mbit_per_second` are ignored too. Docker needs the path of the host's disk for the first one, and has no option for the second.
 
 ### Network and limits of Docker containers
 

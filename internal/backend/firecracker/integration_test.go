@@ -22,9 +22,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -148,6 +152,57 @@ func TestIntegrationUserData(t *testing.T) {
 	image := backendtest.RequireEnv(t, "ARVM_FC_CLOUD_INIT_IMAGE")
 	b := integrationBackend(t)
 	backendtest.CheckUserData(t, b, types.InstanceSpec{Name: "arvm-it-ud", Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 4})
+}
+
+func TestIntegrationSpeed(t *testing.T) {
+	b := integrationBackend(t)
+	const name = "arvm-it-speed"
+	t.Cleanup(func() {
+		keepConsoleLog(t, b, name)
+		b.Delete(context.Background(), name, true)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	if _, err := b.Create(ctx, types.InstanceSpec{Name: name, Image: os.Getenv("ARVM_FC_ROOTFS"), MemoryMB: 1024,
+		DiskMBPerSecond: backendtest.TestDiskMBPerSecond, NetworkMbitPerSecond: backendtest.TestNetworkMbitPerSecond}); err != nil {
+		t.Fatal(err)
+	}
+	backendtest.WaitReady(t, b, name, 3*time.Minute)
+	backendtest.CheckDiskSpeed(t, b, name)
+
+	m, err := readMeta(b.instanceDir(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(m.HostIP, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 50_000_000
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(make([]byte, size))
+			return
+		}
+		if n, err := io.Copy(io.Discard, r.Body); n != size || err != nil {
+			http.Error(w, "incomplete", http.StatusBadRequest)
+		}
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	backendtest.MustExec(t, b, name, "truncate", "-s", strconv.Itoa(size), "/root/upload")
+	for direction, args := range map[string][]string{
+		"download": {"-o", "/dev/null"},
+		"upload":   {"-T", "/root/upload"},
+	} {
+		start := time.Now()
+		backendtest.MustExec(t, b, name, append(append([]string{"curl", "-fsS", "--max-time", "60"}, args...), "http://"+listener.Addr().String()+"/x")...)
+		// 50 MB with 10 MB/s, and the amount of two seconds goes through at once
+		if took := time.Since(start); took < 2800*time.Millisecond {
+			t.Errorf("Expected the %s to take about 3s, took %s", direction, took)
+		}
+	}
 }
 
 func TestIntegrationNoCloudInit(t *testing.T) {

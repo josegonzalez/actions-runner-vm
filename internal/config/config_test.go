@@ -1051,6 +1051,12 @@ func TestValidate_InstanceOptions(t *testing.T) {
 		{"incus-container", InstanceConfig{Profiles: []string{""}}, "instance.profiles"},
 		{"incus-container", InstanceConfig{Profiles: []string{"default", "gpu", "default"}}, "a profile twice in instance.profiles"},
 		{"docker", InstanceConfig{PidsLimit: -1}, "instance.pids_limit"},
+		{"lxd", InstanceConfig{DiskMBPerSecond: 200, NetworkMbitPerSecond: 100}, ""},
+		{"lxd", InstanceConfig{DiskMBPerSecond: 1_000_000_000, NetworkMbitPerSecond: 34_000}, ""},
+		{"lxd", InstanceConfig{DiskMBPerSecond: -1}, "instance.disk_mb_per_second must not be negative"},
+		{"lxd", InstanceConfig{DiskMBPerSecond: 1_000_000_001}, "instance.disk_mb_per_second must be at most 1000000000"},
+		{"lxd", InstanceConfig{NetworkMbitPerSecond: -1}, "instance.network_mbit_per_second must not be negative"},
+		{"lxd", InstanceConfig{NetworkMbitPerSecond: 34_001}, "instance.network_mbit_per_second must be at most 34000, since Incus"},
 		{"docker", InstanceConfig{ShmMB: -1}, "instance.shm_mb"},
 	} {
 		tt.instance.Image = "i"

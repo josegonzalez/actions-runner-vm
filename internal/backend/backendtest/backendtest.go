@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -174,6 +175,68 @@ func CheckResources(t *testing.T, tool string, b types.Backend, spec types.Insta
 	}
 	if ip, err := netip.ParseAddr(instance.IPAddress); err != nil || !subnet.Contains(ip) {
 		t.Errorf("Expected an address in %s, got %q", subnet, instance.IPAddress)
+	}
+}
+
+// Limits of the speed for specs whose instances CheckDiskSpeed and CheckNetworkLimit
+// check. They are far below the speed of any host.
+const (
+	TestDiskMBPerSecond      = 20
+	TestNetworkMbitPerSecond = 80
+)
+
+// CheckDiskSpeed checks that writing to the disk of an instance takes at least the time
+// that its limit allows. A slow host only makes it longer.
+func CheckDiskSpeed(t *testing.T, b types.Backend, name string) {
+	t.Helper()
+	start := time.Now()
+	MustExec(t, b, name, "dd", "if=/dev/zero", "of=/root/speed", "bs=1M", "count=120", "oflag=direct")
+	took := time.Since(start)
+	MustExec(t, b, name, "rm", "/root/speed")
+	// These are 125 MB. Firecracker lets the amount of two seconds through at once
+	if took < 4*time.Second {
+		t.Errorf("Expected writing 125 MB with %d MB/s to take at least 4s, took %s", TestDiskMBPerSecond, took)
+	}
+}
+
+// CheckNetworkLimit checks that the host limits both directions of an instance's device
+// eth0. tool is incus or lxc.
+func CheckNetworkLimit(t *testing.T, tool, name string) {
+	t.Helper()
+	output, err := exec.Command(tool, "config", "get", name, "volatile.eth0.host_name").Output()
+	if err != nil {
+		t.Fatalf("%s config get: %v", tool, err)
+	}
+	device := strings.TrimSpace(string(output))
+	want := fmt.Sprintf("rate %dMbit", TestNetworkMbitPerSecond)
+	for _, args := range [][]string{
+		{"class", "show", "dev", device},                     // To the instance
+		{"filter", "show", "dev", device, "parent", "ffff:"}, // From the instance
+	} {
+		if output, err := exec.Command("tc", args...).CombinedOutput(); err != nil || !strings.Contains(string(output), want) {
+			t.Errorf("Expected %q from tc %q, got %v, output: %s", want, args, err, output)
+		}
+	}
+}
+
+// CheckNetworkRefused checks that an instance is not created with a limit for a network
+// that knows none, and that the error names the setting.
+func CheckNetworkRefused(t *testing.T, b types.Backend, spec types.InstanceSpec) {
+	t.Helper()
+	// Networks that the tools do not manage become macvlan devices
+	const link = "arvmit1"
+	if output, err := exec.Command("ip", "link", "add", link, "type", "dummy").CombinedOutput(); err != nil {
+		t.Fatalf("ip link add: %v, output: %s", err, output)
+	}
+	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", link).Run() })
+	t.Cleanup(func() { _ = b.Delete(context.Background(), spec.Name, true) })
+	spec.Network = link
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	_, err := b.Create(ctx, spec)
+	if err == nil || !strings.Contains(err.Error(), "network_mbit_per_second needs a network device of the type") {
+		t.Errorf("Expected an error about network_mbit_per_second, got %v", err)
 	}
 }
 

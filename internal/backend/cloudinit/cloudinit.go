@@ -92,7 +92,7 @@ func waitForExec(ctx context.Context, exec Exec, id string) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("timeout waiting for instance to accept commands")
+			return types.TimeLimit(errors.New("timeout waiting for instance to accept commands"))
 		case <-time.After(pollInterval):
 		}
 	}
@@ -105,7 +105,7 @@ func wait(ctx context.Context, exec Exec, id string) (*types.ExecResult, error) 
 	result, err := exec(waitCtx, id, []string{"sh", "-c", statusScript}, nil)
 	if err != nil {
 		if ctx.Err() == nil && waitCtx.Err() != nil {
-			return nil, fmt.Errorf("cloud-init did not finish within %s", timeout)
+			return nil, types.TimeLimit(fmt.Errorf("cloud-init did not finish within %s", timeout))
 		}
 		return nil, fmt.Errorf("failed to wait for cloud-init: %w", err)
 	}

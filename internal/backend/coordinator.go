@@ -342,6 +342,8 @@ func ignoredSettings(supported []types.InstanceSetting, instance config.Instance
 		{types.SettingMemoryMB, instance.MemoryMB > 0},
 		{types.SettingDiskGB, instance.DiskGB > 0},
 		{types.SettingUserData, instance.UserData != ""},
+		{types.SettingDiskMBPerSecond, instance.DiskMBPerSecond > 0},
+		{types.SettingNetworkMbitPerSecond, instance.NetworkMbitPerSecond > 0},
 		{types.SettingNetwork, instance.Network != ""},
 		{types.SettingProfiles, len(instance.Profiles) > 0},
 		{types.SettingPidsLimit, instance.PidsLimit > 0},

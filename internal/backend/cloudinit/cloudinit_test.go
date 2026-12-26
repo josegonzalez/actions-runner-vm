@@ -88,7 +88,11 @@ func TestWaitFromBoot(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			checkError(t, WaitFromBoot(t.Context(), c.instance.exec, "i"), c.want)
+			err := WaitFromBoot(t.Context(), c.instance.exec, "i")
+			checkError(t, err, c.want)
+			if want := c.name == "never boots" || c.name == "too slow"; errors.Is(err, types.ErrTimeLimit) != want {
+				t.Errorf("Expected time limit=%v, got %v", want, err)
+			}
 		})
 	}
 }
