@@ -59,7 +59,7 @@ pools:
 
 - `remote` is a Docker host. Without it, arvm uses the local daemon.
 - `settings.runtime` is `sysbox-runc` by default.
-- The image must contain an init, Docker, `bash`, `curl` and `tar`. Nestybox's `systemd-docker` images do, as do images built on them.
+- The image must contain an init, Docker, `bash`, `curl` and `tar`. Nestybox's `systemd-docker` images do, as do images built on them. It can also [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - `disk_gb` is ignored, because Docker can only limit a container's disk with some storage drivers.
 
 **Ubuntu 25.04 and later:** containers fail to start with `failed to pre-register with sysbox-fs`, because AppArmor only allows FUSE mounts in a few directories. Install `fuse3` and add these lines to `/etc/apparmor.d/local/fusermount3`:
@@ -99,7 +99,7 @@ backends:
       runtime: kata
 ```
 
-- The image must keep running on its own, since the container has no init. An entrypoint such as `sleep infinity` works. It also needs `bash`, `curl` and `tar`.
+- The image must keep running on its own, since the container has no init. An entrypoint such as `sleep infinity` works. It also needs `bash`, `curl` and `tar`, and can [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - Do not include Docker in the image. arvm would wait for a daemon that never starts.
 - Use Kata's default QEMU configuration. Docker 26 and later add the network after the VM has started, which Firecracker does not support, so containers have no network with Kata's Firecracker configuration. For Firecracker, use the [`firecracker` backend](firecracker.md).
 

@@ -30,7 +30,11 @@ case "$(uname -m)" in
 esac
 RUNNER_URL="https://dl.gitea.com/gitea-runner/${RUNNER_VERSION}/gitea-runner-${RUNNER_VERSION}-linux-${RUNNER_ARCH}"
 cd /home/runner 2>/dev/null || cd /root
-mkdir -p gitea-runner && cd gitea-runner
+if ! OUTPUT="$({ mkdir -p gitea-runner && cd gitea-runner; } 2>&1)"; then
+  echo "could not create the directory $PWD/gitea-runner: $OUTPUT" >&2
+  exit 1
+fi
+cd gitea-runner
 if [ "$(./gitea-runner --version 2>/dev/null)" = "gitea-runner version v$RUNNER_VERSION" ]; then exit 0; fi
 curl -fsSL -o download "$RUNNER_URL"
 curl -fsSL -o download.sha256 "$RUNNER_URL.sha256"

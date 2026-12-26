@@ -780,8 +780,9 @@ rm -f "$INSTALLER"
 `
 
 // installScript downloads the runner build matching the instance architecture.
-// Its first argument is the runner version. It does nothing if that version is
-// installed. If its second argument is "strict", it fails when the packages that
+// Its first argument is the runner version. It uses a runner that the image or base
+// already has if it is complete and has exactly that version, and replaces any
+// other one. If its second argument is "strict", it fails when the packages that
 // the runner needs cannot be installed. Otherwise the image may have them, so only
 // a runner that does not start is an error. Errors begin with their reason, and only
 // the output that belongs to it is on stderr.
@@ -796,9 +797,29 @@ case "$(uname -m)" in
 esac
 RUNNER_TARBALL="actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
 cd /home/runner 2>/dev/null || cd /root
-mkdir -p actions-runner && cd actions-runner
-if [ "$(./bin/Runner.Listener --version 2>/dev/null)" = "$RUNNER_VERSION" ]; then exit 0; fi
+if ! OUTPUT="$({ mkdir -p actions-runner && cd actions-runner; } 2>&1)"; then
+  echo "could not create the directory $PWD/actions-runner: $OUTPUT" >&2
+  exit 1
+fi
+cd actions-runner
+# Images can set the variable, which adds the runner's log to the version. The shell
+# must start the file itself, since env runs one for another architecture with sh
+runner_version() { (unset ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT; ./bin/Runner.Listener --version); }
+if [ -e bin/Runner.Listener ]; then
+  for NODE in externals/*/bin/node; do [ ! -e "$NODE" ] || break; done
+  if ! INSTALLED_VERSION="$(runner_version 2>/dev/null)"; then
+    echo "Replacing an Actions runner that does not start with ${RUNNER_VERSION}"
+  elif [ "$INSTALLED_VERSION" != "$RUNNER_VERSION" ]; then
+    echo "Replacing Actions runner ${INSTALLED_VERSION} with ${RUNNER_VERSION}"
+  elif [ ! -x run.sh ] || [ ! -f run-helper.sh.template ] || [ ! -x bin/Runner.Worker ] || [ ! -e "$NODE" ]; then
+    echo "Replacing an incomplete Actions runner with ${RUNNER_VERSION}"
+  else
+    echo "Actions runner ${RUNNER_VERSION} is already installed"
+    exit 0
+  fi
+fi
 curl -fsSL -o "${RUNNER_TARBALL}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
+rm -rf bin externals
 tar xzf "./${RUNNER_TARBALL}"
 PACKAGES=installed
 PACKAGES_OUTPUT="$(./bin/installdependencies.sh 2>&1)" || PACKAGES=missing
@@ -807,7 +828,7 @@ if [ "$PACKAGES" = missing ] && [ "$2" = strict ]; then
   exit 1
 fi
 [ -z "$PACKAGES_OUTPUT" ] || printf '%s\n' "$PACKAGES_OUTPUT"
-if ! RUNNER_OUTPUT="$(./bin/Runner.Listener --version 2>&1)"; then
+if ! RUNNER_OUTPUT="$(runner_version 2>&1)"; then
   echo "the Actions runner does not start in this image: ${RUNNER_OUTPUT}" >&2
   exit 1
 fi
@@ -857,7 +878,8 @@ const runnerLogPath = "/var/log/arvm-runner.log"
 // so that exec transports such as SSH return instead of waiting on the runner.
 // The runner also starts if that file cannot be written. If the script has an
 // argument, it is written to .setup_info, which the runner prints in the log of its
-// job. The runner starts without that too.
+// job. The runner starts without that too. It prefers the files of a migrated registration
+// to its new one, so those that an image has are deleted.
 const startScript = `#!/bin/bash
 set -e
 read -r ACTIONS_RUNNER_INPUT_JITCONFIG
@@ -866,6 +888,7 @@ export RUNNER_ALLOW_RUNASROOT=1
 RUNNER_LOG=` + runnerLogPath + `
 { : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
 cd /home/runner/actions-runner 2>/dev/null || cd /root/actions-runner
+rm -rf .runner_migrated .credentials_migrated
 if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
 fi

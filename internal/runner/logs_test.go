@@ -468,6 +468,36 @@ func TestReadLogScript(t *testing.T) {
 	}
 }
 
+// The runner would use the registration in these files instead of its new one.
+func TestStartScript_MigratedRegistration(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{".runner_migrated", ".credentials_migrated", ".env"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Also if it is a directory
+	if err := os.Remove(filepath.Join(dir, ".runner_migrated")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".runner_migrated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, filepath.Join(dir, "run.sh"), "ls -A >found\nmv found started")
+	script := strings.NewReplacer(runnerLogPath, filepath.Join(dir, "log"), "/home/runner/actions-runner", dir).Replace(startScript)
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Stdin = strings.NewReader("config\n")
+	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
+		t.Fatalf("Unexpected result: %v, %q", err, output)
+	}
+	started := filepath.Join(dir, "started")
+	waitFor(t, func() bool { _, err := os.Stat(started); return err == nil })
+	files, err := os.ReadFile(started)
+	if err != nil || strings.Contains(string(files), "_migrated") || !strings.Contains(string(files), ".env") {
+		t.Errorf("Expected only the files of the registration to be deleted, got %q, %v", files, err)
+	}
+}
+
 func TestStartScript(t *testing.T) {
 	for _, writable := range []bool{true, false} {
 		t.Run(fmt.Sprintf("writable %t", writable), func(t *testing.T) {
