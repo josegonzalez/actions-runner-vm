@@ -143,6 +143,15 @@ func TestIntegration_User(t *testing.T) {
 		owned = "find / -xdev \\( -path /proc -o -path /srv -o -path /tmp \\) -prune -o -uid 0 -print | grep -v -e /etc -e /var | sort | sha256sum"
 	)
 	works := itReport("runner", "/home/runner", "runner", "")
+	// linked adds a runner in a linked folder of the user to the image, and other a tool
+	// cache in which the user cannot write
+	const (
+		linked      = "useradd -m -s /bin/bash -u 1001 runner; cp -a /srv/new /srv/target; ln -s /srv/target /home/runner/actions-runner; cd /srv/target; "
+		other       = "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; "
+		inImage     = "useradd -m -s /bin/bash -u 1001 runner; cp -a /srv/new /home/runner/actions-runner; cd /home/runner/actions-runner; "
+		otherCannot = "runner cannot write to /opt/hostedtoolcache, a link to /srv/other, which belongs to UNKNOWN (ID 1234). " + give
+	)
+	noToolCache := strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)
 	for _, tc := range []struct {
 		name      string
 		image     string // The one with sudo if empty
@@ -210,6 +219,17 @@ chmod 0755 /usr/local/bin/apt-get
 		{name: "the same tool cache in the file", before: "mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache/ >/etc/environment", fails: "runner cannot write to /opt/hostedtoolcache, a link to /srv/other, which"},
 		{name: "another tool cache of the runner", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; cp -a /srv/new /home/runner/actions-runner; echo AGENT_TOOLSDIRECTORY=/x >/home/runner/actions-runner/.env", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
 		{name: "tool cache in the work directory", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/other; chown 1234 /srv/other; ln -s /srv/other /opt/hostedtoolcache; cp -a /srv/new /home/runner/actions-runner; mkdir -p /home/runner/actions-runner/_work/_tool", report: strings.Replace(works, "tool cache", "mkdir: cannot create directory '/opt/hostedtoolcache/tool': Permission denied", 1)},
+		{name: "arvm's tool cache in .env", before: other + inImage + "echo AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache >.env", fails: otherCannot},
+		{name: "arvm's tool cache in .env, with a Windows line ending", before: other + inImage + "printf 'X=1\nRUNNER_TOOL_CACHE=/opt/hostedtoolcache/\r\n' >.env", fails: otherCannot},
+		{name: "arvm's tool cache in .env, without a line ending", before: other + inImage + "printf RUNNER_TOOL_CACHE=/opt/hostedtoolcache >.env", fails: otherCannot},
+		{name: "arvm's tool cache in .env, another one in the file", before: other + inImage + "echo RUNNER_TOOL_CACHE=/x >/etc/environment; echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache >.env", fails: otherCannot},
+		{name: "another tool cache in .env, arvm's in the file", before: other + inImage + "echo RUNNER_TOOL_CACHE=/opt/hostedtoolcache >/etc/environment; printf 'RUNNER_TOOL_CACHE=/opt/hostedtoolcache\nRUNNER_TOOL_CACHE=/x\n' >.env", report: noToolCache},
+		{name: "empty tool cache in .env", before: other + inImage + "echo RUNNER_TOOL_CACHE= >.env", report: noToolCache},
+		{name: "old folders in the runner directory", before: inImage + "mkdir -m 0755 _diag _work", check: "stat -c %U /home/runner/actions-runner/_diag /home/runner/actions-runner/_work", want: "runner\nrunner"},
+		{name: "old _work in the target of the runner directory", before: linked + "mkdir -m 0755 _work; sleep 0.1", fails: "runner cannot write to /home/runner/actions-runner/_work, which belongs to root (ID 0). " + give},
+		{name: "old _diag that arvm changes", before: linked + "mkdir -m 0755 _diag; sleep 0.1", check: "stat -c %U /srv/target/_diag", want: "runner"},
+		{name: "old _diag that stays the same", before: linked + "mkdir -m 0755 _diag; touch _diag/version.log; sleep 0.1", fails: "runner cannot write to /home/runner/actions-runner/_diag, which belongs to root (ID 0). " + give},
+		{name: "link instead of _work", before: inImage + "mkdir -m 0755 /srv/work; ln -s /srv/work _work", fails: "runner cannot write to /home/runner/actions-runner/_work, a link to /srv/work, which belongs to root (ID 0). " + give},
 		{name: "image with a USER line and nested", nested: true, container: []string{"--user", "ubuntu"}, fails: "docker install script failed with exit code 1: commands in the instance run as ubuntu and not as root"},
 		{
 			name:   "files in the target of the runner directory",
@@ -241,6 +261,11 @@ chmod 0755 /usr/local/bin/apt-get
 			before: "printf 'XDG_RUNTIME_DIR=/run/user/0\\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/x\\n' >/etc/environment",
 			report: strings.Replace(works, "session=,", "session=/run/user/0,unix:path=/run/user/0/x", 1)},
 		{name: "Gitea with a session of root", provider: config.ProviderGitea, env: []string{"XDG_RUNTIME_DIR=/run/user/0", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus"}, before: itGitea},
+		// Only GitHub's runner uses these
+		{name: "Gitea with the files of GitHub's runner", provider: config.ProviderGitea, before: itGitea + "; mkdir -p _work/_tool; echo RUNNER_TOOL_CACHE=/x >.env", check: "stat -c %U /opt/hostedtoolcache/tool", want: "runner"},
+		{name: "Gitea with the files of GitHub's runner and a tool cache of another user", provider: config.ProviderGitea, before: other + itGitea + "; mkdir -p _work/_tool; echo RUNNER_TOOL_CACHE=/x >.env", fails: otherCannot},
+		{name: "Gitea with a _work of another user", provider: config.ProviderGitea, before: "useradd -m -s /bin/bash -u 1001 runner; " + itGitea + "; mkdir -m 0755 /srv/work; ln -s /srv/work _work",
+			report: strings.Replace(works, "runner directory", "touch: cannot touch '_work/a': Permission denied", 1)},
 		{name: "Gitea", provider: config.ProviderGitea, before: itGitea, check: "cd /home/runner/gitea-runner; stat -c '%U %a' .runner; stat -c %U arvm.yaml gitea-runner", want: "runner 600\nrunner\nrunner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
