@@ -37,20 +37,24 @@ var (
 	parseRe = regexp.MustCompile(`(?s)parse ` + quoted + `(?:: .*|$)`)
 	timeRe  = regexp.MustCompile(`(?s)parsing time ` + quoted + `.*`)
 	// bodyRe matches the content of an error answer that is no JSON, such as a web
-	// page, and bodyAddressRe an address in it.
+	// page, and bodyAddressRe an address in it. Scripts can write its slashes and
+	// other characters with backslashes, which the quotes double.
 	bodyRe        = regexp.MustCompile(`(?s)failed to unmarshal error response body: ` + quoted)
-	bodyAddressRe = regexp.MustCompile(`https?://[^\s"\\<]*`)
+	bodyAddressRe = regexp.MustCompile(`https?:\\*/\\*/(?:[^\s"\\<]|\\+(?:/|[ux][0-9A-Fa-f]{2}))*`)
+	escapedRe     = regexp.MustCompile(`\\+/`)
+	// slashesRe matches the slashes before a host.
+	slashesRe = regexp.MustCompile(`:\\*/\\*/`)
 	// addressRe matches the addresses of requests, as net/http and both clients
 	// describe them, whatever they look like, and other addresses with http.
-	addressRe = regexp.MustCompile(`(?s)(?:Get|Head|Post|Put|Patch|Delete) "(?:[^"\\]|\\.)*(?:": |"?\\?$)` +
+	addressRe = regexp.MustCompile(`(?s)(?:Get|Head|Post|Put|Patch|Delete) "(?:[^"\\]|\\.)*(?:": |":$|"?\\?$)` +
 		`|"https?://(?:[^"\\]|\\.)*(?:"|\\?$)` +
 		`|request ` + methods + ` .*?(?: failed[(:]|$)` +
 		`|` + methods + ` https?://.*?(?: failed[(:]|: [0-9]{3} |$)` +
-		`|https?://\S*`)
+		`|https?:\\*/\\*/\S*`)
 	// addressStartRe and addressEndRe match what is not part of the address in a
 	// match of addressRe.
 	addressStartRe = regexp.MustCompile(`^(?:request )?(?:[A-Z][A-Za-z]* )?"?`)
-	addressEndRe   = regexp.MustCompile(`(?:": |"| failed[(:]|: [0-9]{3} |:)$`)
+	addressEndRe   = regexp.MustCompile(`(?:": ?|"| failed[(:]|: [0-9]{3} |:)$`)
 )
 
 // detailError is an error whose text leaves out details that can be secret. It can
@@ -83,8 +87,8 @@ func withoutDetails(text string) string {
 	text = strings.ToValidUTF8(text[:maxErrorText], "")
 	// A part of an address could be a password, whose end would be missing
 	word := strings.LastIndexAny(text, " \n") + 1
-	if i := strings.Index(text[word:], "://"); i >= 0 {
-		text = text[:word+i]
+	if m := slashesRe.FindStringIndex(text[word:]); m != nil {
+		text = text[:word+m[0]]
 	}
 	text = cleanText(text)
 	if strings.HasSuffix(text, errInvalidAnswer.Error()) {
@@ -101,7 +105,7 @@ func cleanText(text string) string {
 	done := 0
 	for _, body := range bodyRe.FindAllStringIndex(text, -1) {
 		clean.WriteString(cleanDescription(text[done:body[0]]))
-		clean.WriteString(bodyAddressRe.ReplaceAllStringFunc(text[body[0]:body[1]], shortAddress))
+		clean.WriteString(bodyAddressRe.ReplaceAllStringFunc(text[body[0]:body[1]], shortBodyAddress))
 		done = body[1]
 	}
 	clean.WriteString(cleanDescription(text[done:]))
@@ -136,6 +140,14 @@ func shortAddress(address string) string {
 		host += "/"
 	}
 	return scheme + "://" + host + path
+}
+
+// shortBodyAddress is shortAddress for a match of bodyAddressRe.
+func shortBodyAddress(address string) string {
+	address = escapedRe.ReplaceAllString(address, "/")
+	// Any other character with a backslash can stand for the start of the query
+	address, _, _ = strings.Cut(address, `\`)
+	return shortAddress(address)
 }
 
 // withoutQuery removes the queries of addresses from the text of an error. In an
@@ -178,9 +190,10 @@ func safelyDo(call func() error) error {
 }
 
 // rest calls the REST API. All its requests are sent with this method, so that
-// their errors have no secrets.
+// their errors have no secrets, and that an invalid answer does not crash arvm. The
+// library that gets the installation token panics if the answer is null.
 func (c *Client) rest(call func(api *github.Client) error) error {
-	return hideDetails(call(c.client))
+	return safelyDo(func() error { return call(c.client) })
 }
 
 // scaleSetCalls has the calls of the scale set client that arvm uses. It does not
