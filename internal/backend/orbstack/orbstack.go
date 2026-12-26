@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -286,32 +287,33 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 // MeasuresDisk returns true. In a machine, df shows the disk that all of them share.
 func (b *Backend) MeasuresDisk() bool { return true }
 
-// DiskUse returns the size of a machine, without the parts that a clone still shares with
-// its base. Orbstack only knows the size of what is on the disk, so the machine writes
-// everything first. That takes longer while other machines write a lot, since all of them
+// diskScript prints the size of a machine's files. This also counts what is not on the disk
+// yet, so that nothing has to be written first. That would hold up all machines, since they
 // share a file system.
+const diskScript = `set --
+if command -v nice >/dev/null 2>&1; then set -- nice -n 19; fi
+if command -v ionice >/dev/null 2>&1; then set -- "$@" ionice -c 3; fi
+exec "$@" du -sxk /`
+
+var diskSize = regexp.MustCompile(`^([0-9]{1,12})\s+/\s*$`)
+
+// DiskUse returns the size of all files in a machine, with those that a clone shares with
+// its base. Jobs can put anything in its output, so an error has none of it.
 func (b *Backend) DiskUse(ctx context.Context, id string) (int64, error) {
-	result, err := b.Exec(ctx, id, []string{"sync", "-f", "/"}, nil)
+	result, err := b.Exec(ctx, id, []string{"sh", "-c", diskScript}, nil)
 	if err != nil {
-		return 0, fmt.Errorf("failed to write everything to the disk: %w", err)
+		return 0, fmt.Errorf("failed to add up the files: %w", err)
 	}
-	if result.ExitCode != 0 {
-		return 0, fmt.Errorf("failed to write everything to the disk: exit code %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
+	// du also fails if a file was deleted meanwhile, but still prints the size
+	match := diskSize.FindStringSubmatch(result.Stdout)
+	if match == nil {
+		return 0, fmt.Errorf("failed to add up the files: exit code %d without a size", result.ExitCode)
 	}
-	output, err := orb(ctx, "info", id, "-f", "json")
+	size, err := strconv.ParseInt(match[1], 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get machine info: %w", err)
+		return 0, errors.New("failed to add up the files: unexpected size")
 	}
-	var info struct {
-		DiskSize *int64 `json:"disk_size"`
-	}
-	if err := json.Unmarshal([]byte(output), &info); err != nil {
-		return 0, fmt.Errorf("failed to parse machine info: %w", err)
-	}
-	if info.DiskSize == nil || *info.DiskSize < 0 {
-		return 0, fmt.Errorf("orb info has no size of the machine")
-	}
-	return *info.DiskSize, nil
+	return size << 10, nil
 }
 
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {

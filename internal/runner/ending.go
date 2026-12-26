@@ -282,7 +282,11 @@ func (m *Manager) readRemains(ctx context.Context, r *store.Runner) (remains, er
 	left, err := bounded(ctx, m.logTimeout, func(ctx context.Context) (remains, error) {
 		result, err := b.Exec(ctx, r.InstanceID.String, cmd, nil)
 		if err == nil && result.ExitCode != 0 {
-			err = fmt.Errorf("exit code %d: %s", result.ExitCode, cleanOutput(result.Stderr, secrets...))
+			// A job can have changed what the instance answers, so it is only a hint
+			const most = 300
+			text := cleanOutput(result.Stderr, secrets...)
+			text = strings.ToValidUTF8(text[max(0, len(text)-most):], "")
+			err = fmt.Errorf("exit code %d: %s", result.ExitCode, text)
 		}
 		if err == nil {
 			return parseRemains(result.Stdout, secrets)

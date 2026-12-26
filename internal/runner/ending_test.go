@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
@@ -598,5 +599,25 @@ func TestSucceeded_UnknownRunner(t *testing.T) {
 	}
 	if logs, err := et.s.ListRunnerLogs("0a1b2c3d", 0); err != nil || len(logs) != 1 {
 		t.Errorf("Expected the logs to be kept, got %v, %v", logs, err)
+	}
+}
+
+// A job can change the tools that print the output, so little of their errors is logged.
+func TestReadRemains_LongError(t *testing.T) {
+	et := newEndingTest(t, types.BackendDocker, StateIdle, nil)
+	et.b.root = "" // Answers instead of files
+	et.b.instance.OnRead(func(context.Context) (*types.ExecResult, error) {
+		return &types.ExecResult{ExitCode: 3, Stderr: "first" + strings.Repeat("ä", 1<<18) + "\x1b[31mlast"}, nil
+	})
+	r, err := et.s.GetRunner("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = et.m.readRemains(t.Context(), r)
+	if err == nil || !strings.HasPrefix(err.Error(), "exit code 3: ") || !strings.HasSuffix(err.Error(), "last") {
+		t.Fatalf("Expected the exit code and the end of the text, got %.400v", err)
+	}
+	if text := err.Error(); len(text) > 350 || strings.Contains(text, "\x1b") || !utf8.ValidString(text) {
+		t.Errorf("Expected a short and clean text, got %d bytes: %.400q", len(text), text)
 	}
 }

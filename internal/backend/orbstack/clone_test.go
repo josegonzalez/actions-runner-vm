@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -44,7 +45,10 @@ case "$1" in
   rename) mv "$machines/$2" "$machines/$3" ;;
   delete) rm "$machines/$2" ;;
   info) cat "$FAKE_ORB/info" ;;
-  config|run|version) ;;
+  run)
+    cat "$FAKE_ORB/stdout" 2>/dev/null
+    if [ -s "$FAKE_ORB/stderr" ]; then cat "$FAKE_ORB/stderr" >&2; exit 1; fi ;;
+  config|version) ;;
   *) exit 64 ;;
 esac
 `
@@ -112,31 +116,60 @@ func TestDiskUse(t *testing.T) {
 	if !o.b.MeasuresDisk() {
 		t.Error("Expected that it measures disks")
 	}
-	for answer, want := range map[string]int64{
-		`{"record": {"name": "m1"}, "disk_size": 435478528, "ip4": "192.168.139.64"}`: 435478528,
-		`{"disk_size": 0}`: 0, `{"record": {}}`: -1, `{"disk_size": -5}`: -1, `{"disk_size": "5"}`: -1, `none`: -1,
+	hostile := "\x1b[31msecret\n" + strings.Repeat("x", 1000)
+	for _, tt := range []struct {
+		stdout string
+		fail   string // What orb prints to stderr before it fails
+		want   int64  // -1 for an error
+	}{
+		{"821628\t/", "", 821628 << 10},
+		{"0 /", "", 0},
+		{"821628\t/", "du: cannot access '/tmp/x': No such file or directory", 821628 << 10},
+		{"", "", -1},
+		{"", hostile, -1},
+		{hostile, hostile, -1},
+		{"821628", "", -1},
+		{"-5\t/", "", -1},
+		{"1\t/\n2\t/", "", -1},
+		{strings.Repeat("9", 30) + "\t/", "", -1},
 	} {
-		o.write("info", answer)
+		o.write("stdout", tt.stdout)
+		o.write("stderr", tt.fail)
 		size, err := o.b.DiskUse(t.Context(), "m1")
-		if want < 0 && err == nil || want >= 0 && (err != nil || size != want) {
-			t.Errorf("Expected %d for %s, got %d, %v", want, answer, size, err)
+		if tt.want < 0 && err == nil || tt.want >= 0 && (err != nil || size != tt.want) {
+			t.Errorf("Expected %d for %q, got %d, %v", tt.want, tt.stdout, size, err)
+		}
+		if err != nil && (len(err.Error()) > 100 || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "\x1b")) {
+			t.Errorf("Expected an error without the output of the machine, got %q", err)
 		}
 	}
-	o.write("fail", "info")
-	if _, err := o.b.DiskUse(t.Context(), "m1"); err == nil || !strings.Contains(err.Error(), "cannot info") {
-		t.Errorf("Expected the error of orb, got %v", err)
+	calls, err := os.ReadFile(filepath.Join(o.dir, "calls"))
+	if err != nil || strings.Contains(string(calls), "sync") {
+		t.Errorf("Expected that no file system is written out, got %s, %v", calls, err)
 	}
-	o.write("fail", "")
-	o.write("calls", "")
-	o.write("info", `{"disk_size": 1}`)
-	if _, err := o.b.DiskUse(t.Context(), "m1"); err != nil {
-		t.Fatal(err)
-	}
-	// Only what is on the disk counts
-	o.want("run -m m1 -u root sync -f /", "info m1 -f json")
-	o.write("fail", "run")
-	if _, err := o.b.DiskUse(t.Context(), "m1"); err == nil || !strings.Contains(err.Error(), "cannot run") {
-		t.Errorf("Expected an error if the machine cannot write to the disk, got %v", err)
+}
+
+// The script that measures runs with the tools that a machine has.
+func TestDiskScript(t *testing.T) {
+	for _, tools := range [][]string{{"du"}, {"nice", "du"}, {"nice", "ionice", "du"}} {
+		bin := t.TempDir()
+		for _, name := range tools {
+			script := "#!/bin/sh\necho " + name + " \"$*\"\nif [ " + name + " != du ]; then shift 2; exec \"$@\"; fi\n"
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("/bin/sh", "-c", diskScript)
+		cmd.Env = []string{"PATH=" + bin}
+		output, err := cmd.CombinedOutput()
+		want := map[int]string{
+			1: "du -sxk /\n",
+			2: "nice -n 19 du -sxk /\ndu -sxk /\n",
+			3: "nice -n 19 ionice -c 3 du -sxk /\nionice -c 3 du -sxk /\ndu -sxk /\n",
+		}[len(tools)]
+		if err != nil || string(output) != want {
+			t.Errorf("With %v, expected %q, got %q, %v", tools, want, output, err)
+		}
 	}
 }
 

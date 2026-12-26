@@ -187,18 +187,6 @@ if [ -n "$ARVM_TOOL_CACHE" ] && ! OUTPUT="$("${ARVM_RUN[@]}" mkdir -p -- "$ARVM_
 fi
 `
 
-// withUser returns the arguments of a script for its first optional one and the user that
-// runs the jobs. The script gets no empty arguments at the end, and none for root.
-func withUser(arg, user string) []string {
-	switch {
-	case user != config.RootUser:
-		return []string{arg, user}
-	case arg != "":
-		return []string{arg}
-	}
-	return nil
-}
-
 // giveToUser gives a user the files that it needs to run jobs. It must follow
 // everything that can create some, and precede the registration of a runner. variables are
 // the lines of jobVariables, which can choose the tool cache.

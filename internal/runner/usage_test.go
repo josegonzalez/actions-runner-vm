@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -148,17 +149,31 @@ func TestUsage_DiskOfBackend(t *testing.T) {
 				tt := newTracked(t)
 				tt.b.instance.Append("output\n")
 				tt.b.instance.SetUsage("- 10 - -")
-				tt.b.disk = tc.start
-				began, started := time.Now(), time.Duration(-1)
-				tt.b.onStart = func() { started = time.Since(began) }
+				// A call that hangs can go on after its limit, so the test must not replace the
+				// function then
+				var ended atomic.Bool
+				if tc.start != nil {
+					tt.b.disk = func(ctx context.Context) (int64, error) {
+						if ended.Load() {
+							return tc.end(ctx)
+						}
+						return tc.start(ctx)
+					}
+				}
+				began, started := time.Now(), make(chan time.Duration, 1)
+				tt.b.onStart = func() { started <- time.Since(began) }
 				id := tt.start()
-				synctest.Wait()
-				if started != 0 {
-					t.Errorf("Expected the runner to start at once, got %s", started)
+				// If the size is saved at the same time as something else, SQLite sleeps for
+				// some milliseconds, for which the clock of the test moves on
+				if took := <-started; took > time.Second {
+					t.Errorf("Expected the runner not to wait for the size, took %s", took)
 				}
 				tt.m.wg.Wait()
 				tt.jobStarted(id)
-				tt.b.disk = tc.end
+				ended.Store(true)
+				if tc.start == nil {
+					tt.b.disk = tc.end
+				}
 				runner := tt.m.Get(id).Name
 				began = time.Now()
 				if err := tt.m.JobCompleted(t.Context(), types.JobEvent{RequestID: 5, RunnerName: runner, Result: "succeeded"}); err != nil {
@@ -170,8 +185,8 @@ func TestUsage_DiskOfBackend(t *testing.T) {
 				if logs, err := tt.m.GetLogs(t.Context(), id); err != nil || logs != "[runner] output\n" {
 					t.Errorf("Expected the output, got %q, %v", logs, err)
 				}
-				if took := time.Since(began); took > tt.m.logTimeout {
-					t.Errorf("Expected to wait for %s at most, got %s", tt.m.logTimeout, took)
+				if took := time.Since(began); took > tt.m.logTimeout+time.Second {
+					t.Errorf("Expected to wait for about %s at most, got %s", tt.m.logTimeout, took)
 				}
 			})
 		})
@@ -246,6 +261,7 @@ func TestUsage_LastSeconds(t *testing.T) {
 		"host's cgroup":     {types.BackendDocker, "3000000 1 - 2000000", map[string]string{"/sys/fs/cgroup/cpu.stat": "usage_usec 8500000\n"}, 0, 3},
 		"no job was seen":   {types.BackendIncusVM, "- 1 - -", map[string]string{"/proc/stat": stat(900)}, 0, unknown},
 		"long after it":     {types.BackendIncusVM, "3000000 1 - 2000000", map[string]string{"/proc/stat": stat(900)}, 3 * time.Minute, 3},
+		"over a minute ago": {types.BackendIncusVM, "3000000 1 - 2000000", map[string]string{"/proc/stat": stat(900)}, 75 * time.Second, 3},
 		"changed by a job":  {types.BackendDocker, "3000000 1 - 2000000", map[string]string{"/sys/fs/cgroup/cpu.stat": "usage_usec " + strings.Repeat("9", 1<<20) + "\n", "/sys/fs/cgroup/memory.current": "1\n"}, 0, unknown},
 	} {
 		t.Run(name, func(t *testing.T) {

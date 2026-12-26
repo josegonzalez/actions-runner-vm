@@ -408,7 +408,7 @@ chmod 0755 run.sh && cp run.sh gitea-runner && chown -R runner: .`)
 				}
 			}
 			wait("numbers", "cat "+jobusage.Path+" || true")
-			if got := c.sh(t, `for p in $(`+loop+`); do stat -c %U "$p"; tr '\\0' ' ' <"$p/environ"; echo; done | sort -u`); strings.Contains(got, "jitsecret") || !strings.Contains(got, "root") || strings.Contains(got, "runner") || strings.Contains(strings.ToLower(got), "pool") || strings.Contains(got, "LD_") {
+			if got := c.sh(t, `for p in $(`+loop+`); do stat -c %U "$p"; tr '\0' ' ' <"$p/environ"; echo; done | sort -u`); strings.Contains(got, "jitsecret") || !strings.Contains(got, "root") || strings.Contains(got, "runner") || strings.Contains(strings.ToLower(got), "pool") || strings.Contains(got, "LD_") {
 				t.Error("Expected a process of root without the variables of the runner and the pool")
 			}
 			// It waits for the process of the runner. Root in a container cannot read the
