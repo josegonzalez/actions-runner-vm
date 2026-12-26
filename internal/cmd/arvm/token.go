@@ -82,8 +82,9 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
-	s, err := store.New(cfg.Database.Path)
+	s, err := store.NewUnlocked(cfg.Database.Path)
 	if err != nil {
+		cmd.SilenceUsage = true // The error is not about how the command is used
 		return fmt.Errorf("failed to open %s: %w", cfg.Database.Path, err)
 	}
 	defer s.Close()

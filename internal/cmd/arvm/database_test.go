@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -27,6 +28,7 @@ import (
 type databaseTest struct {
 	*testing.T
 	dir, path, backup string
+	links             string // A directory with a link to the database, if there is one
 }
 
 func newDatabaseTest(t *testing.T) *databaseTest {
@@ -211,7 +213,7 @@ func TestDatabase_Root(t *testing.T) {
 		}, "make sure that only root can change", false},
 		"database of another user": {func(dt *databaseTest) map[string][2]int {
 			return map[string][2]int{dt.path: owned}
-		}, "sudo -u '#987654' arvm database ", false},
+		}, "make sure that only root can change {db}. ", false},
 		"-wal file of another user": {func(dt *databaseTest) map[string][2]int {
 			if err := os.WriteFile(dt.path+"-wal", nil, 0o600); err != nil {
 				t.Fatal(err)
@@ -233,6 +235,37 @@ func TestDatabase_Root(t *testing.T) {
 			chmod(t, dt.path, 0o620)
 			return nil
 		}, "can be changed by other users", false},
+		"database that a group can write": {func(dt *databaseTest) map[string][2]int {
+			chmod(t, dt.path, 0o664)
+			return nil
+		}, "{db} can be changed by other users. If the server runs as root, make sure that only root can change {db}. ", false},
+		"directory above with the same owner": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{filepath.Dir(dt.dir): owned, dt.dir: owned, dt.path: owned}
+		}, "with the same arguments: sudo -u '#987654' arvm database ", false},
+		"directory above with another owner": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{filepath.Dir(dt.dir): {user + 1, user}, dt.dir: owned, dt.path: owned}
+		}, "make sure that only root can change {above}. ", false},
+		"database with another owner": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{dt.dir: owned, dt.path: {user + 1, user}}
+		}, "make sure that only root can change {dir}. ", false},
+		"directory with another owner": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{filepath.Dir(dt.dir): owned, dt.path: owned}
+		}, "make sure that only root can change {above}. ", false},
+		"root directory": {func(dt *databaseTest) map[string][2]int {
+			return map[string][2]int{"/": owned}
+		}, "make sure that only root can change /. ", false},
+		"data directory through a link of another user": {func(dt *databaseTest) map[string][2]int {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(dt.dir, filepath.Join(home, "data")); err != nil {
+				t.Fatal(err)
+			}
+			dt.path = filepath.Join(home, "data", "state.db")
+			dt.links = home
+			return map[string][2]int{home: owned}
+		}, "make sure that only root can change {links}. ", false},
 		"link of another user": {func(dt *databaseTest) map[string][2]int {
 			home, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
@@ -266,6 +299,7 @@ func TestDatabase_Root(t *testing.T) {
 			dt.addRunner("new", "b", 0)
 			file, second := dt.path, dt.backup+"2"
 			dt.asRoot(tc.change(dt))
+			want := strings.NewReplacer("{db}", file, "{dir}", dt.dir, "{above}", filepath.Dir(dt.dir), "{links}", dt.links).Replace(tc.want)
 			before := dt.files()
 
 			check := func(command string, err error, refused bool) {
@@ -276,8 +310,11 @@ func TestDatabase_Root(t *testing.T) {
 					}
 					return
 				}
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Errorf("%s: expected %q, got %v", command, tc.want, err)
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: expected %q, got %v", command, want, err)
+				}
+				if err != nil && strings.Contains(err.Error(), "sudo") != strings.Contains(want, "sudo") {
+					t.Errorf("%s: expected a user only if it owns everything, got %v", command, err)
 				}
 				if files := dt.files(); !slices.Equal(files, before) {
 					t.Errorf("%s: expected no new files, got %v", command, files)
@@ -296,6 +333,47 @@ func TestDatabase_Root(t *testing.T) {
 				t.Errorf("Unexpected restored=%v", restored)
 			}
 		})
+	}
+}
+
+func TestUserName(t *testing.T) {
+	saved := lookupUser
+	defer func() { lookupUser = saved }()
+	for name, want := range map[string]string{
+		"arvm":        "arvm",
+		"build-1.x_":  "build-1.x_",
+		"-x":          "'-x'",
+		"first last":  "'first last'",
+		`DOMAIN\it's`: `'DOMAIN\it'\''s'`,
+		"":            "'#7'",
+	} {
+		lookupUser = func(id string) (*user.User, error) {
+			if name == "" {
+				return nil, user.UnknownUserIdError(7)
+			}
+			return &user.User{Username: name}, nil
+		}
+		if got := userName(7); got != want {
+			t.Errorf("Expected %s, got %s", want, got)
+		}
+	}
+}
+
+// The command fails and says why, so that a timer shows it.
+func TestDatabaseBackup_UnknownIndex(t *testing.T) {
+	dt := newDatabaseTest(t)
+	dt.change(func(s *store.Store) {
+		if _, err := s.DB().Exec("CREATE INDEX my_index ON jobs(repository)"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	_, err := dt.run(nil, "backup", dt.backup)
+	if err == nil || !strings.Contains(err.Error(), `failed to back up the database: a backup of `) ||
+		!strings.Contains(err.Error(), `the index "my_index" of its table "jobs"`) || !strings.Contains(err.Error(), `DROP INDEX "my_index";`) {
+		t.Errorf("Expected an error with the index, got %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(dt.backup)); err != nil || len(entries) != 0 {
+		t.Errorf("Expected no file, got %v, %v", entries, err)
 	}
 }
 
@@ -373,7 +451,18 @@ func TestDatabaseRestore(t *testing.T) {
 	if kept == nil {
 		t.Fatalf("Expected the path of the previous database, got %s", out)
 	}
-	dt.mustRun("restore", "--yes", kept[1])
+	if strings.Contains(out, "cannot be restored as it is") {
+		t.Errorf("Expected a copy that can be restored, got %s", out)
+	}
+	dt.change(func(s *store.Store) {
+		if _, err := s.DB().Exec("CREATE INDEX my_index ON jobs(repository)"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	out = dt.mustRun("restore", "--yes", kept[1])
+	if !regexp.MustCompile(`copied to \S+\nIt cannot be restored as it is: .*"my_index".*DROP INDEX "my_index";\n`).MatchString(out) {
+		t.Errorf("Expected a note about the unknown index in the copy, got %s", out)
+	}
 	if names := dt.runnerNames(); len(names) != 2 {
 		t.Errorf("Expected both runners again, got %v", names)
 	}

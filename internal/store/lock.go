@@ -114,6 +114,16 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 	return s, nil
 }
 
+// NewUnlocked opens the database at path like New, for a command that may run next
+// to a server. Like NewLocked, it does not create a database if a restore may not
+// have finished.
+func NewUnlocked(path string) (*Store, error) {
+	if err := checkInterruptedRestore(path); err != nil {
+		return nil, err
+	}
+	return New(path)
+}
+
 // openLockFile opens a lock file for reading, which is enough to lock it. That
 // way, a file that another user created can be locked too. It creates a missing
 // file with mode 0644, whatever the umask.

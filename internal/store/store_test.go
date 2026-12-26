@@ -588,6 +588,7 @@ func TestNewLocked_JobsWithoutRunner(t *testing.T) {
 	}
 	// Commands that run next to the server change nothing
 	check(func() (*Store, error) { return New(path) }, "in_progress", "in_progress", "completed", "queued")
+	check(func() (*Store, error) { return NewUnlocked(path) }, "in_progress", "in_progress", "completed", "queued")
 	check(func() (*Store, error) { return NewLocked(path, logging.New("fatal")) }, "unknown", "in_progress", "completed", "queued")
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -276,6 +277,9 @@ func TestRestore(t *testing.T) {
 			}
 			rt.wantNoTemporary()
 			rt.wantKept(c, result)
+			if result.CopyRefused != nil {
+				t.Errorf("Expected a copy that can be restored, got %v", result.CopyRefused)
+			}
 			rt.wantRestored()
 		})
 	}
@@ -383,7 +387,8 @@ func TestKilledRestore(t *testing.T) {
 	step = func(string) error {
 		if n++; n > at {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
-			select {}
+			// The signal can take a moment. Go would end a process that waits forever
+			time.Sleep(time.Minute)
 		}
 		return nil
 	}
@@ -532,24 +537,42 @@ func TestRestore_RefusedBackup(t *testing.T) {
 		}, "malformed"},
 		"new column":  {exec("ALTER TABLE jobs ADD COLUMN \"a\u202e\x1b[31m\" TEXT"), `the column "a\u202e\x1b[31m" of its table "jobs"`},
 		"new table":   {exec("CREATE TABLE other (id INTEGER)"), `its table "other"`},
-		"new trigger": {exec("CREATE TRIGGER t AFTER INSERT ON jobs BEGIN DELETE FROM runners; END"), `its table "t"`},
+		"new trigger": {exec("CREATE TRIGGER t AFTER INSERT ON jobs BEGIN DELETE FROM runners; END"), `its trigger "t"`},
 		"generated column": {
-			exec("ALTER TABLE jobs ADD COLUMN extra AS (id + 1)"), `the column "extra (generated)"`,
+			exec("ALTER TABLE jobs ADD COLUMN extra AS (id + 1)"), `the computed column "extra"`,
 		},
 		"view instead of a table": {
 			exec("ALTER TABLE jobs RENAME TO j", "CREATE VIEW jobs AS SELECT * FROM j"), "",
 		},
 		"view": {
-			exec("DROP TABLE events", "CREATE VIEW events AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i AS id FROM n"), `its "events" is not a table`,
+			exec("DROP TABLE events", "CREATE VIEW events AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i AS id FROM n"), `its view "events"`,
 		},
 		"required view": {
 			exec("DROP TABLE runners", "CREATE VIEW runners AS SELECT 1 AS id"), `no table "runners"`,
 		},
 		"virtual table": {
-			exec("DROP TABLE settings", "CREATE VIRTUAL TABLE settings USING rtree(id, a, b)"), "",
+			exec("DROP TABLE settings", "CREATE VIRTUAL TABLE settings USING rtree(id, a, b)"), `its virtual table "settings"`,
 		},
-		"new index":     {exec("CREATE INDEX other ON jobs(pool_id)"), `the index "other" of its table "jobs"`},
-		"changed index": {exec("DROP INDEX idx_jobs_status", "CREATE INDEX idx_jobs_status ON jobs(status, id)"), `the index "idx_jobs_status"`},
+		"trigger with the name of a table, before it": {
+			exec(
+				"CREATE TRIGGER settings AFTER INSERT ON jobs BEGIN DELETE FROM runners; END",
+				"CREATE TABLE s AS SELECT * FROM settings", "DROP TABLE settings", "DROP TABLE s",
+				"CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at DATETIME NOT NULL)",
+			), `its trigger "settings"`,
+		},
+		"trigger with a name of SQLite": {
+			exec(
+				"CREATE TRIGGER t AFTER INSERT ON jobs BEGIN DELETE FROM runners; END", "PRAGMA writable_schema=ON",
+				"UPDATE sqlite_master SET name = 'sqlite_t', sql = replace(sql, 'TRIGGER t', 'TRIGGER sqlite_t') WHERE type = 'trigger'",
+			), `its trigger "sqlite_t"`,
+		},
+		"token ID that is no UUID":     {exec(insertToken("'admin'")), `the ID "admin" of one of its API tokens is not a UUID`},
+		"token ID in capitals":         {exec(insertToken("upper('" + tokenID + "')")), "is not a UUID"},
+		"token ID that is not text":    {exec(insertToken("CAST('" + tokenID + "' AS BLOB)")), "is not a UUID"},
+		"token without an ID":          {exec(insertToken("NULL")), "the ID NULL of one"},
+		"token ID that is not visible": {exec(insertToken("'a' || char(27)")), "is not a UUID"},
+		"new index":                    {exec("CREATE INDEX other ON jobs(pool_id)"), `the index "other" of its table "jobs"`},
+		"changed index":                {exec("DROP INDEX idx_jobs_status", "CREATE INDEX idx_jobs_status ON jobs(status, id)"), `the index "idx_jobs_status"`},
 		"index with an expression": {
 			exec("DROP INDEX idx_jobs_status", "CREATE INDEX idx_jobs_status ON jobs(abs(status))"), `the index "idx_jobs_status"`,
 		},
@@ -591,6 +614,13 @@ func TestRestore_RefusedBackup(t *testing.T) {
 	})
 }
 
+const tokenID = "0b9d6f0e-3c0b-4a55-9d0a-6f1c1f3f7a11"
+
+// insertToken returns a query that adds a token whose ID is an SQL expression.
+func insertToken(id string) string {
+	return "INSERT INTO api_tokens (id, name, token_hash, scopes, created_at) VALUES (" + id + ", 'ci', 'hash', 'read', '2026-01-01 00:00:00')"
+}
+
 // newSQLite creates a database that is not from arvm.
 func newSQLite(t *testing.T, path string) {
 	t.Helper()
@@ -610,9 +640,295 @@ func TestRestore_OlderBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.close()
-	if schema, err := c.schema(t.Context()); err != nil || !slices.Contains(schema["jobs"].columns, "provider") || schema["settings"] == nil || len(schema["events"].indexes) != 2 {
+	if schema, err := c.schema(t.Context()); err != nil || !slices.Contains(schema["jobs"].columns, column{name: "provider"}) || schema["settings"] == nil || len(schema["events"].indexes) != 2 {
 		t.Errorf("Expected the start to add what is missing, got %v, %v", schema, err)
 	}
+}
+
+// firstSchema has the tables of the first version of arvm.
+const firstSchema = `
+CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE runners (
+	id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, pool_id TEXT NOT NULL, backend_type TEXT NOT NULL,
+	instance_id TEXT, github_runner_id INTEGER, jit_config TEXT, state TEXT NOT NULL DEFAULT 'pending',
+	current_job_id INTEGER, error_message TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, started_at DATETIME, registered_at DATETIME,
+	busy_at DATETIME, completed_at DATETIME
+);
+CREATE INDEX idx_runners_pool ON runners(pool_id);
+CREATE INDEX idx_runners_state ON runners(state);
+CREATE TABLE jobs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, github_job_id INTEGER NOT NULL, github_run_id INTEGER, runner_id TEXT,
+	pool_id TEXT NOT NULL, repository TEXT, workflow_name TEXT, job_name TEXT, labels TEXT,
+	status TEXT NOT NULL DEFAULT 'queued', queued_at DATETIME DEFAULT CURRENT_TIMESTAMP, assigned_at DATETIME,
+	started_at DATETIME, completed_at DATETIME, result TEXT, FOREIGN KEY (runner_id) REFERENCES runners(id)
+);
+CREATE INDEX idx_jobs_github_job ON jobs(github_job_id);
+CREATE INDEX idx_jobs_runner ON jobs(runner_id);
+CREATE INDEX idx_jobs_status ON jobs(status);
+CREATE TABLE pools (
+	name TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, current_runners INTEGER DEFAULT 0,
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE runner_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, runner_id TEXT NOT NULL, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+	level TEXT, message TEXT, FOREIGN KEY (runner_id) REFERENCES runners(id)
+);
+CREATE INDEX idx_runner_logs_runner ON runner_logs(runner_id);
+CREATE TABLE events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, event_type TEXT NOT NULL,
+	entity_type TEXT, entity_id TEXT, data TEXT, actor TEXT
+);
+CREATE INDEX idx_events_type ON events(event_type);
+CREATE INDEX idx_events_entity ON events(entity_type, entity_id);
+CREATE TABLE api_tokens (
+	id TEXT PRIMARY KEY, name TEXT, token_hash TEXT NOT NULL UNIQUE, scopes TEXT,
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, last_used_at DATETIME, expires_at DATETIME, revoked INTEGER DEFAULT 0
+);
+`
+
+// Databases of all earlier versions can be backed up as they are and restored,
+// also with the tables of SQLite itself.
+func TestBackup_EarlierVersions(t *testing.T) {
+	queries := []string{firstSchema, "INSERT INTO events (event_type) VALUES ('restored')", insertToken("'" + tokenID + "'")}
+	for _, version := range []struct {
+		name  string
+		added []string // Since the version before
+	}{
+		{"first commit", nil},
+		{"with statistics", []string{"ANALYZE"}},
+		{"v0.1.0", []string{"ALTER TABLE runner_logs ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0"}},
+		{"providers", []string{
+			"ALTER TABLE runners ADD COLUMN provider TEXT NOT NULL DEFAULT 'github'",
+			"ALTER TABLE jobs ADD COLUMN provider TEXT NOT NULL DEFAULT 'github'",
+		}},
+		{"settings", []string{"CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at DATETIME NOT NULL)"}},
+		{"disabled runners", []string{"ALTER TABLE runners ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0"}},
+	} {
+		queries = append(queries, version.added...)
+		t.Run(version.name, func(t *testing.T) {
+			rt := newRestoreTest(t, restoreCases[0])
+			source := filepath.Join(t.TempDir(), "source.db")
+			writeTestFile(t, source, nil)
+			execDatabase(t, source, queries...)
+			rt.backup += "2"
+			if contents, _, err := Backup(t.Context(), source, rt.backup); err != nil || contents.ValidTokens != 1 {
+				t.Fatalf("Expected a backup with a token, got %+v, %v", contents, err)
+			}
+			if _, err := rt.restore(t.Context(), RestoreOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			rt.wantRestored()
+		})
+	}
+}
+
+// A backup that could not be restored is refused, and works after the advice in
+// the error was followed.
+func TestBackup_Unknown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change, want, advice string
+	}{
+		"index":                     {"CREATE INDEX \"my index\" ON jobs(repository)", `the index "my index" of its table "jobs"`, ""},
+		"table with a space":        {"CREATE TABLE \"my notes\" (text TEXT)", `its table "my notes"`, ""},
+		"name with a dot":           {"CREATE TABLE \"main.jobs\" (text TEXT)", `its table "main.jobs"`, ""},
+		"name with a comment":       {"CREATE TABLE \"jobs--x\" (text TEXT)", `its table "jobs--x"`, ""},
+		"changed index":             {"DROP INDEX idx_jobs_status; CREATE INDEX idx_jobs_status ON jobs(status, id)", `the index "idx_jobs_status"`, `DROP INDEX "idx_jobs_status";`},
+		"table":                     {"CREATE TABLE notes (text TEXT); CREATE INDEX n ON notes(text)", `its table "notes"`, `DROP TABLE "notes";`},
+		"column":                    {"ALTER TABLE jobs ADD COLUMN note TEXT", `the column "note" of its table "jobs"`, `ALTER TABLE "jobs" DROP COLUMN "note";`},
+		"computed":                  {"ALTER TABLE jobs ADD COLUMN note AS (id + 1)", `the computed column "note"`, `ALTER TABLE "jobs" DROP COLUMN "note";`},
+		"trigger":                   {"CREATE TRIGGER jobs AFTER INSERT ON jobs BEGIN DELETE FROM events; END", `its trigger "jobs"`, `DROP TRIGGER "jobs";`},
+		"view":                      {"CREATE VIEW v AS SELECT * FROM jobs", `its view "v"`, `DROP VIEW "v";`},
+		"virtual table":             {"CREATE VIRTUAL TABLE a_search USING rtree(id, a, b)", `its virtual table "a_search"`, `DROP TABLE "a_search";`},
+		"token ID":                  {insertToken("'admin'"), `the ID "admin" of one of its API tokens is not a UUID`, `DELETE FROM api_tokens WHERE id IS CAST(X'61646D696E' AS TEXT);`},
+		"token ID that is not text": {insertToken("X'61'"), `the ID X'61' of`, `DELETE FROM api_tokens WHERE id IS X'61';`},
+		"token ID that starts with that of another token": {
+			insertToken("'"+tokenID+"'") + ";" + strings.Replace(insertToken("'"+tokenID+"' || char(0) || 'x'"), "'hash'", "'other'", 1),
+			`the ID "` + tokenID + `\x00x" of one of its API tokens is not a UUID`,
+			"DELETE FROM api_tokens WHERE id IS CAST(X'" + fmt.Sprintf("%X", tokenID+"\x00x") + "' AS TEXT);",
+		},
+		"token ID with quotes": {insertToken("'it''s'"), `the ID "it's" of`, `DELETE FROM api_tokens WHERE id IS CAST(X'69742773' AS TEXT);`},
+		"column with the name of a computed one": {
+			"ALTER TABLE api_tokens ADD COLUMN \"expires_at (generated)\" TEXT", `the column "expires_at (generated)" of its table "api_tokens"`, "",
+		},
+		"name with quotes": {"CREATE INDEX \"a\"\"; b\" ON jobs(repository)", `the index "a\"; b"`, ""},
+		"no token ID":      {insertToken("NULL"), `the ID NULL`, `DELETE FROM api_tokens WHERE id IS NULL;`},
+		"hidden name":      {"CREATE TABLE \"a\x1b\" (text TEXT)", `its table "a\x1b"`, ""},
+		"unique columns":   {"DROP TABLE pools; CREATE TABLE pools (name TEXT PRIMARY KEY, enabled INTEGER UNIQUE)", `the index "sqlite_autoindex_pools_2"`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path, target := filepath.Join(dir, "state.db"), filepath.Join(dir, "backup")
+			newDatabase(t, path, "restored")
+			execDatabase(t, path, tc.change)
+			_, _, err := Backup(t.Context(), path, target)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), path) {
+				t.Fatalf("Expected an error with %q, got %v", tc.want, err)
+			}
+			wantFiles(t, dir, "state.db")
+			_, advice, found := strings.Cut(err.Error(), "and enter this at its prompt: ")
+			if advice != tc.advice || found != (tc.advice != "") {
+				t.Fatalf("Expected the advice %q, got %v", tc.advice, err)
+			}
+			if !found {
+				if says := strings.Contains(err.Error(), "remove it with sqlite3"); says == (name == "unique columns") {
+					t.Errorf("Unexpected advice in %v", err)
+				}
+				return
+			}
+
+			execDatabase(t, path, advice)
+			rt := newRestoreTest(t, restoreCases[0])
+			rt.backup = target
+			if _, _, err := Backup(t.Context(), path, target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.restore(t.Context(), RestoreOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			rt.wantRestored()
+		})
+	}
+}
+
+// contentsOf returns the entries of the schema and the IDs of the tokens.
+func contentsOf(t *testing.T, path string) (entries []string) {
+	t.Helper()
+	c, err := openConn(t.Context(), path, "mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	err = c.each(t.Context(), "SELECT type || ' ' || name || ' ' || COALESCE(sql, '') FROM sqlite_master UNION ALL SELECT 'token ' || quote(id) FROM api_tokens", nil, func(rows *sql.Rows) error {
+		var entry string
+		err := rows.Scan(&entry)
+		entries = append(entries, entry)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+// The statements work at the prompt of the sqlite3 program. As an argument in a
+// shell, which can change their quotes, they remove the same or nothing.
+func TestBackup_StatementInSQLite(t *testing.T) {
+	program, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 is not installed")
+	}
+	for name, change := range map[string]string{
+		"index":           "CREATE INDEX n ON jobs(repository)",
+		"table":           "CREATE TABLE notes (text TEXT)",
+		"column":          "ALTER TABLE jobs ADD COLUMN note TEXT",
+		"trigger":         "CREATE TRIGGER jobs AFTER INSERT ON jobs BEGIN DELETE FROM events; END",
+		"view":            "CREATE VIEW v AS SELECT * FROM jobs",
+		"token":           insertToken("'id'"),
+		"token of digits": insertToken("'11'"),
+		"token of bytes":  insertToken("X'6964'"),
+		"no token ID":     insertToken("NULL"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.db")
+			newDatabase(t, path, "restored")
+			execDatabase(t, path, strings.Replace(insertToken("'"+tokenID+"'"), "'hash'", "'other'", 1), change)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := contentsOf(t, path)
+			_, _, err = Backup(t.Context(), path, path+".backup")
+			if err == nil {
+				t.Fatal("Expected an error")
+			}
+			_, statement, _ := strings.Cut(err.Error(), "and enter this at its prompt: ")
+
+			// Without the end of a statement, the next line would belong to it
+			prompt := exec.Command(program, "-init", os.DevNull, "-interactive", path)
+			prompt.Stdin = strings.NewReader(statement + "\n.quit\n")
+			if out, err := prompt.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v, %s", statement, err, out)
+			}
+			after := contentsOf(t, path)
+			if _, _, err := Backup(t.Context(), path, path+".backup"); err != nil {
+				t.Errorf("Expected %s to work at the prompt, got %v", statement, err)
+			}
+
+			for _, quote := range []string{"'", `"`} {
+				writeTestFile(t, path, data)
+				// It can fail
+				_ = exec.Command("sh", "-c", program+" -init /dev/null "+`"$0" `+quote+statement+quote, path).Run()
+				if got := contentsOf(t, path); !slices.Equal(got, before) && !slices.Equal(got, after) {
+					t.Errorf("Expected %s in %s to remove the same or nothing, got %q", statement, quote, got)
+				}
+			}
+		})
+	}
+}
+
+func TestHarmless(t *testing.T) {
+	for _, text := range []string{"a", "a_b1", "é"} {
+		if !harmless(text) {
+			t.Errorf("Expected %q to be harmless", text)
+		}
+	}
+	// Quotes in a statement can end those around it, so characters of a shell and of
+	// SQL matter too
+	for _, c := range " -.$`\\!'\";&|<>()*?~#{}[]\n\x00\x1b\u202e\ufffd" {
+		if text := "a" + string(c) + "b"; harmless(text) {
+			t.Errorf("Expected %q not to be harmless", text)
+		}
+	}
+	if harmless("") {
+		t.Error("Expected an empty name not to be harmless")
+	}
+}
+
+// Without hard links, files are renamed, but never over another one.
+func TestRestore_NoHardLinks(t *testing.T) {
+	saved := hardLink
+	defer func() { hardLink = saved }()
+	for _, code := range []syscall.Errno{syscall.EPERM, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS} {
+		hardLink = func(from, to string) error { return &os.LinkError{Op: "link", Old: from, New: to, Err: code} }
+		for _, c := range []restoreCase{restoreCases[4], restoreCases[6]} {
+			t.Run(code.Error()+", "+c.name, func(t *testing.T) {
+				rt := newRestoreTest(t, c)
+				failStep(t, "replace")
+				if _, err := rt.restore(t.Context(), RestoreOptions{}); !errors.Is(err, errStep) {
+					t.Errorf("Expected the error of the step, got %v", err)
+				}
+				rt.wantUnchanged(c)
+
+				onStep(t, "replace", func() { writeTestFile(t, rt.path, []byte("new")) })
+				if _, err := rt.restore(t.Context(), RestoreOptions{}); err == nil || !strings.Contains(err.Error(), "another process created") {
+					t.Errorf("Expected an error, got %v", err)
+				}
+				if data, err := os.ReadFile(rt.path); err != nil || string(data) != "new" {
+					t.Errorf("Expected the new file to stay, got %q, %v", data, err)
+				}
+
+				rt = newRestoreTest(t, c)
+				failStep(t, "")
+				result, err := rt.restore(t.Context(), RestoreOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt.wantNoTemporary()
+				rt.wantKept(c, result)
+				rt.wantRestored()
+			})
+		}
+	}
+
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "from"), filepath.Join(dir, "to")
+	writeTestFile(t, from, []byte("from"))
+	writeTestFile(t, to, []byte("to"))
+	if err := renameNew(from, to); !errors.Is(err, os.ErrExist) {
+		t.Errorf("Expected ErrExist, got %v", err)
+	}
+	wantFiles(t, dir, "from", "to")
 }
 
 func TestRestore_NotConfirmed(t *testing.T) {
@@ -788,6 +1104,9 @@ func TestRestore_HotJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt.wantKept(c, result)
+	if result.CopyRefused == nil || !strings.Contains(result.CopyRefused.Error(), `its table "big"`) {
+		t.Errorf("Expected the unknown table of the copy, got %v", result.CopyRefused)
+	}
 	rt.wantRestored()
 }
 
@@ -954,6 +1273,7 @@ func TestNewLocked_InterruptedRestore(t *testing.T) {
 	for name, refused := range map[string]bool{
 		"state.db.before-restore-20260101T000000Z": true,
 		"state.db.restore-123":                     true,
+		"state.db.restore-\x1b[31m\u202e":          true,
 		"state.db.lock":                            false,
 		"other.db.restore-123":                     false,
 	} {
@@ -970,7 +1290,7 @@ func TestNewLocked_InterruptedRestore(t *testing.T) {
 			}
 			continue
 		}
-		if err == nil || !strings.Contains(err.Error(), left) || !strings.Contains(err.Error(), "arvm database restore") {
+		if err == nil || !strings.Contains(err.Error(), strconv.Quote(left)) || !strings.Contains(err.Error(), "arvm database restore") {
 			t.Errorf("%s: expected an error, got %v", name, err)
 		}
 		if missing(path) != nil {

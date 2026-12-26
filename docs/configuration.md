@@ -358,11 +358,19 @@ sudo -u arvm arvm database backup --config /etc/arvm/config.yaml /var/backups/ar
 
 Keep the backup private. It has the hashes of the tokens and the logs of runners.
 
-If the server runs as root, as [Firecracker needs it](firecracker.md#running-under-systemd), run the commands as root too, without `-u arvm`. They only work if no other user can change the directories of the database and of the backup, so give both to root first:
+If the server runs as root, as [Firecracker needs it](firecracker.md#running-under-systemd), run the commands as root too, without `-u arvm`. They only work if no other user can change the directories of the database and of the backup, so give both to root first. Before that, look for links:
+
+```bash
+sudo find /var/lib/arvm /var/backups/arvm -type l
+```
+
+`chown -R` does not change what a link leads to, so give that to root too if arvm uses it. Then change the owner:
 
 ```bash
 sudo chown -R root:root /var/lib/arvm /var/backups/arvm
 ```
+
+arvm checks the owner and the mode of files and directories, but not the access lists of macOS, which can let other users change them too. `ls -le` shows them.
 
 The backup only has the database. Also save these files, if you use them:
 
@@ -409,6 +417,15 @@ sudo systemctl enable --now arvm-backup.timer
 sudo systemctl start arvm-backup.service
 ```
 
+If a backup fails, the service fails too, and its log says why. Nobody is told about it, so look at both from time to time, or add an `OnFailure=` unit to the service that tells you:
+
+```bash
+systemctl status arvm-backup.service
+sudo journalctl -u arvm-backup.service
+```
+
+For example, a backup fails if someone added [an index or a table](command-reference.md#back-up-and-restore-the-database) to the database that arvm does not know.
+
 arvm does not delete old backups. Copy them to another machine too, so that they survive the loss of this one.
 
 ### Restore
@@ -424,8 +441,10 @@ sudo -u arvm arvm token list --config /etc/arvm/config.yaml
 Check the list of tokens before you start the server, since tokens that were revoked after the backup work again. To revoke one again while the server is stopped, use its ID:
 
 ```bash
-sudo -u arvm sqlite3 /var/lib/arvm/state.db "UPDATE api_tokens SET revoked = 1 WHERE id = '<token-id>'"
+sudo -u arvm sqlite3 /var/lib/arvm/state.db "UPDATE api_tokens SET revoked = 1 WHERE id = '<token-id>'; SELECT changes();"
 ```
+
+It prints the number of tokens that it changed, which must be `1`. With `0`, no token has this ID, and nothing was revoked.
 
 Then start the server:
 
@@ -442,7 +461,7 @@ Afterwards, the server has the state of the backup:
 - **Jobs** since the backup are missing in the history.
 - **The GitHub server** is that of the backup. If `github.api_url` has changed since then and the backup has runners, arvm does not start, see [Changing the server](#changing-the-server).
 
-If the restore is killed or the power fails, the database is either the old or the restored one, and you can run the command again. There is one exception: if the old database was damaged or missing, `state.db` may be missing. arvm then does not start until you restore a backup, as long as it finds the files of the restore next to it.
+If the restore is killed or the power fails, the database is either the old or the restored one, and you can run the command again. There is one exception: if the old database was damaged or missing, `state.db` may be missing. arvm then does not start until you restore a backup, as long as it finds the files of the restore next to it. `arvm token create` does not create a new database then either.
 
 A killed command can leave files such as `state.db.restore-1234`, or files with `.tmp-1234` in their name, which you can delete once `state.db` is there again. A killed backup also leaves an empty file with the name of the backup, which `restore` refuses.
 

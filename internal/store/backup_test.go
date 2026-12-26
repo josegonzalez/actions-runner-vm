@@ -177,7 +177,7 @@ func TestBackup_KeepsSchema(t *testing.T) {
 			t.Fatal(err)
 		}
 		schema, err := c.schema(t.Context())
-		if err != nil || schema["runner_logs"] == nil || slices.Contains(schema["runner_logs"].columns, "skipped") {
+		if err != nil || schema["runner_logs"] == nil || slices.Contains(schema["runner_logs"].columns, column{name: "skipped"}) {
 			t.Errorf("Expected the old columns in %s, got %v, %v", file, schema, err)
 		}
 		c.close()

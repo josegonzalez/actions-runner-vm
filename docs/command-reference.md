@@ -61,18 +61,20 @@ arvm database backup --config config.yaml backup.db
 
 The backup is complete and checked once the command succeeds. It prints the path, the size, and the number of runners, jobs and tokens. An existing file is never overwritten, not even an empty one. Only the user that ran the command can read the file.
 
+The command makes the same checks as `restore`, so that you can restore what it wrote. It fails with exit code 1 and writes no file if the database has something that this version of arvm does not know, such as an index that was added by hand, or a token whose ID is not a UUID. The error names it, and has the SQL statement that removes it, unless a name has other characters than letters, digits and underscores. Stop the server, open the database or a copy of it with `sqlite3`, and enter the statement at its prompt, not in a shell. `DROP TABLE` also deletes what is in the table. If the database is from a newer version of arvm, use that version instead.
+
 ```bash
 arvm database restore --config config.yaml backup.db
 ```
 
 Before the question, the command checks the backup. It shows the newest time in it and how many revoked tokens work again, and lists the runners that arvm will not know or will delete. [Restore](configuration.md#restore) says what to do about them. Only `y` or `yes` restores it. Without a terminal, for example in a script, nothing changes unless you add `--yes`. The exit code is 0 if you answer no, and 1 after an error.
 
-- The current database is kept as a file next to it, such as `state.db.before-restore-20261225T100000Z`, which you can restore too. arvm never deletes it. If the current database is damaged, its files are renamed instead.
+- The current database is kept as a file next to it, such as `state.db.before-restore-20261225T100000Z`, which you can restore too. If it has something that must be removed first, the command says so. arvm never deletes it. If the current database is damaged, its files are renamed instead.
 - If the command fails or you press Ctrl-C, the current database stays in place with all of its changes.
 - A backup from an older version of arvm is updated at the next start. One from a newer version is refused.
 - The command fails if a server or another process uses the database, or if the file system does not support locks.
 
-Run both commands as the user that runs the server. Root must not run them on the directory of another user, so they refuse to, and say which user to use instead. That also applies if other users can write to the database, its directory or one above it, including directories such as `/tmp`, and to the directory of a new backup. If the server itself [runs as root](configuration.md#backup), the directory must belong to root.
+Run both commands as the user that runs the server. Root must not run them on the directory of another user, so they refuse to, and name the file or directory. If its owner also has the database, they say how to run the command as that user. They also refuse if other users can write to the database, its directory or one above it, including directories such as `/tmp`, and to the directory of a new backup. If the server itself [runs as root](configuration.md#backup), the directory must belong to root.
 
 ## arvmctl
 

@@ -1,7 +1,6 @@
 package arvm
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +10,9 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -207,6 +208,9 @@ func restoreDatabase(cmd *cobra.Command, backup string) error {
 	// These stay after an error too
 	if result.Copy != "" {
 		fmt.Fprintf(out, "\nThe previous database was copied to %s\n", cleanText(result.Copy))
+		if result.CopyRefused != nil {
+			fmt.Fprintf(out, "It cannot be restored as it is: %s\n", cleanText(result.CopyRefused.Error()))
+		}
 	}
 	if result.Restored && len(result.Moved) > 0 {
 		fmt.Fprintln(out, "\nThe previous database was damaged or missing. What was left of it is now at:")
@@ -310,13 +314,24 @@ func (e *foreignError) Error() string {
 	return fmt.Sprintf("%s belongs to %s", e.path, userName(e.uid))
 }
 
-// userName returns the name of a user, as sudo -u accepts it.
+// lookupUser finds a user by ID. Tests replace it.
+var lookupUser = user.LookupId
+
+// userName returns the name of a user, as sudo -u accepts it in a shell.
 func userName(uid int) string {
 	id := strconv.Itoa(uid)
-	if u, err := user.LookupId(id); err == nil {
-		return u.Username
+	if u, err := lookupUser(id); err == nil {
+		return shellQuote(u.Username)
 	}
-	return "'#" + id + "'"
+	return shellQuote("#" + id)
+}
+
+// shellQuote quotes a text for a POSIX shell, if it needs that.
+func shellQuote(s string) string {
+	if regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`).MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // rootOnly returns a foreignError if a user other than root can change a file. A
@@ -359,21 +374,33 @@ func (o dbOwnership) databaseFile(cmd *cobra.Command, path string) (string, erro
 		return file, err
 	}
 
-	// The error says who should run the command instead
-	uid, dir := foreign.uid, ""
-	if file, err = store.DatabaseFile(path, nil); err == nil {
-		dir = filepath.Dir(file)
-		for _, path := range []string{dir, file} {
-			if info, err := os.Lstat(path); err == nil {
-				uid, _, _ = o.owner(path, info)
-			}
+	const refused = "root does not use a database that another user can change, and %w. "
+	if o.ownsDatabase(foreign, path) {
+		return "", fmt.Errorf(refused+"Run this as the user of the server, with the same arguments: sudo -u %s %s", foreign, userName(foreign.uid), cmd.CommandPath())
+	}
+	return "", fmt.Errorf(refused+"If the server runs as root, make sure that only root can change %s. Otherwise, run this command as the user of the server", foreign, foreign.path)
+}
+
+// ownsDatabase reports whether the owner of what was refused also owns the database
+// and its directory, so that it is likely the user of the server.
+func (o dbOwnership) ownsDatabase(refused *foreignError, path string) bool {
+	if refused.uid == 0 {
+		return false
+	}
+	file, err := store.DatabaseFile(path, nil)
+	if err != nil {
+		return false
+	}
+	for _, path := range []string{filepath.Dir(file), file} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return false
+		}
+		if uid, _, ok := o.owner(path, info); !ok || uid != refused.uid {
+			return false
 		}
 	}
-	const refused = "root does not use a database that another user can change, and %w"
-	if uid == 0 {
-		return "", fmt.Errorf(refused+". If the server runs as root, make sure that only root can change %s and the directories above it", foreign, cmp.Or(dir, path))
-	}
-	return "", fmt.Errorf(refused+". Run this as the user of the server: sudo -u %s %s", foreign, userName(uid), cmd.CommandPath())
+	return true
 }
 
 // backupFile returns the path of a new backup. For root, it has no links, and it is
