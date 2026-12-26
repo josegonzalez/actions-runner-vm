@@ -971,8 +971,12 @@ func TestDenied_Hints(t *testing.T) {
 // change of its files.
 func TestDatabase_Paused(t *testing.T) {
 	s := newSetup(t)
+	s.pools += "  - {name: p2, backend: local, labels: [linux], enabled: false, instance: {image: x}}\n" +
+		"  - {name: p3, backend: local, labels: [linux], instance: {image: x}}\n"
 	db, _ := s.database(s.server(), 0)
 	if err := errors.Join(
+		db.UpsertPoolState(&store.PoolState{Name: "p2", Enabled: true}),
+		db.UpsertPoolState(&store.PoolState{Name: "p3", Enabled: true}),
 		db.SetSetting(store.SettingPausedSince, "2026-01-02T03:04:05Z"),
 		db.UpsertPoolState(&store.PoolState{Name: "p1"}),
 		db.UpsertPoolState(&store.PoolState{Name: "gone"}),
@@ -989,11 +993,16 @@ func TestDatabase_Paused(t *testing.T) {
 		for _, l := range o.find("database") {
 			got = append(got, l.status+" "+l.fix)
 		}
-		if want := []string{"ok ", "warning Run: arvmctl resume", "warning Run: arvmctl pool enable p1"}; !slices.Equal(got, want) {
+		if want := []string{"ok ", "warning Run: arvmctl resume", "warning Run: arvmctl pool enable p1", "warning Run: arvmctl pool disable p2"}; !slices.Equal(got, want) {
 			t.Errorf("Expected %q, got %q in:\n%s", want, got, o.text)
 		}
 		if !strings.Contains(o.text, "paused since 2026-01-02T03:04:05Z") {
 			t.Errorf("Expected the time of the pause, got:\n%s", o.text)
+		}
+		for _, want := range []string{"the pool p1 is disabled by a command, so it gets no runners", "the pool p2 is enabled by a command, so it gets runners"} {
+			if !strings.Contains(o.text, want) {
+				t.Errorf("Expected %q, got:\n%s", want, o.text)
+			}
 		}
 	}
 	check()
@@ -1001,4 +1010,16 @@ func TestDatabase_Paused(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
+}
+
+// Only an edited database has no time.
+func TestDatabase_PausedWithoutTime(t *testing.T) {
+	s := newSetup(t)
+	db, _ := s.database(s.server(), 0)
+	if err := db.SetSetting(store.SettingPausedSince, ""); err != nil {
+		t.Fatal(err)
+	}
+	if found := s.run().find("database"); len(found) != 2 || found[1].text != "arvm is paused, so it creates no runners" {
+		t.Errorf("Expected a pause without a time, got %+v", found)
+	}
 }

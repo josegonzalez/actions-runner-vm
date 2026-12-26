@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -434,4 +435,25 @@ func TestDiscardRegistration_HasJob(t *testing.T) {
 	if id() != 0 {
 		t.Error("Expected no registration")
 	}
+}
+
+// The loop also repeats the warning about a pause.
+func TestDrain_RemindsOfPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tt := newTracked(t)
+		tt.m.drainInterval = time.Hour
+		tt.usePools("a") // Uses the log of the test
+		tt.must(tt.m.poolMgr.Pause())
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { tt.m.drainLoop(ctx); close(done) }()
+		for day := 1; day <= 2; day++ {
+			if n := strings.Count(tt.log.String(), "arvm is paused"); n != day {
+				t.Errorf("Expected %d warnings on day %d, got %d", day, day, n)
+			}
+			time.Sleep(24*time.Hour + time.Minute)
+		}
+		cancel()
+		<-done
+	})
 }

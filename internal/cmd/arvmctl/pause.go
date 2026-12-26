@@ -62,7 +62,7 @@ func runPause(cmd *cobra.Command, args []string) error {
 	w := drainWait{client: c, out: out, interval: 2 * time.Second, stuckAfter: time.Minute, giveUpAfter: time.Minute}
 	err := w.run(ctx)
 	if ctx.Err() != nil {
-		err = errors.New("stopped waiting, but arvm stays paused")
+		err = errors.New("stopped waiting, but this did not end the pause")
 	}
 	return errors.Join(err, out.Close())
 }
@@ -97,7 +97,7 @@ func (w drainWait) run(ctx context.Context) error {
 				failing = time.Now()
 			}
 			if isRefusal(err) || time.Since(failing) >= w.giveUpAfter {
-				return fmt.Errorf("%w. arvm stays paused, so you can run the command again", err)
+				return fmt.Errorf("%w. This did not end the pause, and you can run the command again", err)
 			}
 			if err := w.sleep(ctx); err != nil {
 				return err

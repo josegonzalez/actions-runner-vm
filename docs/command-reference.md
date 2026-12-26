@@ -73,7 +73,7 @@ Run it as the user that runs the server and with the same `PATH`, since the chec
 - As root, it does not open a database that another user can change. The line then says which user to run it as.
 - It does not look at access control lists. If you use them, check who can change the paths in a command before you run it with `sudo`.
 - With a `gitea` section, it lists the runners of `gitea.scope` with the token. It cannot tell whether the token may also create runners.
-- If arvm is [paused](#pause), or a [pool](#pools) was disabled with `arvmctl`, it shows a `warning`.
+- If arvm is [paused](#pause), a [pool](#pools) was disabled with `arvmctl`, or enabled although its setting is `false`, it shows a `warning`.
 - On a Mac where [jobs may be able to reach the API](http-api.md#jobs-on-a-mac), a line `API access` names their backends. It is a `warning` if `api.auth.mode` lets them use the API without a token.
 - Each check takes at most 10 seconds, and is a problem after that.
 - A port for the API that is in use is not reported, since that is normal while the server runs. Neither is a database that a running server has locked.
@@ -185,7 +185,7 @@ With `--wait`, the command prints how many runners are left whenever that change
 
 - There is no time limit. Ctrl-C ends the waiting with exit code 1, but not the pause.
 - If nothing changes for a minute, it prints the names and states of the runners that are not `busy`, since removing them may not work. An `idle` or `registering` runner stays until GitHub or Gitea confirms that it has no job, so look at the log of arvm for the reason. If the [backend of a runner is unavailable](multiple-hosts.md#hosts-that-are-down), its instance cannot be deleted until the backend works again, and the command says so.
-- If a request fails, for example while arvm restarts, it tries again for a minute and then exits with an error. If arvm refuses the request, for example since the token is no longer valid, it exits at once. arvm stays paused in both cases, so you can run the command again.
+- If a request fails, for example while arvm restarts, it tries again for a minute and then exits with an error. If arvm refuses the request, for example since the token is no longer valid, it exits at once. Neither ends the pause, so you can run the command again.
 - If arvm resumes meanwhile, it exits with an error.
 
 ### Runners
