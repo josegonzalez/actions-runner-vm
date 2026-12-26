@@ -8,9 +8,10 @@ import (
 // The functions here are the checks of New that arvm doctor also makes. They
 // change nothing.
 
-// CheckUserData returns an error if the user data file of a pool cannot be read.
-func CheckUserData(pools []config.PoolConfig) error {
-	return checkUserData(pools)
+// CheckFiles returns an error if the user data file or the setup script of a pool
+// cannot be used.
+func CheckFiles(pools []config.PoolConfig) error {
+	return checkFiles(pools)
 }
 
 // ChangedServerError means that the runners in the database belong to another

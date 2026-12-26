@@ -59,6 +59,9 @@ func TestConfiguration_Problems(t *testing.T) {
 		{"missing user data", func(s *setup) {
 			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, user_data: /missing.yaml}}\n"
 		}, []string{"instance.user_data of pool p1", "/missing.yaml"}},
+		{"missing setup script", func(s *setup) {
+			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, setup_script: /missing.sh}}\n"
+		}, []string{"instance.setup_script of pool p1", "/missing.sh"}},
 		{"two Firecracker backends", func(s *setup) {
 			s.backends = firecracker + "  - {name: second, type: firecracker, settings: {kernel: /k}}\n"
 		}, []string{"only one firecracker backend"}},
@@ -157,6 +160,9 @@ func TestConfiguration_ValuesAreNotPrinted(t *testing.T) {
 			for setting, change := range map[string]func(s *setup){
 				"instance.user_data of pool p1": func(s *setup) {
 					s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, user_data: " + tt.value + "}}\n"
+				},
+				"instance.setup_script of pool p1": func(s *setup) {
+					s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, setup_script: " + tt.value + "}}\n"
 				},
 				"api.listen":              func(s *setup) { s.rest = "api: {listen: " + tt.value + "}\n" },
 				"api.tls.cert_file":       func(s *setup) { s.rest = "api: {tls: {enabled: true, cert_file: " + tt.value + ", key_file: /k}}\n" },

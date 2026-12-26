@@ -52,7 +52,7 @@ Each backend needs an image in its own format:
 | `docker` | With a [Dockerfile](#with-a-dockerfile). The image must run as root, and needs what [Nested containers](nested-containers.md) asks for. |
 | `firecracker` | With the same lines in the Dockerfile of an [OCI image](firecracker.md#images), or by unpacking the runner into the ext4 file. |
 | `incus-container`, `incus-vm`, `lxd` | By [publishing an instance](#with-incus-or-lxd) as an image. |
-| `orbstack` | Not possible, since Orbstack does not support custom images. Use [cloning](#cloning-runners-from-a-base). A clone uses the runner of its base, so its logs have the line about an installed runner too. |
+| `orbstack` | Not possible, since Orbstack does not support custom images. Use [cloning](#cloning-runners-from-a-base). A clone uses the runner of its base and installs nothing, so its logs have none of these lines. Only the logs of the runner that started the build of the base can have them. |
 
 #### With a Dockerfile
 
@@ -165,7 +165,64 @@ The image must contain cloud-init. Otherwise runners fail with an error that say
 | `incus-container`, `incus-vm` | On the `images:` server, only the variants that end in `/cloud`, such as `images:ubuntu/24.04/cloud` |
 | `lxd` | All images on the `ubuntu:` server from 22.04 on, and the variants on `images:` that end in `/cloud` |
 | `firecracker` | Your own, see [Firecracker](firecracker.md#cloud-init) |
-| `docker` | Not supported, since containers do not run cloud-init. arvm logs a warning at startup. Build an image with the packages instead. |
+| `docker` | Not supported, since containers do not run cloud-init. arvm logs a warning at startup. Build an image with the packages, or use a [setup script](#preparing-images-and-tools). |
+
+## Preparing images and tools
+
+Jobs often need the same container images and tools. Set a pool's `instance.setup_script` to the path of a script on the machine that runs arvm, to have them ready before a job starts. arvm runs it in the instance as root, after Docker and the runner are installed:
+
+```yaml
+pools:
+  - name: linux-arm64
+    backend: orbstack-local
+    labels: [self-hosted, linux, arm64]
+    instance:
+      image: ubuntu:24.04
+      arch: arm64
+      nested: true
+      setup_script: /etc/arvm/setup.sh
+    max_runners: 4
+    ephemeral: true
+```
+
+For example, this script pulls two images and adds a version of Node.js, which `actions/setup-node` then uses without downloading it:
+
+```bash
+#!/bin/bash
+set -e
+docker pull node:24
+docker pull postgres:18
+NODE=/opt/hostedtoolcache/node/24.4.0/arm64
+mkdir -p "$NODE"
+curl -fsSL https://nodejs.org/dist/v24.4.0/node-v24.4.0-linux-arm64.tar.gz | tar xz --strip-components=1 -C "$NODE"
+touch "$NODE.complete"
+```
+
+**Everything that the script writes stays in the base, and every job can read it.** That includes the login that `docker login` saves. Do not put secrets into the script, and end it with `docker logout` if it logs in.
+
+- **When it runs:** with [cloning](#cloning-runners-from-a-base), once for each base, and never in a clone. On the other backends, it runs for every runner and adds its whole time to each of them. Use an image there that already has the tools.
+- **Order:** [`user_data`](#installing-packages-with-cloud-init), Docker, the runner, and then the script. Use `user_data` for what has to happen while the machine boots, such as packages and mirrors, and the script for what needs Docker. A pool can have both. The script also works with `docker` backends, which have no cloud-init.
+- **Docker:** set `nested: true` if the script uses Docker, also if the image already contains it. arvm then waits until Docker answers before it runs the script. It does not wait on `docker` backends. With Sysbox, the Docker of the image already runs by then. With Kata Containers, Docker never runs, so a script that uses it fails.
+- **The script:** its first line chooses the interpreter, such as `#!/bin/bash`. It gets no arguments and an empty standard input. arvm deletes its copy afterwards.
+- **Failures:** if the script ends with an exit code other than 0, or takes longer than 30 minutes, the base or the runner fails. The error has the end of its output. Start the script with `set -e`, so that it does not go on after an error. Its other output is in the [logs](http-api.md#runner-logs) of the runner that it ran for, or that started the build of the base.
+- **Changes:** arvm reads the file again for each base or runner. With cloning, changed contents lead to a new base for the next runner. arvm refuses to start if it cannot read the file, or if its first line does not start with `#!`.
+- **Disk space:** what the script leaves in a base takes space on your Mac once, and [does not count](#cloning-runners-from-a-base) towards the `disk_gb` of the clones. Without cloning, it takes space for each runner and counts towards its `disk_gb`.
+
+### Variables and the tool cache
+
+The runner and its jobs get the variables in the instance's `/etc/environment`, in every pool. The script, `user_data` and the image can add some there:
+
+- arvm reads lines such as `JAVA_HOME=/opt/java`, also with `export` in front or with quotes around the value. It skips all other lines, and does not expand anything such as `$HOME`.
+- They replace variables that the instance already has. In `PATH`, arvm only adds the directories that are missing, in front of the others.
+- Variables that bash does not allow to change, such as `UID`, are skipped.
+
+Actions such as `actions/setup-node` look for tools in the tool cache. It is `/opt/hostedtoolcache`, as on GitHub's own runners, and arvm creates it if necessary. A tool has the directory `<tool>/<version>/<architecture>` there, with an empty file `<architecture>.complete` next to it. Three things choose another directory:
+
+- One of the variables `RUNNER_TOOL_CACHE`, `RUNNER_TOOLSDIRECTORY` and `AGENT_TOOLSDIRECTORY`, in this order.
+- One of them in the file `.env` in the runner's directory.
+- An existing `_work/_tool` in the runner's directory, which the runner then uses.
+
+Gitea's runner works in the same way, but only the variables choose another directory.
 
 ## Orbstack
 
@@ -209,13 +266,13 @@ backends:
 | `clone.enabled` | `false` | Clone runners from a prepared base. Only `orbstack` supports this. |
 | `clone.base_max_age` | `7d` | Age after which a base is rebuilt, such as `12h` or `7d`. Must be greater than zero. |
 
-- **First runner:** if there is no base, the first runner waits until arvm has built one. That takes as long as setting up a runner without cloning, plus a few seconds. Other runners that need the same base wait too. A build may take 30 minutes. If it fails, so do the runners that wait for it. It also fails if the `user_data` file changes while the base is created, or if Docker does not start with `nested`.
-- **Sharing:** pools share a base if they have the same image, architecture, isolation settings, `user_data` contents and `nested`. Limits can differ, since arvm sets them on each clone. A change to any of the others, or to the runner version, leads to a new base.
+- **First runner:** if there is no base, the first runner waits until arvm has built one. That takes as long as setting up a runner without cloning, plus a few seconds. Other runners that need the same base wait too. A build may take 30 minutes, or 60 with a [`setup_script`](#preparing-images-and-tools). If it fails, so do the runners that wait for it. It also fails if the `user_data` or `setup_script` file changes while the base is built, or if Docker does not start with `nested`.
+- **Sharing:** pools share a base if they have the same image, architecture, isolation settings, `nested`, and contents of `user_data` and `setup_script`. Limits can differ, since arvm sets them on each clone. A change to any of the others, or to the runner version, leads to a new base.
 - **Updates:** a base does not change after it was built. Once it is older than `base_max_age`, arvm builds a new one in the background, with the current packages and image. Runners use the old base until then. If the build fails, arvm logs the error, keeps the old base and tries again after an hour at the earliest.
-- **cloud-init:** it does not run again in a clone, so `packages` and `runcmd` only take effect when a base is built. Only what cloud-init runs at every boot, such as `bootcmd`, runs again.
-- **Secrets:** a base never runs a job, and holds no runner registration. It does hold what your `user_data` puts there.
+- **cloud-init:** it does not run again in a clone, so `packages` and `runcmd` only take effect when a base is built, like the `setup_script`. Only what cloud-init runs at every boot, such as `bootcmd`, runs again.
+- **Secrets:** a base never runs a job, and holds no runner registration. It does hold what your `user_data` and `setup_script` put there, and every job can read that.
 - **Generated files:** all clones share what was generated while the base was set up, except for the machine ID. See [Files that must differ between clones](#files-that-must-differ-between-clones).
-- **Disk space:** a base takes a few GB on your Mac, in addition to the `disk_gb` of each runner. Clones share the base's data, so they only take space for what they add or change, and only that counts towards `disk_gb`.
+- **Disk space:** a base takes a few GB on your Mac, in addition to the `disk_gb` of each runner. Clones share the base's data, so they only take space for what they add or change, and only that counts towards `disk_gb`. In a clone, `df` shows the disk of all machines and not this limit.
 - **Several servers:** run only one arvm server with cloning on each Mac. Two would delete each other's bases.
 
 Bases are Orbstack machines named `arvm.base.<hash>.<build time>`, and `arvm.build.<hash>.<build time>` until they are complete. When arvm starts, it deletes unfinished ones and those that no pool uses anymore.

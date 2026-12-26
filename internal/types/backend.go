@@ -28,9 +28,12 @@ type InstanceSpec struct {
 	MemoryMB int
 	DiskGB   int
 	UserData string // Path of a cloud-init file, only used by backends that support it
-	Nested   bool   // Allow nested containers, only used by backends that need it
-	Labels   map[string]string
-	Env      map[string]string
+	// SetupScript is the path of a script that prepares the instance. It does not
+	// concern backends, since the runner manager runs it.
+	SetupScript string
+	Nested      bool // Allow nested containers, only used by backends that need it
+	Labels      map[string]string
+	Env         map[string]string
 }
 
 // InstanceSetting is an optional instance setting of a pool, named as in the

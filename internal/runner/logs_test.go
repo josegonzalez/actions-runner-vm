@@ -484,7 +484,7 @@ func TestStartScript_MigratedRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeScript(t, filepath.Join(dir, "run.sh"), "ls -A >found\nmv found started")
-	script := strings.NewReplacer(runnerLogPath, filepath.Join(dir, "log"), "/home/runner/actions-runner", dir).Replace(startScript)
+	script := startScriptIn(dir, filepath.Join(dir, "log"), startScript)
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Stdin = strings.NewReader("config\n")
 	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
@@ -511,7 +511,7 @@ func TestStartScript(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			script := strings.NewReplacer(runnerLogPath, log, "/home/runner/actions-runner", dir).Replace(startScript)
+			script := startScriptIn(dir, log, startScript)
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Stdin = strings.NewReader("config\n")
 			start := time.Now()
@@ -737,7 +737,7 @@ func TestGiteaStartScript(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".runner"), []byte("old content that is longer than the new one"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := strings.NewReplacer(runnerLogPath, log, "/home/runner/gitea-runner", dir).Replace(giteaStartScript)
+	script := startScriptIn(dir, log, giteaStartScript)
 	cmd := exec.Command("bash", "-c", "umask 022\n"+script)
 	cmd.Stdin = strings.NewReader("{\n  \"id\": 42\n}\n")
 	start := time.Now()
@@ -753,7 +753,7 @@ func TestGiteaStartScript(t *testing.T) {
 	}
 	waitFor(t, func() bool { _, err := os.Stat(filepath.Join(dir, "started")); return err == nil })
 	// The runner's own files have the usual permissions
-	if data, _ := os.ReadFile(log); string(data) != "args daemon\n{\n  \"id\": 42\n}\n0022\nerr\n" {
+	if data, _ := os.ReadFile(log); string(data) != "args --config arvm.yaml daemon\n{\n  \"id\": 42\n}\n0022\nerr\n" {
 		t.Errorf("Unexpected log: %q", data)
 	}
 }

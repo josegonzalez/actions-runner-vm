@@ -49,6 +49,9 @@ type fakeCloner struct {
 	onCreate func(ctx context.Context, name string) error
 	onReady  func(ctx context.Context, name string) error
 	onBuild  func(ctx context.Context) (*types.ExecResult, error) // Installs the runner in a base
+	// onExec runs any command instead of the hooks below if it returns a result
+	onExec   func(id string, cmd []string, stdin io.Reader) *types.ExecResult
+	onSetup  func(ctx context.Context) (*types.ExecResult, error) // Runs a setup script
 	onDocker func(ctx context.Context) (*types.ExecResult, error) // Answers docker info
 	// onDockerIn is like onDocker, but also gets the name of the machine
 	onDockerIn func(ctx context.Context, name string) (*types.ExecResult, error)
@@ -128,6 +131,11 @@ func (v fakeClonerView) WaitForReady(ctx context.Context, id string, timeout tim
 }
 
 func (v fakeClonerView) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
+	if v.f.onExec != nil {
+		if result := v.f.onExec(id, cmd, stdin); result != nil {
+			return result, nil
+		}
+	}
 	switch {
 	case slices.Equal(cmd, []string{"docker", "info"}):
 		v.f.record("docker info %s", id)
@@ -136,6 +144,17 @@ func (v fakeClonerView) Exec(ctx context.Context, id string, cmd []string, stdin
 		}
 		if v.f.onDockerIn != nil {
 			return v.f.onDockerIn(ctx, id)
+		}
+	case cmd[2] == dockerInstallScript:
+		v.f.record("docker install %s", id)
+	case cmd[2] == setupScript:
+		script, err := io.ReadAll(stdin)
+		if err != nil {
+			return nil, err
+		}
+		v.f.record("setup %s %s", id, script)
+		if v.f.onSetup != nil {
+			return v.f.onSetup(ctx)
 		}
 	case cmd[2] == installScript && slices.Contains(cmd, "strict"):
 		v.f.record("install %s strict", id)
@@ -474,7 +493,6 @@ func TestBase_BuildThenClone(t *testing.T) {
 		"seal "+build+" "+base,
 		"clone "+base+" "+r.Name+" cpus=2 memory=4096 disk=10",
 		"ready "+r.Name,
-		"install "+r.Name,
 		"register "+r.Name,
 		"start "+r.Name,
 	)
@@ -1675,7 +1693,7 @@ func TestBase_UserDataChangesDuringBuild(t *testing.T) {
 		changed = true
 		return os.WriteFile(file, []byte("new"), 0o600)
 	}
-	bt.wantState(bt.run("p1").ID, StateFailed, "the user data changed while the base was built")
+	bt.wantState(bt.run("p1").ID, StateFailed, "the user data or the setup script changed while the base was built")
 	bt.wantCount("seal", 0)
 	bt.wantCount("clone", 0)
 	bt.wantCount("delete arvm.build.", 1)

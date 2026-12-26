@@ -1,0 +1,106 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
+)
+
+// setupScript runs the script that it reads from stdin, as root and with an empty
+// stdin. The first line of that script chooses its interpreter. It is in /root, since
+// /tmp may not allow programs.
+const setupScript = `#!/bin/bash
+set -e
+DIR="$(mktemp -d /root/arvm-setup.XXXXXX)"
+trap 'rm -rf "$DIR"' EXIT
+cat >"$DIR/setup"
+chmod 0700 "$DIR/setup"
+"$DIR/setup" </dev/null
+`
+
+// environmentScript is a part of the start scripts. It sets ARVM_VARIABLES to the
+// variables that the runner gets from /etc/environment, and ARVM_TOOL_CACHE to the tool
+// cache that these or the instance choose. It executes and expands nothing in the file.
+// It skips the names that bash does not allow to change, and that of the JIT config.
+// Directories in PATH are only added, since an image can have more than its file.
+const environmentScript = `read_environment() {
+  local LINE NAME VALUE DIR FILE_PATH MISSING
+  ARVM_VARIABLES=()
+  if [ -f /etc/environment ] && [ -r /etc/environment ]; then
+    while read -r LINE || [ -n "$LINE" ]; do
+      LINE="${LINE%$'\r'}"
+      [[ "$LINE" =~ ^(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+      NAME="${BASH_REMATCH[2]}"
+      VALUE="${BASH_REMATCH[3]}"
+      case "$VALUE" in
+        \"*\" | \'*\') VALUE="${VALUE:1:${#VALUE}-2}" ;;
+      esac
+      case "$NAME" in
+        UID | EUID | PPID | BASHOPTS | BASH_VERSINFO | SHELLOPTS | ACTIONS_RUNNER_INPUT_JITCONFIG) ;;
+        PATH) FILE_PATH="$VALUE" ;;
+        *) ARVM_VARIABLES+=("$NAME=$VALUE") ;;
+      esac
+    done </etc/environment
+  fi
+  while [ -n "$FILE_PATH" ]; do
+    DIR="${FILE_PATH%%:*}"
+    FILE_PATH="${FILE_PATH#"$DIR"}"
+    FILE_PATH="${FILE_PATH#:}"
+    case "$DIR" in /*) ;; *) continue ;; esac
+    case ":$PATH:$MISSING" in *":$DIR:"*) ;; *) MISSING+="$DIR:" ;; esac
+  done
+  if [ -n "$MISSING" ]; then ARVM_VARIABLES+=("PATH=$MISSING$PATH"); fi
+  ARVM_TOOL_CACHE="$(env "${ARVM_VARIABLES[@]}" bash -c 'printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}"')"
+}
+read_environment
+`
+
+// errBaseFilesChanged means that a base would have other contents than its hash says.
+var errBaseFilesChanged = errors.New("the user data or the setup script changed while the base was built")
+
+// ReadSetupScript returns the contents of a pool's setup script, which must have a line
+// with its interpreter. They are nil if path is empty.
+func ReadSetupScript(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	script, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.HasPrefix(script, []byte("#!")) {
+		return nil, fmt.Errorf("%s must start with #! and an interpreter, such as #!/bin/bash", path)
+	}
+	return script, nil
+}
+
+// runSetupScript runs the contents of a pool's setup script in an instance that has
+// everything else that its runner needs.
+func (m *Manager) runSetupScript(ctx context.Context, b types.Backend, instanceID string, script []byte, logOutput func(output string)) error {
+	limited, cancel := context.WithTimeout(ctx, m.limits.setup)
+	defer cancel()
+	result, err := b.Exec(limited, instanceID, []string{"bash", "-c", setupScript}, bytes.NewReader(script))
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("setup script took longer than %s", m.limits.setup)
+		}
+		return fmt.Errorf("setup script failed: %w", err)
+	}
+	if result.ExitCode != 0 {
+		// Many programs print their errors to stdout
+		reason := result.Stderr
+		if strings.TrimSpace(reason) == "" {
+			reason = result.Stdout
+		} else {
+			logOutput(result.Stdout)
+		}
+		return fmt.Errorf("setup script failed with exit code %d: %s", result.ExitCode, reason)
+	}
+	logOutput(joinOutput(result.Stdout, result.Stderr))
+	return nil
+}

@@ -160,7 +160,7 @@ func TestStartScript_SetupInfo(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			script := strings.NewReplacer(runnerLogPath, filepath.Join(out, "log"), "/home/runner/actions-runner", dir).Replace(startScript)
+			script := startScriptIn(dir, filepath.Join(out, "log"), startScript)
 			cmd := exec.Command("bash", append([]string{"-c", script, "start"}, tt.args...)...)
 			cmd.Stdin = strings.NewReader("config\n")
 			if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
@@ -198,7 +198,7 @@ func TestStartScript_SetupInfoDiskFull(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte(run), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	script := strings.NewReplacer(runnerLogPath, filepath.Join(dir, "log"), "/home/runner/actions-runner", dir).Replace(startScript)
+	script := startScriptIn(dir, filepath.Join(dir, "log"), startScript)
 	cmd := exec.Command("bash", "-c", `trap "" XFSZ; ulimit -f 0; exec bash -c "$@"`, "limit", script, "start", "[]")
 	cmd.Stdin = strings.NewReader("config\n")
 	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {

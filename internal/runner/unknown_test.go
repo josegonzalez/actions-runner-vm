@@ -250,8 +250,6 @@ func TestJobOfRenamedRepository(t *testing.T) {
 	}
 }
 
-// IDs of Gitea's jobs repeat after it was installed again, so the same ID on another
-// runner is a job of its own.
 // A message can lack the repository and the run. The runner tells which job is meant.
 func TestJobWithoutRepositoryAndRun(t *testing.T) {
 	start := func(tt *tracked, event types.JobEvent) {
@@ -318,6 +316,8 @@ func TestJobWithoutRepositoryAndRun(t *testing.T) {
 	})
 }
 
+// IDs of Gitea's jobs repeat after it was installed again, so the same ID on another
+// runner is a job of its own.
 func TestGitea_JobStartsOnAnotherRunner(t *testing.T) {
 	gt := newGiteaTest(t)
 	gt.both("r1", 41, StateIdle, "online", time.Hour)

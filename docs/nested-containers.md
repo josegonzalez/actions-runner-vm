@@ -13,6 +13,8 @@ Sharing the host's Docker socket with the runner is a common shortcut. It also l
 
 With `instance.nested: true`, arvm installs Docker in the instance before the runner, unless the image already has it. The installation takes time for every runner, so include Docker in the image if you use it often. Except on the `docker` backend, a runner only gets jobs once its Docker daemon responds, and fails if that takes longer than two minutes. With [cloning on Orbstack](backends.md#cloning-runners-from-a-base), Docker is only installed when a base is built.
 
+To have the container images of your jobs ready as well, pull them in a [setup script](backends.md#preparing-images-and-tools).
+
 ## Incus containers
 
 Set `nested: true` on the pool. Docker cannot work in a default Incus container, so arvm also enables `security.nesting` and lets Incus handle the `mknod` and `setxattr` system calls.

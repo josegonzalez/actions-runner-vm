@@ -101,6 +101,7 @@ type limits struct {
 	create  time.Duration // Creating an instance without cloning, until it is ready
 	ready   time.Duration // Until a new instance is ready
 	install time.Duration // From the first install script to the end of the start script
+	setup   time.Duration // The setup script of a pool. Added to install, or to the build of a base
 	connect time.Duration // From the end of the start script until the runner is connected
 	remove  time.Duration // Each attempt to delete an instance
 	// late is how long an instance may still appear after the command that creates
@@ -219,6 +220,7 @@ func NewManager(
 			create:  30 * time.Minute,
 			ready:   5 * time.Minute,
 			install: 30 * time.Minute,
+			setup:   30 * time.Minute,
 			connect: 2 * time.Minute,
 			remove:  5 * time.Minute,
 			late:    30 * time.Minute,
@@ -613,14 +615,15 @@ func (m *Manager) limitError(ctx, limited context.Context, limit time.Duration, 
 // instanceSpec returns the instance that a pool's runner needs.
 func instanceSpec(name string, p config.PoolConfig) types.InstanceSpec {
 	return types.InstanceSpec{
-		Name:     name,
-		Image:    p.Instance.Image,
-		Arch:     p.Instance.Arch,
-		CPUs:     p.Instance.CPUs,
-		MemoryMB: p.Instance.MemoryMB,
-		DiskGB:   p.Instance.DiskGB,
-		UserData: p.Instance.UserData,
-		Nested:   p.Instance.Nested,
+		Name:        name,
+		Image:       p.Instance.Image,
+		Arch:        p.Instance.Arch,
+		CPUs:        p.Instance.CPUs,
+		MemoryMB:    p.Instance.MemoryMB,
+		DiskGB:      p.Instance.DiskGB,
+		UserData:    p.Instance.UserData,
+		SetupScript: p.Instance.SetupScript,
+		Nested:      p.Instance.Nested,
 	}
 }
 
@@ -684,20 +687,17 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		return err
 	}
 
-	limited, cancel := context.WithTimeout(ctx, m.limits.install)
-	defer cancel()
-	limit := func(err error) error { return m.limitError(ctx, limited, m.limits.install, id, err) }
-	logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
-	sw := m.software(p.Provider)
-	if err := m.installRunner(limited, b, instance.ID, sw, p.Instance.Nested, false, logOutput); err != nil {
-		return fmt.Errorf("failed to install runner: %w", limit(err))
+	installLimit := m.limits.install
+	if p.Instance.SetupScript != "" {
+		installLimit += m.limits.setup
 	}
-	// Docker may still be starting. Clones and bases have waited for it already.
-	// Containers have too if their image has Docker, and otherwise it may never
-	// start, as with Kata Containers.
-	if p.Instance.Nested && !m.bases.enabled(p.Backend) && b.Type() != types.BackendDocker {
-		if err := m.bases.waitForDocker(limited, b, instance.ID); err != nil {
-			return limit(err)
+	limited, cancel := context.WithTimeout(ctx, installLimit)
+	defer cancel()
+	limit := func(err error) error { return m.limitError(ctx, limited, installLimit, id, err) }
+	sw := m.software(p.Provider)
+	if !m.bases.enabled(p.Backend) { // A clone has all of it from its base
+		if err := m.prepareInstance(limited, b, instance.ID, id, sw, p.Instance, limit); err != nil {
+			return err
 		}
 	}
 
@@ -715,7 +715,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		jitConfig, err = register(limited)
 	} else {
 		// The client can wait for another request without looking at the context
-		jitConfig, err = bounded(limited, m.limits.install, register)
+		jitConfig, err = bounded(limited, installLimit, register)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to register runner: %w", limit(err))
@@ -739,11 +739,35 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 	if err := m.startRunner(limited, b, instance.ID, sw, jitConfig.Encoded, startArgs...); err != nil {
 		// Its output can contain the JIT config, which is forgotten if the runner
 		// has been deleted since
-		err = m.limitError(ctx, limited, m.limits.install, id, err, secrets...)
+		err = m.limitError(ctx, limited, installLimit, id, err, secrets...)
 		return errors.New("failed to start runner: " + cleanOutput(err.Error(), secrets...))
 	}
 
 	return nil
+}
+
+// prepareInstance installs a runner and what it needs in an instance that is not a
+// clone, and runs the setup script of its pool. limit adds the time limit to an error.
+func (m *Manager) prepareInstance(ctx context.Context, b types.Backend, instanceID, id string, sw software, cfg config.InstanceConfig, limit func(error) error) error {
+	logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
+	if err := m.installRunner(ctx, b, instanceID, sw, cfg.Nested, false, logOutput); err != nil {
+		return fmt.Errorf("failed to install runner: %w", limit(err))
+	}
+	// Docker may still be starting. Containers have waited for it already if their
+	// image has Docker, and otherwise it may never start, as with Kata Containers.
+	if cfg.Nested && b.Type() != types.BackendDocker {
+		if err := m.bases.waitForDocker(ctx, b, instanceID); err != nil {
+			return limit(err)
+		}
+	}
+	script, err := ReadSetupScript(cfg.SetupScript)
+	if err != nil {
+		return fmt.Errorf("failed to read setup_script: %w", err)
+	}
+	if script == nil {
+		return nil
+	}
+	return limit(m.runSetupScript(ctx, b, instanceID, script, logOutput))
 }
 
 // saveRegistration saves the ID that a new runner has at its provider. It returns
@@ -910,7 +934,9 @@ const runnerLogPath = "/var/log/arvm-runner.log"
 // so that exec transports such as SSH return instead of waiting on the runner.
 // The runner also starts if that file cannot be written. If the script has an
 // argument, it is written to .setup_info, which the runner prints in the log of its
-// job. The runner starts without that too. It prefers the files of a migrated registration
+// job. The runner starts without that too. It gets the variables of /etc/environment last,
+// so that they do not change those of the script, and /opt/hostedtoolcache as its tool
+// cache unless something else was chosen, also with the runner's own .env file. It prefers the files of a migrated registration
 // to its new one, so those that an image has are deleted.
 const startScript = `#!/bin/bash
 set -e
@@ -924,7 +950,12 @@ rm -rf .runner_migrated .credentials_migrated
 if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
 fi
-nohup ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
+` + environmentScript + `if [ -z "$ARVM_TOOL_CACHE" ] && [ ! -e _work/_tool ] &&
+  ! grep -qE '^(RUNNER_TOOL_CACHE|RUNNER_TOOLSDIRECTORY|AGENT_TOOLSDIRECTORY)=' .env 2>/dev/null &&
+  mkdir -p /opt/hostedtoolcache 2>/dev/null; then
+  ARVM_VARIABLES+=(RUNNER_TOOL_CACHE=/opt/hostedtoolcache)
+fi
+nohup env "${ARVM_VARIABLES[@]}" ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
 // startRunner runs a start script. args are its arguments.

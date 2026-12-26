@@ -106,6 +106,7 @@ pools:
       memory_mb: 16384
       disk_gb: 100
       # user_data: /etc/arvm/user-data.yaml  # cloud-init file, to install packages
+      # setup_script: /etc/arvm/setup.sh  # to pull images and install tools, after Docker
     max_runners: 10
     min_runners: 0
     ephemeral: true

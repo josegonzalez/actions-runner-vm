@@ -30,7 +30,7 @@ var baseNameRe = regexp.MustCompile(`^` + regexp.QuoteMeta(types.BasePrefix) + `
 // baseLimits are the time limits of what bases need. Each is enforced with a
 // context, so that a command that hangs ends too.
 type baseLimits struct {
-	build  time.Duration // Building a base
+	build  time.Duration // Building a base, without the setup script
 	ready  time.Duration // Until a new machine is ready
 	clone  time.Duration // Listing, choosing and cloning, which hold the lock
 	remove time.Duration // Listing at startup, and deleting a base
@@ -309,14 +309,18 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 	s.mu.Unlock()
 	spec.CPUs, spec.MemoryMB, spec.DiskGB = 0, 0, 0
 
-	buildCtx, cancel := context.WithTimeout(ctx, s.limits.build)
+	limit := s.limits.build
+	if spec.SetupScript != "" {
+		limit += s.m.limits.setup
+	}
+	buildCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	defer func() {
 		if err == nil {
 			return
 		}
 		if ctx.Err() == nil && buildCtx.Err() != nil {
-			err = fmt.Errorf("took longer than %s: %w", s.limits.build, err)
+			err = fmt.Errorf("took longer than %s: %w", limit, err)
 		}
 		err = fmt.Errorf("failed to build base %s: %w", hash, err)
 		if deleteErr := s.m.deleteMachine(ctx, b, spec.Name); deleteErr != nil {
@@ -328,11 +332,11 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 	if err != nil {
 		return fmt.Errorf("failed to create instance: %w", err)
 	}
-	// The user data may have changed before the backend read it
+	// The files may have changed before the backend read the user data
 	if current, err := s.hash(b, spec); err != nil {
 		return err
 	} else if current != hash {
-		return errors.New("the user data changed while the base was built")
+		return errBaseFilesChanged
 	}
 	if err := s.waitForReady(buildCtx, b, instance.ID); err != nil {
 		return err
@@ -343,6 +347,20 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 	if spec.Nested {
 		// All clones would lack a Docker that works
 		if err := s.waitForDocker(buildCtx, b, instance.ID); err != nil {
+			return err
+		}
+	}
+	if spec.SetupScript != "" {
+		script, err := ReadSetupScript(spec.SetupScript)
+		if err != nil {
+			return fmt.Errorf("failed to read setup_script: %w", err)
+		}
+		if current, err := s.hashWith(b, spec, script); err != nil {
+			return err
+		} else if current != hash {
+			return errBaseFilesChanged
+		}
+		if err := s.m.runSetupScript(buildCtx, b, instance.ID, script, logOutput); err != nil {
 			return err
 		}
 	}
@@ -545,6 +563,15 @@ func (s *bases) poolHash(p config.PoolConfig) (string, error) {
 // covers everything that a base contains, but not the limits, which are set on
 // each clone.
 func (s *bases) hash(b types.Backend, spec baseSpec) (string, error) {
+	script, err := ReadSetupScript(spec.SetupScript)
+	if err != nil {
+		return "", fmt.Errorf("failed to read setup_script: %w", err)
+	}
+	return s.hashWith(b, spec, script)
+}
+
+// hashWith is like hash, but gets the contents of the setup script, or nil.
+func (s *bases) hashWith(b types.Backend, spec baseSpec, script []byte) (string, error) {
 	cloner, err := asCloner(b)
 	if err != nil {
 		return "", err
@@ -557,6 +584,10 @@ func (s *bases) hash(b types.Backend, spec baseSpec) (string, error) {
 	if spec.provider == config.ProviderGitea {
 		// Not for GitHub, whose bases would all be built again otherwise
 		content = append(content, spec.provider)
+	}
+	if script != nil {
+		// Not without one either
+		content = append(content, script)
 	}
 	data, err := json.Marshal(content)
 	if err != nil {

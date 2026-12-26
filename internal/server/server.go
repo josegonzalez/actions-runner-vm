@@ -101,7 +101,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	if err := checkGitHubServer(cfg.GitHub, s); err != nil {
 		return nil, err
 	}
-	if err := checkUserData(cfg.Pools); err != nil {
+	if err := checkFiles(cfg.Pools); err != nil {
 		return nil, err
 	}
 
@@ -310,15 +310,17 @@ func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 	return nil
 }
 
-// checkUserData returns an error if the user data file of a pool cannot be
-// read. Otherwise every runner of the pool would fail.
-func checkUserData(pools []config.PoolConfig) error {
+// checkFiles returns an error if the user data file or the setup script of a pool
+// cannot be used. Otherwise every runner of the pool would fail.
+func checkFiles(pools []config.PoolConfig) error {
 	for _, p := range pools {
-		if p.Instance.UserData == "" {
-			continue
+		if p.Instance.UserData != "" {
+			if _, err := os.ReadFile(p.Instance.UserData); err != nil {
+				return fmt.Errorf("failed to read instance.user_data of pool %s: %w", p.Name, err)
+			}
 		}
-		if _, err := os.ReadFile(p.Instance.UserData); err != nil {
-			return fmt.Errorf("failed to read instance.user_data of pool %s: %w", p.Name, err)
+		if _, err := runner.ReadSetupScript(p.Instance.SetupScript); err != nil {
+			return fmt.Errorf("cannot use instance.setup_script of pool %s: %w", p.Name, err)
 		}
 	}
 	return nil
