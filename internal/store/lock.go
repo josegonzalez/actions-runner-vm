@@ -92,8 +92,8 @@ func (l *FileLock) Release() error {
 	return errors.Join(flock(int(f.Fd()), syscall.LOCK_UN), f.Close())
 }
 
-// NewLocked locks the database at path and then opens it like New. Closing the
-// store releases the lock.
+// NewLocked locks the database at path, makes its files private, and then opens it like
+// New. Closing the store releases the lock.
 func NewLocked(path string, log *logging.Logger) (*Store, error) {
 	lock, err := Lock(path, log)
 	if err != nil {
@@ -102,7 +102,7 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 	if err := CheckInterruptedRestore(path); err != nil {
 		return nil, errors.Join(err, lock.Release())
 	}
-	s, err := New(path)
+	s, err := openPrivate(path)
 	if err != nil {
 		return nil, errors.Join(err, lock.Release())
 	}
@@ -114,14 +114,14 @@ func NewLocked(path string, log *logging.Logger) (*Store, error) {
 	return s, nil
 }
 
-// NewUnlocked opens the database at path like New, for a command that may run next
-// to a server. Like NewLocked, it does not create a database if a restore may not
-// have finished.
+// NewUnlocked makes the files of the database at path private and then opens it like New,
+// for a command that may run next to a server. Like NewLocked, it does not create a
+// database if a restore may not have finished.
 func NewUnlocked(path string) (*Store, error) {
 	if err := CheckInterruptedRestore(path); err != nil {
 		return nil, err
 	}
-	return New(path)
+	return openPrivate(path)
 }
 
 // openLockFile opens a lock file for reading, which is enough to lock it. That

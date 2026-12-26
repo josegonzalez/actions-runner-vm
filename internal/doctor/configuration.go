@@ -1,10 +1,13 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
 	"net"
+	"path/filepath"
+	"strings"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
@@ -30,9 +33,9 @@ func (d *doctor) configuration(ctx context.Context) []Result {
 	cfg, path, err := d.Load()
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			return []Result{problem(err.Error(), d.otherUser(path))}
+			return []Result{problem(err.Error(), cmp.Or(credentialFix(err), d.otherUser(path)))}
 		}
-		return []Result{problem(err.Error(), "Correct this, or give the right file with --config. See "+docs+"configuration.md")}
+		return []Result{problem(err.Error(), cmp.Or(credentialFix(err), "Correct this, or give the right file with --config. See "+docs+"configuration.md"))}
 	}
 	var addr net.Addr
 	var openName bool
@@ -61,7 +64,7 @@ func (d *doctor) configuration(ctx context.Context) []Result {
 		{func() (err error) { addr, err = d.listen(ctx, cfg.API); return err }, "Correct api.listen or api.tls, or let the user that runs the server use the port or read the files. See " + docs + "configuration.md#api"},
 	} {
 		if err := step.check(); err != nil {
-			r := problem(err.Error(), step.fix)
+			r := problem(err.Error(), cmp.Or(credentialFix(err), step.fix))
 			r.learned = learned
 			return []Result{r}
 		}
@@ -76,6 +79,16 @@ func (d *doctor) configuration(ctx context.Context) []Result {
 		results = append(results, warning(text, "Raise the limit, or remove keep_failed. See "+docs+"configuration.md#keep-the-machine-of-a-failed-job"))
 	}
 	return results
+}
+
+// credentialFix returns what to do if err is about a file that systemd decrypts for the
+// service, or nothing otherwise. Other processes may not see it.
+func credentialFix(err error) string {
+	var file *fs.PathError
+	if !errors.As(err, &file) || !strings.HasPrefix(filepath.Clean(file.Path), "/run/credentials/") {
+		return ""
+	}
+	return "systemd gives this file only to the service while it runs. See how to run a command with it: " + docs + "systemd.md#run-a-command-that-needs-the-key"
 }
 
 // listen is api.CheckListen, but does not print a value that is not an address.

@@ -30,7 +30,8 @@ type Store struct {
 // default time format, so _time_format is needed for queries to work.
 const dsnOptions = "?_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL&_time_format=sqlite"
 
-// New creates a new Store and runs migrations.
+// New creates a new Store and runs migrations. It does not change the mode of the files,
+// unlike NewLocked and NewUnlocked.
 func New(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path+dsnOptions)
 	if err != nil {

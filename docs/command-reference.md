@@ -67,7 +67,7 @@ This output can have names, paths, IDs and addresses. Check it before you post i
 
 It changes nothing itself. The command line tool of a backend can create its own configuration when it runs for the first time, such as `~/.orbstack/run` for Orbstack.
 
-Run it as the user that runs the server and with the same `PATH`, since the checks depend on what that user can read, write and run. For the service, see [how to run it as the `arvm` user](systemd.md#install-the-service).
+Run it as the user that runs the server and with the same `PATH`, since the checks depend on what that user can read, write and run. For the service, see [how to run it as the `arvm` user](systemd.md#install-the-service), and how to run it if the private key is [encrypted](systemd.md#run-a-command-that-needs-the-key).
 
 - With a relative `data_dir` or `database.path`, run it in the directory where the server starts. Otherwise it checks another database, and its command that creates a token names the wrong directory.
 - A `problem` keeps arvm from starting or from getting jobs. A `warning` is a risk. A `skipped` check needs another one that failed, or something that could not be found out.
@@ -113,7 +113,7 @@ A change to a pool's labels or to [`scale_set_prefix`](configuration.md#github) 
 arvm scale-set prune --config config.yaml
 ```
 
-Run it as a user that can read the configuration and the private key, such as `sudo -u arvm arvm scale-set prune` for the [service](systemd.md). The server can be running, but restart it first if you changed its configuration.
+Run it as a user that can read the configuration and the private key, such as `sudo -u arvm arvm scale-set prune` for the [service](systemd.md), or [this command](systemd.md#run-a-command-that-needs-the-key) if the key is encrypted. The server can be running, but restart it first if you changed its configuration.
 
 - It only looks for the prefix in the configuration. After a change to `scale_set_prefix`, run it with a copy of the configuration that has the old prefix and a single pool with a label that you never used, since the scale sets for the labels in the copy count as used. Do this only once no server has the old prefix.
 - Scale sets of disabled pools are in use.

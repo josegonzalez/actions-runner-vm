@@ -203,7 +203,7 @@ github:
 |---------|---------|-------------|
 | `app_id` | Required | The GitHub App's ID. |
 | `installation_id` | Required | The ID of the app's installation on your organization or repository. |
-| `private_key_path` | | Path to the app's private key in PEM format. Either this or `private_key` is required. |
+| `private_key_path` | | Path to the app's private key in PEM format. Either this or `private_key` is required. systemd can [keep the key encrypted](systemd.md#encrypt-the-private-key). |
 | `private_key` | | The key itself. It takes precedence over `private_key_path`, and makes the whole file a secret. |
 | `scope.type` | Required | `organization` or `repository`. Read [Changing the server](#changing-the-server) before you change the scope. |
 | `scope.name` | Required | The organization's name, or `owner/repo`. |
@@ -266,7 +266,7 @@ gitea:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `url` | Required | Address of the Gitea server, `http` or `https`, without credentials, a query or a fragment. arvm and its instances must reach it. |
-| `token_path` | | Path to a file with the [access token](gitea.md#create-an-access-token). Either this or `token` is required. arvm reads it at startup. |
+| `token_path` | | Path to a file with the [access token](gitea.md#create-an-access-token). Either this or `token` is required. arvm reads it at startup. systemd can [keep it encrypted](systemd.md#encrypt-the-private-key). |
 | `token` | | The token itself. It takes precedence over `token_path`, and makes the whole file a secret. |
 | `scope.type` | Required | `instance`, `organization` or `repository`. Read [Change the Gitea server or scope](gitea.md#change-the-gitea-server-or-scope) before you change the scope. |
 | `scope.name` | | The organization's name, or `owner/repo`. Required, except with `instance`, where it must not be set. |
@@ -456,6 +456,7 @@ arvm deletes older data when it starts, and then every hour. `0` means the defau
 - Only one server can use a database. `arvm serve` locks a file next to it, such as `state.db.lock`, and exits if another server has the lock. The lock ends with the server, also after a crash. The file stays, and you should not delete it while arvm runs. Commands such as `arvm token create` work while the server runs.
 - If the file system does not support locks, as some network file systems do not, arvm logs a warning and starts. Make sure yourself that no other server uses the database.
 - Any local user who can read the lock file can lock it too, and so keep arvm from starting. Keep the directory of the database private. arvm creates the default one of a user with mode 0700, but not `/var/lib/arvm`, so [set its mode](systemd.md#install-the-service) when you create it.
+- arvm keeps the database private. It is not encrypted, and has names of repositories and jobs, and output of scripts and runners. A new one has mode 0600. When `arvm serve`, `arvm token` or `arvm shell` opens an existing one, arvm removes the rights of other users from `state.db`, `state.db-wal` and `state.db-shm`, if it may. It does not change those of the group, so to give a group access, set its rights and those of the directory yourself. On a Mac, the group is usually `staff`, which has all users of the machine, so run `chmod 600` on an existing database that is not in the default directory in your home.
 - The database file does not shrink when data is deleted, but SQLite reuses the space. To shrink it, stop arvm and run `sqlite3 /var/lib/arvm/state.db VACUUM`, with the path of your database.
 
 ## Backup
@@ -488,6 +489,7 @@ The backup only has the database. Also save these files, if you use them:
 - The configuration file
 - The private key of the GitHub app, from `github.private_key_path`
 - The Gitea access token, from `gitea.token_path`
+- If one of them is [encrypted by systemd](systemd.md#encrypt-the-private-key), the original instead of the `.cred` file, which only works on this server
 - The cloud-init files in `instance.user_data`, and the scripts in `instance.setup_script`
 - `id_ed25519` in the [`data_dir` of the Firecracker backend](firecracker.md#configuration)
 
