@@ -112,7 +112,7 @@ type Listener struct {
 	loaded     bool                  // The unfinished jobs of the store are tracked
 	incomplete bool                  // The jobs of the last poll were not all
 	waits      map[int64]*wait       // By the ID of the job, for those that are listed or tracked
-	polled     bool                  // Since arvm started
+	polled     bool                  // Since arvm started, and waits had room for all jobs
 	whole      bool                  // The last poll worked, and waits has all of its jobs
 	forgot     bool                  // Jobs were forgotten because of maxMissing
 	labelSets  map[string]bool       // The labels that were logged since no pool has them
@@ -424,7 +424,9 @@ func (l *Listener) update(queued, running *JobList) (ours, others []missingJob) 
 			}
 		}
 	}
-	l.noteWaits(jobs, listed, complete)
+	// A job that was skipped does not come back with fewer data, so it does not matter for
+	// the waits of others
+	l.noteWaits(jobs, listed, queued.Incomplete == nil && running.Incomplete == nil)
 	// First, since the runner of such a job can have another one already
 	for _, job := range jobs {
 		l.giveBack(job)
@@ -479,8 +481,10 @@ func (l *Listener) update(queued, running *JobList) (ours, others []missingJob) 
 }
 
 // noteWaits remembers since when the listed jobs wait, and forgets the jobs that are gone.
-// complete says whether the lists have all jobs. The caller holds stateMu.
+// complete says whether the lists have all jobs that arvm can read. The caller holds
+// stateMu.
 func (l *Listener) noteWaits(jobs []Job, listed map[int64]bool, complete bool) {
+	room := true
 	for id := range l.waits {
 		if !listed[id] && l.tracked[id] == nil {
 			delete(l.waits, id)
@@ -492,18 +496,19 @@ func (l *Listener) noteWaits(jobs []Job, listed map[int64]bool, complete bool) {
 			continue
 		}
 		if w == nil && len(l.waits) >= maxWaits {
-			complete = false
+			room = false
 			continue
 		}
 		w = &wait{runID: job.RunID}
-		// A job that was waiting before arvm started has no known start. One that arvm never
-		// saw waiting did not wait for longer than the time since the poll before
+		// A job that was waiting before arvm started, or for which there was no room, has no
+		// known start. One that arvm never saw waiting did not wait for longer than the time
+		// since the poll before
 		if job.Status == JobQueued && l.polled || job.Status != JobQueued && l.whole {
 			w.since = l.now()
 		}
 		l.waits[job.ID] = w
 	}
-	l.polled, l.whole = true, complete
+	l.polled, l.whole = room, room && complete
 }
 
 // waited returns how long a job waited until it started, or nil if that is not known. The
@@ -514,13 +519,19 @@ func (l *Listener) waited(job Job) *time.Duration {
 		return nil
 	}
 	// Both ends are when arvm noticed them, since the clock of Gitea can be wrong
-	d := l.now().Sub(w.since)
+	end := l.now()
+	var ran time.Duration
 	if job.Status == JobCompleted {
 		if job.StartedAt.IsZero() || job.CompletedAt.Before(job.StartedAt) {
 			return nil
 		}
-		d -= job.CompletedAt.Sub(job.StartedAt)
+		ran = job.CompletedAt.Sub(job.StartedAt)
+		// The answer about the job can come many polls after it left the lists
+		if t := l.tracked[job.ID]; t != nil && !t.missing.IsZero() {
+			end = t.missing
+		}
 	}
+	d := end.Sub(w.since) - ran
 	return new(max(d, 0))
 }
 

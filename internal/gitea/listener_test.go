@@ -39,6 +39,7 @@ type fakeAPI struct {
 	runnerGets int
 	lists      int
 	listErr    error
+	runningErr error // Only for the list of running jobs
 	// onGet can wait
 	onGet func(ctx context.Context, id int64)
 	// onList can change a list or wait
@@ -50,6 +51,9 @@ func (f *fakeAPI) ListJobs(ctx context.Context, status string) (*JobList, error)
 	f.mu.Lock()
 	f.lists++
 	list, err, onList := &JobList{}, f.listErr, f.onList
+	if err == nil && status == JobInProgress {
+		err = f.runningErr
+	}
 	for _, id := range slices.Sorted(maps.Keys(f.jobs)) {
 		if job := f.jobs[id]; job.Status == status && !f.hidden[id] {
 			list.Jobs = append(list.Jobs, job)
@@ -1184,6 +1188,9 @@ func TestListener_Unanswered(t *testing.T) {
 	want("the repository is gone")
 	lt.api.getErrs[1] = errServer
 	want("it fails again", "r1")
+	lt.running(1, 40, "r1", "linux")
+	want("it is in the list again")
+	lt.completed(1, 40, "failure")
 	delete(lt.api.getErrs, 1)
 	want("an answer")
 
@@ -1232,6 +1239,15 @@ func TestListener_Waits(t *testing.T) {
 			}
 		}
 	}
+	skipped := func(on bool) step {
+		return func(lt *listenerTest) {
+			lt.api.onList = func(_ context.Context, _ string, list *JobList) {
+				if on {
+					list.Skipped = []error{errTextTooLong}
+				}
+			}
+		}
+	}
 	restart := func(lt *listenerTest) {
 		now := lt.l.now
 		lt.l = NewListener(lt.api, 10*time.Second, lt.pools, lt.store, lt, lt, lt.l.log)
@@ -1251,13 +1267,24 @@ func TestListener_Waits(t *testing.T) {
 		"never seen waiting":          {[]step{nothing, running}, []string{"7 0s"}},
 		"never seen after an outage":  {[]step{nothing, outage, both(over, running)}, nil},
 		"never seen, incomplete list": {[]step{incomplete(true), both(incomplete(false), running)}, nil},
-		"outage":                      {[]step{nothing, queued, outage, nothing, both(over, running)}, []string{"7 30s"}},
-		"appears during an outage":    {[]step{nothing, outage, queued, over, running}, []string{"7 10s"}},
-		"canceled":                    {[]step{nothing, queued, func(lt *listenerTest) { lt.completed(7, 0, "cancelled") }, nothing}, nil},
-		"short job":                   {[]step{nothing, queued, nothing, func(lt *listenerTest) { ended(lt, 7, 4*time.Second) }}, []string{"7 16s"}},
-		"job longer than the polls":   {[]step{nothing, queued, func(lt *listenerTest) { ended(lt, 7, time.Minute) }}, []string{"7 0s"}},
-		"short job without times":     {[]step{nothing, queued, func(lt *listenerTest) { lt.completed(7, 42, "success") }}, nil},
-		"given back":                  {[]step{nothing, queued, running, queued, nothing, running}, []string{"7 10s"}},
+		"never seen, skipped job":     {[]step{skipped(true), both(skipped(false), running)}, []string{"7 0s"}},
+		"half an outage": {[]step{nothing, func(lt *listenerTest) { lt.api.runningErr = errServer },
+			func(lt *listenerTest) { lt.api.runningErr = nil; running(lt) }}, nil},
+		"ends before its start": {[]step{nothing, queued, func(lt *listenerTest) { ended(lt, 7, -time.Second) }}, nil},
+		"unknown end": {[]step{nothing, queued, func(lt *listenerTest) {
+			running(lt)
+			lt.eventErr = errServer
+		}, func(lt *listenerTest) {
+			delete(lt.api.jobs, 7)
+			lt.eventErr = nil
+		}}, nil},
+		"outage":                    {[]step{nothing, queued, outage, nothing, both(over, running)}, []string{"7 30s"}},
+		"appears during an outage":  {[]step{nothing, outage, queued, over, running}, []string{"7 10s"}},
+		"canceled":                  {[]step{nothing, queued, func(lt *listenerTest) { lt.completed(7, 0, "cancelled") }, nothing}, nil},
+		"short job":                 {[]step{nothing, queued, nothing, func(lt *listenerTest) { ended(lt, 7, 4*time.Second) }}, []string{"7 16s"}},
+		"job longer than the polls": {[]step{nothing, queued, func(lt *listenerTest) { ended(lt, 7, time.Minute) }}, []string{"7 0s"}},
+		"short job without times":   {[]step{nothing, queued, func(lt *listenerTest) { lt.completed(7, 42, "success") }}, nil},
+		"given back":                {[]step{nothing, queued, running, queued, nothing, running}, []string{"7 10s"}},
 		"another job with the ID": {[]step{nothing, queued, running, func(lt *listenerTest) {
 			lt.api.jobs[7] = Job{ID: 7, Status: JobQueued, Labels: []string{"linux"}, Repository: "o/r", RunID: 6}
 		}, nothing, func(lt *listenerTest) {
@@ -1278,6 +1305,36 @@ func TestListener_Waits(t *testing.T) {
 				t.Errorf("Expected %q, got %q", tt.want, lt.waited)
 			}
 		})
+	}
+}
+
+// The answer about a job that is over can come late, which must not make its wait longer.
+func TestListener_WaitsWithoutAnswer(t *testing.T) {
+	for _, polls := range []int{0, 1, 3, 6} {
+		lt := newListenerTest(t, giteaPool("a", "linux"))
+		lt.runner("r1", "a", 42, "idle")
+		now := time.Now()
+		lt.l.now = func() time.Time { return now }
+		poll := func() {
+			lt.poll()
+			now = now.Add(time.Minute)
+		}
+		poll()
+		lt.queued(7, "linux")
+		poll()
+		lt.completed(7, 42, "success")
+		job := lt.api.jobs[7]
+		job.StartedAt, job.CompletedAt = now.Add(-10*time.Second), now.Add(-5*time.Second)
+		lt.api.jobs[7] = job
+		lt.api.getErrs[7] = errServer
+		for range polls {
+			poll()
+		}
+		delete(lt.api.getErrs, 7)
+		poll()
+		if want := []string{"7 55s"}; !slices.Equal(lt.waited, want) {
+			t.Errorf("%d polls without an answer: expected %q, got %q", polls, want, lt.waited)
+		}
 	}
 }
 
@@ -1303,12 +1360,39 @@ func TestListener_WaitsAreForgotten(t *testing.T) {
 	for id := int64(1000); len(lt.l.waits) < maxWaits; id++ {
 		lt.l.waits[id], lt.l.tracked[id] = &wait{}, &trackedJob{}
 	}
-	lt.queued(4, "linux")
-	lt.l.update(&JobList{Jobs: []Job{lt.api.jobs[4]}}, &JobList{})
-	lt.running(4, 42, "r1", "linux")
-	lt.l.update(&JobList{}, &JobList{Jobs: []Job{lt.api.jobs[4]}})
-	if len(lt.l.waits) > maxWaits || len(lt.waited) != 0 {
-		t.Errorf("Expected at most %d jobs and no wait, got %d and %q", maxWaits, len(lt.l.waits), lt.waited)
+	now := time.Now()
+	lt.l.now = func() time.Time { return now }
+	update := func(running int64, queued ...int64) {
+		var lists [2]JobList
+		for _, id := range queued {
+			lt.queued(id, "linux")
+			lists[0].Jobs = append(lists[0].Jobs, lt.api.jobs[id])
+		}
+		if running != 0 {
+			lt.running(running, 42, "r1", "linux")
+			lists[1].Jobs = []Job{lt.api.jobs[running]}
+		}
+		lt.l.update(&lists[0], &lists[1])
+		now = now.Add(10 * time.Second)
+	}
+	update(0, 4, 5)
+	if len(lt.l.waits) > maxWaits {
+		t.Errorf("Expected at most %d jobs, got %d", maxWaits, len(lt.l.waits))
+	}
+	for id := range lt.l.waits {
+		if id >= 1000 {
+			delete(lt.l.waits, id)
+			delete(lt.l.tracked, id)
+		}
+	}
+	update(4, 5)
+	update(5, 6)
+	if len(lt.waited) != 0 {
+		t.Errorf("Expected no wait of jobs without room, got %q", lt.waited)
+	}
+	update(6)
+	if want := []string{"6 10s"}; !slices.Equal(lt.waited, want) {
+		t.Errorf("Expected %q once there is room, got %q", want, lt.waited)
 	}
 }
 

@@ -680,7 +680,7 @@ The output also has the standard metrics of the Go runtime and the process, whic
 
 - **GitHub:** from when GitHub queued the job until the runner got it, by the times of GitHub, not the clock of the host. This includes the time while arvm was not running. Only if GitHub does not say when the runner got the job, the time when arvm heard of it counts.
 - **Gitea:** from the first request in which arvm sees the job waiting to the first one in which it runs. Gitea's own times would include the jobs that a job `needs`, since Gitea creates all jobs when a workflow starts.
-  - The value is only exact to about one [`gitea.poll_interval`](configuration.md#gitea). A job that starts between two requests counts as 0, so the lowest bucket has all very short waits.
+  - The value is only exact to about one [`gitea.poll_interval`](configuration.md#gitea). A job that starts between two requests counts as 0, so the lowest bucket has all very short waits. One that also ends before the next request is not counted. If a list of jobs is incomplete, for example since there are too many, such short waits are left out.
   - Jobs that already waited when arvm started are not included.
   - The time while Gitea does not answer is included if arvm saw the job before. Otherwise the wait starts with the next answer, or the job is left out if it already runs by then.
 
