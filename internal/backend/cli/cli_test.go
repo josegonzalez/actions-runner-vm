@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strconv"
@@ -90,7 +91,7 @@ func TestSuccessWithChildLeft(t *testing.T) {
 	const script = "sleep 60 & echo ok"
 	for name, call := range map[string]func(ctx context.Context) (string, error){
 		"Output": func(ctx context.Context) (string, error) {
-			output, err := Output(ctx, sh(ctx, script))
+			output, err := Output(ctx, sh(ctx, script), ShortAnswer)
 			return string(output), err
 		},
 		"CombinedOutput": func(ctx context.Context) (string, error) {
@@ -125,12 +126,18 @@ func TestSuccessWithChildLeft(t *testing.T) {
 func TestOutput(t *testing.T) {
 	ctx := context.Background()
 	// Unlike other output, it is not cut, since callers parse it. The limit itself is allowed
-	output, err := Output(ctx, sh(ctx, "echo ignored >&2; head -c "+strconv.Itoa(maxAnswer)+" /dev/zero"))
-	if err != nil || len(output) != maxAnswer {
-		t.Errorf("Expected the whole output, got %d bytes, %v", len(output), err)
+	for _, limit := range []Limit{ShortAnswer, InstanceAnswer, ListAnswer} {
+		output, err := Output(ctx, sh(ctx, "echo ignored >&2; head -c "+strconv.Itoa(int(limit))+" /dev/zero"), limit)
+		if err != nil || len(output) != int(limit) {
+			t.Errorf("Expected all %d bytes, got %d, %v", limit, len(output), err)
+		}
+		_, err = Output(ctx, sh(ctx, "head -c "+strconv.Itoa(int(limit)+1)+" /dev/zero"), limit)
+		if want := fmt.Sprintf("sh was stopped, since it printed more than %d MiB", limit/(1<<20)); err == nil || err.Error() != want {
+			t.Errorf("Expected %q, got %v", want, err)
+		}
 	}
 
-	output, err = Output(ctx, sh(ctx, "echo out; echo oops >&2; exit 3"))
+	output, err := Output(ctx, sh(ctx, "echo out; echo oops >&2; exit 3"), ShortAnswer)
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 || string(exitErr.Stderr) != "oops\n" || string(output) != "out\n" {
 		t.Errorf("Expected exit code 3 with its output, got %q, %v", output, err)
@@ -145,16 +152,16 @@ func TestOutput(t *testing.T) {
 func TestOutput_TooLarge(t *testing.T) {
 	for name, script := range map[string]string{
 		"without end":     "exec cat /dev/zero",
-		"one byte more":   "head -c " + strconv.Itoa(maxAnswer+1) + " /dev/zero",
-		"failed":          "head -c " + strconv.Itoa(maxAnswer+1) + " /dev/zero; echo secret >&2; exit 3",
+		"one byte more":   "head -c " + strconv.Itoa(int(ShortAnswer)+1) + " /dev/zero",
+		"failed":          "head -c " + strconv.Itoa(int(ShortAnswer)+1) + " /dev/zero; echo secret >&2; exit 3",
 		"does not notice": "trap '' PIPE; cat /dev/zero 2>/dev/null; exec sleep 60",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			start := time.Now()
-			output, err := Output(ctx, sh(ctx, script))
-			if err == nil || err.Error() != "sh was stopped, since it printed more than 64 MiB" || len(output) != 0 {
+			output, err := Output(ctx, sh(ctx, script), ShortAnswer)
+			if err == nil || err.Error() != "sh was stopped, since it printed more than 1 MiB" || len(output) != 0 {
 				t.Errorf("Expected the command and the limit, got %d bytes, %v", len(output), err)
 			}
 			var exitErr *exec.ExitError

@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -241,4 +242,12 @@ func TestWaitForUserData(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "does not contain cloud-init") || !strings.Contains(err.Error(), "images:ubuntu/24.04") {
 		t.Errorf("Expected an error that names the image, got %v", err)
 	}
+}
+
+func TestCheckAccess_OutputLimits(t *testing.T) {
+	check := func(ctx context.Context) error {
+		return CheckAccess(ctx, func(ctx context.Context, args ...string) *exec.Cmd { return exec.CommandContext(ctx, "incus", args...) }, "", "arvm")
+	}
+	backendtest.CheckLimit(t, "incus", "list", 64, check)
+	backendtest.CheckLimit(t, "incus", "project", 1, check)
 }

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
@@ -98,5 +99,28 @@ func TestListJobsError(t *testing.T) {
 	}
 	if err := listJobsError(io.ErrUnexpectedEOF); err.Error() != "failed to list jobs: unexpected EOF" {
 		t.Errorf("Expected no advice, got %v", err)
+	}
+}
+
+// The error of the command itself has the advice.
+func TestJobList_TooSlow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "[")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	oldURL := serverURL
+	serverURL = server.URL
+	defer func() { serverURL = oldURL }()
+
+	// It ends like the time limit of the client, which is longer
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	const want = "deadline exceeded. If there are many jobs, use a shorter --since, or --pool for the jobs of one pool"
+	if err := runJobList(cmd, nil); err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("Expected an error that ends with %q, got %v", want, err)
 	}
 }

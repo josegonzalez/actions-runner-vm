@@ -1012,6 +1012,13 @@ func TestStoppedCommandsReturn(t *testing.T) {
 	})
 }
 
+func TestOutputLimits(t *testing.T) {
+	b := newTestBackend(t)
+	backendtest.CheckLimit(t, "firecracker", "--version", 1, func(ctx context.Context) error { _, err := b.checkHost(ctx); return err })
+	backendtest.CheckLimit(t, "docker", "create", 1, func(ctx context.Context) error { return b.convertImage(ctx, "image", filepath.Join(t.TempDir(), "x")) })
+	backendtest.CheckLimit(t, "docker", "image", 1, func(ctx context.Context) error { _, err := imageID(ctx, "image"); return err })
+}
+
 // Waiting for another runner's conversion of an image ends with the runner's own
 // limit.
 func TestWaitingForConversionEnds(t *testing.T) {

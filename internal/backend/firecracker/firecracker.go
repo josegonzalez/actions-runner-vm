@@ -461,7 +461,7 @@ func (b *Backend) resolveImage(ctx context.Context, image string) (string, error
 }
 
 func imageID(ctx context.Context, image string) (string, error) {
-	output, err := cli.Output(ctx, exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image))
+	output, err := cli.Output(ctx, exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image), cli.ShortAnswer)
 	if err != nil {
 		return "", fmt.Errorf("failed to inspect image %s: %w", image, err)
 	}
@@ -492,7 +492,7 @@ func (b *Backend) convertImage(ctx context.Context, image, dst string) error {
 	defer os.RemoveAll(tmp)
 
 	// The command is never run, it only allows images without a CMD
-	output, err := cli.Output(ctx, exec.CommandContext(ctx, "docker", "create", image, "/bin/true"))
+	output, err := cli.Output(ctx, exec.CommandContext(ctx, "docker", "create", image, "/bin/true"), cli.ShortAnswer)
 	if err != nil {
 		return fmt.Errorf("failed to create container from %s: %w", image, err)
 	}

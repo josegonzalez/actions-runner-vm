@@ -3,6 +3,7 @@ package arvmctl
 import (
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
 	"github.com/josegonzalez/actions-runner-vm/internal/duration"
@@ -53,7 +54,11 @@ func runJobList(cmd *cobra.Command, args []string) error {
 func listJobsError(err error) error {
 	err = fmt.Errorf("failed to list jobs: %w", err)
 	if errors.Is(err, client.ErrAnswerTooLarge) {
-		err = fmt.Errorf("%w. Use a shorter --since, or --pool for the jobs of one pool", err)
+		return fmt.Errorf("%w. Use a shorter --since, or --pool for the jobs of one pool", err)
+	}
+	// It does not say whether the server was reached
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		return fmt.Errorf("%w. If there are many jobs, use a shorter --since, or --pool for the jobs of one pool", err)
 	}
 	return err
 }

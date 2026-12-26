@@ -133,7 +133,7 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	cmd := b.lxcCmd(ctx, "list", b.instanceName(id), "--format", "json")
-	output, err := cli.Output(ctx, cmd)
+	output, err := cli.Output(ctx, cmd, cli.InstanceAnswer)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get instance: %w", err)
 	}

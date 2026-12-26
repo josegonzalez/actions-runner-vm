@@ -206,6 +206,14 @@ func TestStoppedCommandsReturn(t *testing.T) {
 	})
 }
 
+func TestOutputLimits(t *testing.T) {
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckLimit(t, "lxc", "list", 16, func(ctx context.Context) error { _, err := b.Get(ctx, "vm"); return err })
+}
+
 func TestInitialize(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))

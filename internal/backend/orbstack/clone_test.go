@@ -266,3 +266,7 @@ func TestStoppedCommandsReturn(t *testing.T) {
 		},
 	})
 }
+
+func TestOutputLimits(t *testing.T) {
+	backendtest.CheckLimit(t, "orb", "version", 1, func(ctx context.Context) error { _, err := InstalledVersion(ctx); return err })
+}

@@ -80,7 +80,7 @@ func (b *Backend) dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 
 func (b *Backend) Initialize(ctx context.Context) error {
 	cmd := b.dockerCmd(ctx, "info", "--format", "{{json .Runtimes}}")
-	output, err := cli.Output(ctx, cmd)
+	output, err := cli.Output(ctx, cmd, cli.ShortAnswer)
 	if err != nil {
 		return fmt.Errorf("docker not available: %w", err)
 	}
@@ -198,7 +198,7 @@ func parseInspect(output []byte) (*types.Instance, error) {
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	cmd := b.dockerCmd(ctx, "inspect", "--type", "container", id)
-	output, err := cli.Output(ctx, cmd)
+	output, err := cli.Output(ctx, cmd, cli.InstanceAnswer)
 	if err != nil {
 		// Docker exits with 1 for every error, so only its message tells a missing
 		// container from a host that does not answer

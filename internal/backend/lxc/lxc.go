@@ -207,14 +207,14 @@ func CheckAccess(ctx context.Context, command func(ctx context.Context, args ...
 		server = remote + ":"
 		list = append(list, server)
 	}
-	if err := check(ctx, command(ctx, append(list, "--format", "csv", "-c", "n")...)); err != nil {
+	if err := check(ctx, command(ctx, append(list, "--format", "csv", "-c", "n")...), cli.ListAnswer); err != nil {
 		return fmt.Errorf("failed to list instances: %w", err)
 	}
 	if project == "" {
 		return nil
 	}
 	// The list is just empty if there is no such project
-	if err := check(ctx, command(ctx, "project", "show", server+project)); err != nil {
+	if err := check(ctx, command(ctx, "project", "show", server+project), cli.ShortAnswer); err != nil {
 		return fmt.Errorf("failed to look up project %s: %w", project, err)
 	}
 	return nil
@@ -223,8 +223,8 @@ func CheckAccess(ctx context.Context, command func(ctx context.Context, args ...
 // check runs a command without its output, which can have the names of instances. The
 // error has the end of what the command printed to stderr, without characters that could
 // control a terminal, since it can come from the server.
-func check(ctx context.Context, cmd *exec.Cmd) error {
-	_, err := cli.Output(ctx, cmd)
+func check(ctx context.Context, cmd *exec.Cmd, limit cli.Limit) error {
+	_, err := cli.Output(ctx, cmd, limit)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return fmt.Errorf("%w: %s", err, printable(exitErr.Stderr))

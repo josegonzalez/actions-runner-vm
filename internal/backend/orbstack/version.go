@@ -28,7 +28,7 @@ var (
 
 // InstalledVersion returns the version of Orbstack on this Mac.
 func InstalledVersion(ctx context.Context) (Version, error) {
-	output, err := cli.Output(ctx, orbCommand(ctx, "version"))
+	output, err := cli.Output(ctx, orbCommand(ctx, "version"), cli.ShortAnswer)
 	if err != nil {
 		return Version{}, fmt.Errorf("orb CLI not available: %w", err)
 	}
