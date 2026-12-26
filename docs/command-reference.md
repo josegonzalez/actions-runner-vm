@@ -94,12 +94,14 @@ arvm shell --config config.yaml <runner> -- cat /etc/os-release   # a command in
 arvm shell --config config.yaml <runner> --print                  # only print the command
 ```
 
-For the [service](systemd.md), run it with `sudo arvm shell <runner>`. As root, a remote that is only set up for the user `arvm` does not work. Use `sudo -H -u arvm arvm shell <runner>` then.
+For the [service](systemd.md), run it with `sudo arvm shell <runner>`. As root, a remote that is only set up for the user `arvm` does not work. Use `sudo -H -u arvm arvm shell <runner>` then. `sudo` also removes variables such as `DOCKER_HOST`, so set them after it, as in `sudo DOCKER_HOST=... arvm shell <runner>`.
 
 - **Who can use it:** everyone who can read arvm's configuration, write to its database and use the backend. Such a user could also run the backend's tool directly, so there is no setting that turns the command off. It is not in the API, the [dashboard](dashboard.md) or `arvmctl`, and no [token](http-api.md#scopes) allows it.
 - **Which runners:** those with an instance that are `provisioning`, `registering`, `idle`, `busy` or `failed`. The server can be running or stopped.
 - **The runner's job:** if one is running, the command says so, since what you change affects it. The instance is deleted as usual when the job ends, also with an open shell, which then ends too.
 - **What a job can do:** jobs can be root in their instance, so they can see and change what you type in it. Don't enter passwords there or connect to other machines from it. For Firecracker, `arvm shell` does not use your own SSH configuration, keys or agent.
+- **On Orbstack:** the shell starts in `/root` of the machine and not in your current directory. A machine with `isolated: "false"` can still read and change the files of your Mac. `orb` passes some of your variables on to the machine, such as `HTTPS_PROXY`. `arvm shell` leaves out all but those for the terminal and the language, but the command that `--print` shows does not.
+- **With Docker:** if you close the terminal without leaving the shell, its programs keep running in the container until that is deleted.
 - **What is recorded:** before the shell or command starts, arvm stores the event `shell_opened` in its database, with the runner, its job, your user name and, with `sudo`, who called it. That last name comes from `SUDO_USER`, which the caller can change. The [logs of the runner](http-api.md#runner-logs) get a line without any name. Neither has the command or what you type. If this cannot be stored, nothing starts. `--print` records nothing.
 - **Exit code:** that of the shell or command. It is 1 if arvm could not start it. Without a terminal, for example in a script or a pipe, the command runs without one.
 

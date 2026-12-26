@@ -17,13 +17,14 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
-// shellTest has the open database of a server, and a docker command that does nothing.
+// shellTest has the open database of a server, and tools that do nothing.
 type shellTest struct {
 	*testing.T
 	s       *store.Store
 	db      string
 	config  string
 	started [][]string // The commands that replaced arvm
+	environ []string   // The environment of the last one
 	onStart func()
 }
 
@@ -33,10 +34,12 @@ func newShellTest(t *testing.T) *shellTest {
 	t.Helper()
 	st := &shellTest{T: t, db: filepath.Join(t.TempDir(), "state.db")}
 	fakeOwnership(t, 1000, nil, nil)
-	st.config = writeFile(t, databaseConfig(st.db)+"backends:\n  - {name: here, type: docker}\n  - {name: far, type: docker, remote: 'ssh://pi@pi1'}\n", t.TempDir(), "config.yaml")
+	st.config = writeFile(t, databaseConfig(st.db)+"backends:\n  - {name: here, type: docker}\n  - {name: far, type: docker, remote: 'ssh://pi@pi1'}\n  - {name: mac, type: orbstack}\n", t.TempDir(), "config.yaml")
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, tool := range []string{"docker", "orb"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("SUDO_USER", "")
@@ -55,8 +58,8 @@ func newShellTest(t *testing.T) *shellTest {
 	})
 	hasTerminal = func() bool { return true }
 	currentUser = func() (*user.User, error) { return &user.User{Username: "bob"}, nil }
-	replaceProcess = func(_ string, words []string, _ []string) error {
-		st.started = append(st.started, words)
+	replaceProcess = func(_ string, words []string, environ []string) error {
+		st.started, st.environ = append(st.started, words), environ
 		if st.onStart != nil {
 			st.onStart()
 		}
@@ -124,7 +127,7 @@ func (st *shellTest) wantNothing(id string) {
 
 func TestShell_Runner(t *testing.T) {
 	st := newShellTest(t)
-	st.add("r1", "here", runner.StateIdle, "machine")
+	st.add("r1", "here", runner.StateRegistering, "machine")
 	for _, name := range []string{"xr1", "r1"} {
 		if out, err := st.run(name); !errors.Is(err, errReplaced) {
 			t.Errorf("Unexpected answer %q, %v", out, err)
@@ -133,6 +136,52 @@ func TestShell_Runner(t *testing.T) {
 	want := append([]string{"docker", "exec", "-it", "machine"}, shell.Open...)
 	if len(st.started) != 2 || !slices.Equal(st.started[0], want) || !slices.Equal(st.started[1], want) {
 		t.Errorf("Expected %q twice, got %q", want, st.started)
+	}
+}
+
+// orb would pass more on to the machine.
+func TestShell_Environment(t *testing.T) {
+	st := newShellTest(t)
+	st.add("r1", "mac", runner.StateIdle, "machine")
+	st.add("r2", "here", runner.StateIdle, "machine")
+	for _, name := range []string{"HTTPS_PROXY", "DOCKER_HOST", "ORBENV", "TERM", "LC_ALL"} {
+		t.Setenv(name, "made-up")
+	}
+	for name, want := range map[string]map[string]bool{
+		"r1": {"HTTPS_PROXY": false, "DOCKER_HOST": false, "ORBENV": false, "TERM": true, "LC_ALL": true},
+		"r2": {"HTTPS_PROXY": true, "DOCKER_HOST": true},
+	} {
+		if _, err := st.run(name); !errors.Is(err, errReplaced) {
+			t.Fatalf("Expected a start, got %v", err)
+		}
+		for variable, kept := range want {
+			if slices.Contains(st.environ, variable+"=made-up") != kept {
+				t.Errorf("%s: expected %s to be kept: %t, got %q", name, variable, kept, st.environ)
+			}
+		}
+		if !slices.Contains(st.environ, "PATH="+os.Getenv("PATH")) {
+			t.Errorf("%s: expected the PATH, got %q", name, st.environ)
+		}
+	}
+}
+
+// A shell can stay open for hours, so arvm must not keep the database open. SQLite
+// removes this file with the last connection.
+func TestShell_DatabaseClosed(t *testing.T) {
+	st := newShellTest(t)
+	st.add("r1", "here", runner.StateIdle, "machine")
+	if err := st.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	currentUser = func() (*user.User, error) {
+		if _, err := os.Stat(st.db + "-wal"); err != nil {
+			t.Errorf("Expected the file while the database is open: %v", err)
+		}
+		return &user.User{Username: "bob"}, nil
+	}
+	st.onStart = func() { checkMissing(t, st.db+"-wal") }
+	if _, err := st.run("r1"); !errors.Is(err, errReplaced) || len(st.started) != 1 {
+		t.Errorf("Expected a start, got %q, %v", st.started, err)
 	}
 }
 

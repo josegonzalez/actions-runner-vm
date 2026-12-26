@@ -401,7 +401,7 @@ func TestCommand(t *testing.T) {
 		{config.BackendConfig{Type: "incus-container", Remote: "far", Project: "ci"}, "incus --project ci exec far:r1 -t --", "incus --project ci exec far:r1 --"},
 		{config.BackendConfig{Type: "lxd"}, "lxc exec r1 -t --", "lxc exec r1 --"},
 		{config.BackendConfig{Type: "lxd", Remote: "far", Project: "ci"}, "lxc --project ci exec far:r1 -t --", "lxc --project ci exec far:r1 --"},
-		{config.BackendConfig{Type: "orbstack"}, "orb run -m r1 -u root --", "orb run -m r1 -u root --"},
+		{config.BackendConfig{Type: "orbstack"}, "orb run -m r1 -u root -w /root --", "orb run -m r1 -u root -w /root --"},
 	} {
 		tt.cfg.Name = "b1"
 		c, err := NewCoordinator([]config.BackendConfig{tt.cfg}, metrics.New(), logging.New("fatal"))

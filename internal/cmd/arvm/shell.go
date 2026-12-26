@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"regexp"
 	"strconv"
 	"syscall"
 
@@ -91,7 +92,26 @@ func runShell(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("failed to run %s: %w", path, replaceProcess(path, words, os.Environ()))
+	return fmt.Errorf("failed to run %s: %w", path, replaceProcess(path, words, toolEnvironment(words[0], os.Environ())))
+}
+
+// orbVariables are all that orb gets from the environment. It passes some variables on to
+// the machine, such as the address of a proxy, which can have a password.
+var orbVariables = regexp.MustCompile(`^(?:PATH|HOME|USER|LOGNAME|TMPDIR|TERM|COLORTERM|LANG|LC_[A-Z]+)=`)
+
+// toolEnvironment returns the variables for the tool of a backend. The other tools pass
+// on none but TERM, and need some, such as DOCKER_HOST.
+func toolEnvironment(tool string, environment []string) []string {
+	if tool != "orb" {
+		return environment
+	}
+	var kept []string
+	for _, variable := range environment {
+		if orbVariables.MatchString(variable) {
+			kept = append(kept, variable)
+		}
+	}
+	return kept
 }
 
 // prepareShell returns the command that runs another one in the machine of a runner, after

@@ -290,9 +290,11 @@ func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin i
 }
 
 // Command returns the orb command that runs another one for a person.
-// orb finds out by itself whether it has a terminal.
+// orb finds out by itself whether it has a terminal. Without a directory, it would use
+// the current one, which a machine that is not isolated shares with the Mac. If /root is
+// missing, orb uses /.
 func (b *Backend) Command(id string, cmdArgs []string, terminal bool) ([]string, error) {
-	return append(append([]string{"orb"}, runArgs(id, "--")...), cmdArgs...), nil
+	return append(append([]string{"orb"}, runArgs(id, "-w", "/root", "--")...), cmdArgs...), nil
 }
 
 func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {

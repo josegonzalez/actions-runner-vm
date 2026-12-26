@@ -366,6 +366,12 @@ func TestCommand(t *testing.T) {
 	if err := writeMeta(b.instanceDir("r1"), &meta{GuestIP: "172.16.0.2"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := b.Command("r1", []string{"ls"}, true); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "key for the VM") {
+		t.Errorf("Expected an error for the missing key, got %v", err)
+	}
+	if err := os.WriteFile(b.keyPath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, terminal := range []bool{true, false} {
 		got, err := b.Command("r1", []string{"echo", "it's a"}, terminal)
 		if err != nil {

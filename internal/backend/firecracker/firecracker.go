@@ -1080,6 +1080,12 @@ func (b *Backend) Command(id string, cmdArgs []string, terminal bool) ([]string,
 	if err != nil {
 		return nil, fmt.Errorf("failed to read instance: %w", err)
 	}
+	// Without this key, ssh would try those of the person
+	key, err := os.Open(b.keyPath())
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the key for the VM: %w", err)
+	}
+	_ = key.Close()
 	args := []string{"ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=yes"}
 	if terminal {
 		args = append(args, "-t")
