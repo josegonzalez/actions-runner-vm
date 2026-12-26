@@ -49,7 +49,7 @@ The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scope
 - **Session:** the browser keeps the token in a cookie until it closes, or until you sign out. The cookie cannot be read by scripts, is only sent to this server, and is only sent over HTTPS when [TLS](configuration.md#api) is enabled.
 - **Revoked and expired tokens:** the token is checked on every request, so the session ends on the next request after the token was revoked or has expired. Logs that are being followed keep streaming until the page stops following them, as with the API.
 - **Last use:** dashboard requests update the token's `last_used_at`, at most once a minute.
-- **Other sites:** the dashboard rejects forms and other requests sent from other sites, but links to its pages work. Over plain HTTP to another address than `localhost`, it can only recognize [some requests that read](http-api.md#requests-without-a-token).
+- **Other sites:** the dashboard rejects forms and other requests sent from other sites, but links to its pages work. That means that a site can also [open a page itself](http-api.md#requests-without-a-token). Over plain HTTP to another address than `localhost`, it can only recognize [some requests that read](http-api.md#requests-without-a-token).
 
 The API itself still only reads the `Authorization` header. Signing in to the dashboard does not let other programs use the API without a token.
 

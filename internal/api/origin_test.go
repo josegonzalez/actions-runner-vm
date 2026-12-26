@@ -111,6 +111,12 @@ func TestOrigin_Reading(t *testing.T) {
 		"no origin":               {[]option{withHeader("Origin", "null")}, false},
 		"only Sec-Fetch-Site":     {[]option{withHeader("Sec-Fetch-Site", "cross-site")}, false},
 	}
+	for _, site := range []string{"none", "same-origin", "cross-site", "same-site"} {
+		for _, purpose := range []string{"prefetch", "prefetch;prerender"} {
+			headers := append(fetch(site, "navigate", "document"), withHeader("Sec-Purpose", purpose))
+			requests[site+" "+purpose] = request{headers, site == "same-origin"}
+		}
+	}
 	for _, site := range []string{"cross-site", "same-site"} {
 		requests[site+" link or form"] = request{fetch(site, "navigate", "document"), true}
 		requests[site+" frame"] = request{fetch(site, "navigate", "iframe"), false}
@@ -152,6 +158,20 @@ func TestOrigin_Reading(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A form of another website opens a page like a link, but must not change anything.
+func TestOrigin_Forms(t *testing.T) {
+	for _, mode := range []string{"none", "optional"} {
+		srv, _ := setupDashboard(t, mode)
+		for _, site := range []string{"cross-site", "same-site"} {
+			form := []option{withHost("localhost:8443"), withHeader("Sec-Fetch-Site", site), withHeader("Sec-Fetch-Mode", "navigate"), withHeader("Sec-Fetch-Dest", "document")}
+			for _, path := range []string{disablePath, "/pools/test-pool/disable"} {
+				checkStatus(t, visit(srv, http.MethodPost, path, "", "", form...), http.StatusForbidden, "")
+			}
+		}
+		checkEnabled(t, srv, true)
 	}
 }
 

@@ -185,7 +185,14 @@ func sameOrigin(r *http.Request) bool {
 // FromOtherWebsite reports whether a browser sent a request for another website, unless it
 // opens a page through a link. Browsers only say so over HTTPS and to loopback addresses.
 // Elsewhere, only requests with an Origin header are recognized.
+//
+// It also reports that for a page that a browser loads in advance, since a website can ask
+// for that without a click, and browsers then say that no website is involved. They ask
+// again once someone opens the page.
 func FromOtherWebsite(r *http.Request) bool {
+	if strings.HasPrefix(r.Header.Get("Sec-Purpose"), "prefetch") && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+		return true
+	}
 	// Go lets all requests pass that only read
 	changes := *r
 	changes.Method = http.MethodPost
