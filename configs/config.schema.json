@@ -824,6 +824,9 @@
                     "null"
                   ]
                 },
+                "propertyNames": {
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
                 "description": "Environment variables for all jobs, such as TZ. Not for secrets, since every job can read them.",
                 "type": [
                   "object",

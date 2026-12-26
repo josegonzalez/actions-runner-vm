@@ -381,7 +381,7 @@ pools:
 
 - **Order:** a variable in `env` replaces one of the instance and of [`/etc/environment`](backends.md#variables-and-the-tool-cache). A file `.env` in the directory of GitHub's runner wins over `env`, and the `env` of a workflow wins over all of them.
 - **`PATH`:** arvm only adds the directories that are missing, in front of the others.
-- **Values** reach the jobs as they are written, so nothing such as `$HOME` is expanded. They cannot have line breaks. TOML and JSON need quotes around numbers, `true` and `false`.
+- **Values** reach the jobs as they are written, so nothing such as `$HOME` is expanded. They cannot have line breaks, and can have at most 100 KiB each and 1 MiB together with the names. TOML and JSON need quotes around numbers, `true` and `false`.
 - **Names** have only letters, digits and `_`, and do not start with a digit. arvm refuses those that it, the runner or bash need, such as `HOME`, `UID` or `ACTIONS_RUNNER_INPUT_JITCONFIG`, and names the reason.
 - **Not everywhere:** steps of a job with `container:` do not get the variables, and neither do `setup_script`, `user_data` and arvm's own downloads. If those need variables, for example for a proxy, write them to `/etc/environment` with [`user_data`](backends.md#installing-packages-with-cloud-init).
 
@@ -390,7 +390,7 @@ The hooks are for GitHub's runner. arvm refuses to start if a pool for Gitea has
 - **How they run:** arvm copies each script to `/opt/arvm` in the instance, and the runner runs it with `bash -e` as the [user that runs jobs](backends.md#the-user-that-runs-jobs), so it needs `sudo` for what only root may do. Its output is in the log of the job, under "Set up runner" or "Complete runner".
 - **Failures:** if a hook ends with an exit code other than 0, the job fails. There is no time limit for hooks other than that of the job.
 - **No protection:** the hook before the job runs before its steps, but later steps can change the other hook and everything else in the instance. Hooks are a convenience, and not a check that jobs of strangers cannot avoid.
-- **The files** must be regular ones of at most 1 MiB with Unix line endings. arvm refuses to start if it cannot use one, and reads them again for each runner.
+- **The files** must be regular ones of at most 1 MiB with Unix line endings. arvm refuses to start if it cannot use one, and reads them again for each runner. Only root and the user that runs arvm should be able to write to them and their directories.
 
 A change to `env` or to the path of a hook needs a restart, and no new [base](backends.md#cloning-runners-from-a-base). Runners that wait for a job keep the old variables and hooks until they are replaced. To replace one at once, delete it with [`arvmctl runner delete`](command-reference.md#runners), which also stops a job that it got meanwhile.
 

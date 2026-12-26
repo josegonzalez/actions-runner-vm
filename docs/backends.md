@@ -247,18 +247,18 @@ The runner and its jobs also get the variables in the instance's `/etc/environme
 
 - arvm reads lines such as `JAVA_HOME=/opt/java`, also with `export` in front or with quotes around the value. It skips all other lines, and does not expand anything such as `$HOME`.
 - They replace variables that the instance already has. In `PATH`, arvm only adds the directories that are missing, in front of the others.
-- Variables that bash does not allow to change, such as `UID`, are skipped.
+- Names that bash sets itself, such as `UID`, `PWD` or `RANDOM`, are skipped, and so are those that start with `ACTIONS_RUNNER_INPUT_`.
 - `HOME`, `USER`, `LOGNAME` and `SHELL` always have the values of the [user that runs jobs](#the-user-that-runs-jobs), unless that is root. For other users, arvm removes `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` if the instance sets them to root's session in `/run/user/0`, which these users cannot open. Values in the file are kept.
 
 Actions such as `actions/setup-node` look for tools in the tool cache. It is `/opt/hostedtoolcache`, as on GitHub's own runners, and arvm creates it if necessary. A tool has the directory `<tool>/<version>/<architecture>` there, with an empty file `<architecture>.complete` next to it. Three things choose another directory:
 
-- One of the variables `RUNNER_TOOL_CACHE`, `RUNNER_TOOLSDIRECTORY` and `AGENT_TOOLSDIRECTORY`, in this order. They can also be in `instance.env`.
+- One of the variables `RUNNER_TOOL_CACHE`, `RUNNER_TOOLSDIRECTORY` and `AGENT_TOOLSDIRECTORY`, in this order. They can also be in `instance.env`. A [base](#cloning-runners-from-a-base) is built without these, so they do not help if `/opt/hostedtoolcache` in the image belongs to another user.
 - One of them in the file `.env` in the runner's directory. It replaces the variable of the instance with the same name.
 - An existing `_work/_tool` in the runner's directory, which the runner then uses.
 
 Gitea's runner works in the same way, but only the variables choose another directory.
 
-If the chosen directory does not exist, the user that runs jobs must be able to create it, since runners do that for each job. Otherwise the runner fails with an error that says so. arvm creates `/opt/hostedtoolcache` itself, also if one of the variables names it.
+If the chosen directory does not exist, the user that runs jobs must be able to create it, since runners do that for each job. Otherwise the runner fails with an error that says so and has the path. arvm creates `/opt/hostedtoolcache` itself, also if one of the variables names it.
 
 ## The user that runs jobs
 

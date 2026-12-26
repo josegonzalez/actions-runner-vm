@@ -60,13 +60,17 @@ func TestInstanceEnv_Formats(t *testing.T) {
 
 func TestInstanceEnv_Invalid(t *testing.T) {
 	for _, tc := range []struct{ name, value, want string }{
-		{"1A", "s3cret", `"1A"`},
+		{"1A", "s3cret", "name not shown"}, // It can be a part of a value
+		{"A.B", "s3cret", `"A.B"`},
 		{"A-B", "s3cret", `"A-B"`},
 		{"", "s3cret", `""`},
 		{"A=s3cret", "s3cret", "name not shown"},
 		{"A\n", "s3cret", "name not shown"},
 		{"A", "s3cret\nx", "line break or NUL character for the variable A"},
 		{"A", "s3cret\x00", "line break or NUL character for the variable A"},
+		{"A", "s3cret" + strings.Repeat("x", 100<<10), "more than 100 KiB for the variable A"},
+		{"actions_runner_input_url", "s3cret", "arvm starts the runner with it"},
+		{"Actions_Runner_Hook_Job_Started", "s3cret", "instance.job_started_hook sets it"},
 		{"UID", "s3cret", "the variable UID"},
 		{"RANDOM", "s3cret", "the variable RANDOM"},
 		{"BASH_VERSINFO", "s3cret", "bash sets it itself"},
@@ -85,6 +89,40 @@ func TestInstanceEnv_Invalid(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), `"linux"`) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("%q: expected an error with %q and without the value, got %v", tc.name, tc.want, err)
 		}
+	}
+}
+
+func TestInstanceEnv_Size(t *testing.T) {
+	p := PoolConfig{Name: "p", Instance: InstanceConfig{Env: map[string]string{}}}
+	for i := range 10 {
+		p.Instance.Env[fmt.Sprintf("A%d", i)] = strings.Repeat("x", 100<<10)
+	}
+	if err := p.validateEnv(); err != nil {
+		t.Error(err)
+	}
+	p.Instance.Env["B"] = strings.Repeat("x", 100<<10)
+	if err := p.validateEnv(); err == nil || err.Error() != `pool "p" has variables of more than 1 MiB in instance.env` {
+		t.Errorf("Unexpected error %v", err)
+	}
+}
+
+func TestInstanceEnv_InvalidNames(t *testing.T) {
+	for env, want := range map[string]string{
+		"{\"\": 5}":          "name not shown",
+		"{A: foo,1s3cret: }": "name not shown",
+		"{A-B: s3cret}":      "name not shown",
+	} {
+		_, err := Parse([]byte(withEnv(t, env)), "yaml")
+		if err == nil || !strings.Contains(err.Error(), "pools[0].instance.env: "+envNameRule+" (line ") || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: expected an error with the line and without the name, got %v", env, err)
+		}
+	}
+}
+
+func TestInstanceEnv_NoName(t *testing.T) {
+	_, err := Parse([]byte(withEnv(t, "{~: 4711}")), "yaml")
+	if err == nil || err.Error() != "pools[0].instance.env: "+envNameRule+" (name not shown)" {
+		t.Errorf("Unexpected error %v", err)
 	}
 }
 

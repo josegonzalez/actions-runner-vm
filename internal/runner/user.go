@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -205,7 +206,11 @@ func (m *Manager) giveToUser(ctx context.Context, b types.Backend, instanceID, u
 	if user == config.RootUser {
 		return nil
 	}
-	if err := m.runSetupWith(ctx, b, instanceID, "owner script", []string{"bash", "-c", ownerScript, "owner", user, sw.dir}, strings.NewReader(variables), logOutput); err != nil {
+	var stdin io.Reader
+	if variables != "" {
+		stdin = strings.NewReader(variables)
+	}
+	if err := m.runSetupWith(ctx, b, instanceID, "owner script", []string{"bash", "-c", ownerScript, "owner", user, sw.dir}, stdin, logOutput); err != nil {
 		return fmt.Errorf("failed to prepare the user %s: %w", user, err)
 	}
 	return nil

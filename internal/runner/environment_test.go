@@ -35,7 +35,7 @@ func TestStartScript_PoolVariables(t *testing.T) {
 		"BACKSLASH": `\n\`, "WINDOWS": "a\r", "COMMAND": "$(touch marker)`touch marker`",
 		// Names that the script or bash use
 		"LINE": "1", "ARVM_RUN": "2", "ARVM_VARIABLES": "3", "ARVM_CONFIG": "4", "ARVM_USER": "5", "CONFIG": "6", "RUNNER_LOG": "/x", "DIR": "7", "LC_ALL": "xx",
-		"PATH": "/opt/pool:/opt/file:/usr/bin",
+		"PATH": "/opt/pool:/usr/bin",
 	}
 	for _, provider := range providers {
 		t.Run(provider, func(t *testing.T) {
@@ -66,6 +66,39 @@ func TestStartScript_PoolVariables(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// bash evaluates the values of some names, which could run a command as root.
+func TestStartScript_BashNames(t *testing.T) {
+	names := append([]string{
+		"BASH_SUBSHELL", "BASH_ARGV0", "BASH_COMPAT", "BASH_MONOSECONDS", "ACTIONS_RUNNER_INPUT_URL", "actions_runner_input_jitconfig",
+	}, config.BashNames...)
+	others := []string{"COLUMNS", "FUNCNEST", "HISTSIZE", "LINES", "MAILCHECK", "OPTARG", "TMOUT", "A"}
+	for _, provider := range providers {
+		st := newStartTest(t, provider)
+		value := "a[$(touch " + st.dir + "/marker)0]"
+		writeFile(t, filepath.Join(st.dir, "environment"), strings.Join(append(names, others...), "="+value+"\n")+"="+value+"\n")
+		vars, _ := st.run(t)
+		for _, name := range names {
+			if vars[name] == value {
+				t.Errorf("%s: expected %s to be skipped", provider, name)
+			}
+		}
+		if vars["A"] != value || exists(t, filepath.Join(st.dir, "marker")) {
+			t.Errorf("%s: expected the other variables and no command, got %v", provider, vars)
+		}
+	}
+}
+
+// Nothing in a terminal can stop the runner, whatever version of bash an instance has.
+func TestStartScript_Signals(t *testing.T) {
+	for _, provider := range providers {
+		st := newStartTest(t, provider)
+		writeScript(t, filepath.Join(st.dir, st.runner), "kill -INT $$; kill -QUIT $$; echo survived; env -0 >variables; mv variables started")
+		if _, log := st.run(t); log != "survived\n" {
+			t.Errorf("%s: expected the runner to ignore the signals, got %q", provider, log)
+		}
 	}
 }
 
@@ -120,7 +153,12 @@ func TestStartScript_Arguments(t *testing.T) {
 				}
 				writeScript(t, filepath.Join(st.dir, st.runner), "echo $$ >>'"+pids+`'; /usr/bin/env -0 >variables; echo "home $HOME"; mv variables started`)
 				st.env = []string{"PATH=" + bin + ":/usr/bin:/bin:/usr/sbin"} // chown is there on a Mac
-				st.variables = "A=s3cret\nRUNNER_TOOL_CACHE=/s3cret\n"
+				// Root must not start these
+				other := t.TempDir()
+				for _, name := range []string{"nohup", "setpriv"} {
+					writeScript(t, filepath.Join(other, name), "echo other >>'"+calls+"'")
+				}
+				st.variables = "A=s3cret\nRUNNER_TOOL_CACHE=/s3cret\nPATH=" + other + "\n"
 				writeFile(t, filepath.Join(st.dir, "environment"), "B=s3cret\n")
 				vars, log := st.run(t)
 				if vars["A"] != "s3cret" || vars["B"] != "s3cret" {
@@ -133,8 +171,8 @@ func TestStartScript_Arguments(t *testing.T) {
 				if err != nil || !strings.Contains(string(data), "nohup ") || strings.Contains(string(data), "setpriv ") != user {
 					t.Fatalf("Unexpected calls %q, %v", data, err)
 				}
-				if strings.Contains(string(data), "s3cret") {
-					t.Errorf("Expected no values in the arguments, got %q", data)
+				if strings.Contains(string(data), "s3cret") || strings.Contains(string(data), "other") || !strings.HasPrefix(vars["PATH"], other+":") {
+					t.Errorf("Expected no values in the arguments and no programs of the pool, got %q with %s", data, vars["PATH"])
 				}
 				ids, err := os.ReadFile(pids)
 				if list := strings.Fields(string(ids)); err != nil || len(list) < 2 || len(slices.Compact(list)) != 1 {
@@ -261,6 +299,10 @@ func TestPoolVariables_Cloning(t *testing.T) {
 	inputs := map[string]string{} // By the instance and the script
 	bt.b.onExec = func(id string, cmd []string, stdin io.Reader) *types.ExecResult {
 		if name := scripts[cmd[2]]; name == "owner" || name == "hook" || name == "start" {
+			if stdin == nil {
+				inputs[id+" "+name] = "none"
+				return nil
+			}
 			data, err := io.ReadAll(stdin)
 			if err != nil {
 				t.Error(err)
@@ -277,7 +319,7 @@ func TestPoolVariables_Cloning(t *testing.T) {
 	lines := "A=1\nRUNNER_TOOL_CACHE=/x\nACTIONS_RUNNER_HOOK_JOB_STARTED=" + startedHookPath + "\n"
 	start := inputs[first.Name+" start"]
 	want := map[string]string{
-		build + " owner": "", first.Name + " start": start,
+		build + " owner": "none", first.Name + " start": start,
 		second.Name + " owner": lines, second.Name + " hook": "echo a\n", second.Name + " start": start + "\n" + lines,
 	}
 	if strings.Count(start, "\n") != 1 || !maps.Equal(inputs, want) {
@@ -302,5 +344,32 @@ func TestPoolVariables_NotLogged(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "s3cret") {
 		t.Errorf("Expected no value in the log, got %s", log.String())
+	}
+}
+
+func TestPoolVariables_WithoutCloning(t *testing.T) {
+	tt := newTracked(t)
+	p := withUserName(tt.m.poolMgr.Get("test-pool").Config, "runner")
+	p.Instance.Env = map[string]string{"AGENT_TOOLSDIRECTORY": "/x"}
+	tt.m.poolMgr = pool.NewManager([]config.PoolConfig{p}, tt.s, tt.m.log)
+	id := tt.start()
+	tt.m.wg.Wait()
+	tt.want(id, StateIdle, true)
+	var inputs []string
+	for _, e := range tt.b.execs {
+		if e.cmd[2] == ownerScript {
+			inputs = append(inputs, e.stdin)
+		}
+	}
+	if !slices.Equal(inputs, []string{"AGENT_TOOLSDIRECTORY=/x\n"}) {
+		t.Errorf("Expected the script to run once with the variables, got %q", inputs)
+	}
+}
+
+func TestSetsToolCache(t *testing.T) {
+	for name, want := range map[string]bool{"RUNNER_TOOL_CACHE": true, "RUNNER_TOOLSDIRECTORY": true, "AGENT_TOOLSDIRECTORY": true, "A": false} {
+		if got := setsToolCache(config.InstanceConfig{Env: map[string]string{name: ""}}); got != want {
+			t.Errorf("Expected %v for %s, got %v", want, name, got)
+		}
 	}
 }

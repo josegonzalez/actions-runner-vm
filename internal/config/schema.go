@@ -103,9 +103,9 @@ type problem struct {
 // settings and of variables must be text, since the format does not keep how others are written.
 // lineOf returns the line of a key, or 0. It is nil if no line is known.
 func check(root map[string]any, quoted bool, lineOf func(path []any) int) error {
-	var problems []problem
+	problems := variableNames(root)
 	if quoted {
-		problems = unquotedSettings(root)
+		problems = append(problems, unquotedSettings(root)...)
 	}
 
 	var invalid *jsonschema.ValidationError
@@ -252,6 +252,19 @@ func unquotedSettings(root map[string]any) []problem {
 	return problems
 }
 
+// variableNames returns a problem for each wrong name of a variable of a pool.
+func variableNames(root map[string]any) []problem {
+	var problems []problem
+	for i, pool := range entriesOf(root, "pools") {
+		for name := range envOf(pool) {
+			if !envName.MatchString(name) {
+				problems = append(problems, problem{[]any{"pools", i, "instance", "env", name}, envNameRule, true})
+			}
+		}
+	}
+	return problems
+}
+
 // entriesOf returns the entries of a list, such as backends, with the settings
 // that were found. One that is not a section is nil.
 func entriesOf(root map[string]any, name string) []map[string]any {
@@ -283,6 +296,10 @@ func knownType(backend map[string]any) bool {
 // schemaProblems translates the errors of the schema library, whose own
 // messages contain values.
 func schemaProblems(root map[string]any, err *jsonschema.ValidationError) []problem {
+	// The library gives these a wrong path, so that variableNames reports them
+	if _, ok := err.ErrorKind.(*kind.PropertyNames); ok {
+		return nil
+	}
 	if len(err.Causes) > 0 {
 		var problems []problem
 		for _, cause := range err.Causes {

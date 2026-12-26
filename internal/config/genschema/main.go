@@ -70,7 +70,9 @@ func generate() ([]byte, error) {
 	pools := property(root, "pools").Items
 	instance := property(pools, "instance")
 	property(instance, "arch").Default = orbstack.DefaultArch
-	property(instance, "env").AdditionalProperties = anyText()
+	env := property(instance, "env")
+	env.AdditionalProperties = anyText()
+	env.PropertyNames = &jsonschema.Schema{Pattern: "^[A-Za-z_][A-Za-z0-9_]*$"}
 	logs := property(root, "logging")
 	property(property(logs, "runner_logs"), "retention_days").Default = 7
 	property(property(logs, "job_history"), "retention_days").Default = 30

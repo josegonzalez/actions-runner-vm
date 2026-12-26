@@ -29,7 +29,9 @@ chmod 0700 "$DIR/setup"
 // variables that the runner gets from /etc/environment and from the lines of jobVariables,
 // which it reads from stdin, and ARVM_TOOL_CACHE to the tool cache that these or the
 // instance choose. It executes and expands nothing in either of them.
-// It skips the names that bash does not allow to change, and that of the JIT config. The
+// It skips the names of the file that bash sets itself, as config.BashNames, since bash
+// evaluates the values of some of them, and those that the runner reads as its arguments,
+// whose case it ignores. Config refuses them for a pool. The
 // variables of the user that runs the jobs come last, so that nothing replaces them.
 // export_variables sets the variables of the shell itself, so that they are not in the
 // arguments of a program, which every user of the host can see. They can have names that
@@ -44,6 +46,19 @@ const environmentScript = `export_variables() {
 find_tool_cache() {
   ARVM_TOOL_CACHE="$(export_variables; printf %s "${RUNNER_TOOL_CACHE:-${RUNNER_TOOLSDIRECTORY:-$AGENT_TOOLSDIRECTORY}}")"
 }
+reserved_name() {
+  case "$1" in
+    BASH_ENV) return 1 ;;
+    _ | BASH | BASH_* | BASHOPTS | BASHPID | COMP_WORDBREAKS | DIRSTACK | EPOCHREALTIME | EPOCHSECONDS | EUID | FUNCNAME | \
+      GROUPS | HISTCMD | IFS | LINENO | OLDPWD | OPTERR | OPTIND | PIPESTATUS | PPID | PWD | RANDOM | SECONDS | \
+      SHELLOPTS | SHLVL | SRANDOM | UID) return 0 ;;
+  esac
+  local RESULT=1
+  shopt -s nocasematch
+  case "$1" in ACTIONS_RUNNER_INPUT_*) RESULT=0 ;; esac
+  shopt -u nocasematch
+  return "$RESULT"
+}
 read_environment() {
   local LINE NAME VALUE DIR FILE_PATH MISSING
   ARVM_VARIABLES=()
@@ -56,8 +71,8 @@ read_environment() {
       case "$VALUE" in
         \"*\" | \'*\') VALUE="${VALUE:1:${#VALUE}-2}" ;;
       esac
+      if reserved_name "$NAME"; then continue; fi
       case "$NAME" in
-        UID | EUID | PPID | BASHOPTS | BASH_VERSINFO | SHELLOPTS | ACTIONS_RUNNER_INPUT_JITCONFIG) ;;
         PATH) FILE_PATH="$VALUE" ;;
         *) ARVM_VARIABLES+=("$NAME=$VALUE") ;;
       esac
@@ -89,6 +104,19 @@ read_environment
 if [ -n "$ARVM_USER" ]; then
   ARVM_VARIABLES+=("HOME=$ARVM_HOME" "USER=$ARVM_USER" "LOGNAME=$ARVM_USER" "SHELL=${ARVM_SHELL:-/bin/sh}")
 fi
+`
+
+// startProgramScript is a part of the start scripts. Its function start_program replaces
+// the subshell that calls it with a program that runs as the user and in the background.
+// Root must not look for programs in the PATH of the pool. Not every version of bash keeps
+// ignoring the signals of a terminal for a program that a background subshell starts.
+const startProgramScript = `start_program() {
+  trap '' INT QUIT
+  if [ "${#ARVM_RUN[@]}" -gt 0 ]; then ARVM_RUN[0]="$(type -P setpriv || echo setpriv)"; fi
+  set -- "$(type -P nohup || echo nohup)" "${ARVM_RUN[@]}" "$@"
+  export_variables
+  exec "$@"
+}
 `
 
 // ownToolCacheScript is a part of other scripts, for GitHub's runner. Its function

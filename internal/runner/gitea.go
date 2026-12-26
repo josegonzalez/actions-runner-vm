@@ -66,7 +66,7 @@ rm -f .runner
 [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" .runner
 RUNNER_LOG=` + runnerLogPath + `
 { : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
-` + environmentScript + `if [ -z "$ARVM_TOOL_CACHE" ] && make_tool_cache; then
+` + environmentScript + startProgramScript + `if [ -z "$ARVM_TOOL_CACHE" ] && make_tool_cache; then
   ARVM_TOOL_CACHE=/opt/hostedtoolcache
 fi
 ARVM_CONFIG=()
@@ -77,7 +77,7 @@ if [ -n "$ARVM_TOOL_CACHE" ]; then
   [ -z "$ARVM_USER" ] || chown "$ARVM_OWNER" arvm.yaml
   ARVM_CONFIG=(--config arvm.yaml)
 fi
-(set -- "${ARVM_RUN[@]}" ./gitea-runner "${ARVM_CONFIG[@]}" daemon; export_variables; exec nohup "$@") >"$RUNNER_LOG" 2>&1 </dev/null &
+(start_program ./gitea-runner "${ARVM_CONFIG[@]}" daemon) >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
 const (

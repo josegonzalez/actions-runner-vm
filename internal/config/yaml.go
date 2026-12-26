@@ -68,6 +68,9 @@ func decodeYAML(data []byte) (any, func(path []any) int, error) {
 		}
 		for i, pool := range entriesOf(object, "pools") {
 			if env := envOf(pool); env != nil && i < len(texts.Pools) {
+				if value, ok := env[noName]; ok { // The parser leaves it out of a map of texts
+					texts.Pools[i][noName] = value
+				}
 				pool["instance"].(map[string]any)["env"] = texts.Pools[i]
 			}
 		}
@@ -142,6 +145,9 @@ func (p *yamlPools) UnmarshalYAML(node *yaml.Node) error {
 	}
 	return nil
 }
+
+// noName is what normalize makes of the name ~ or null.
+const noName = "<nil>"
 
 func textValues(texts map[string]yamlText) map[string]any {
 	values := make(map[string]any, len(texts))

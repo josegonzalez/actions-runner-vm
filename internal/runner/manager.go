@@ -1110,10 +1110,10 @@ if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
   [ -z "$ARVM_USER" ] || [ ! -e .setup_info ] || chown "$ARVM_OWNER" .setup_info
 fi
-` + environmentScript + ownToolCacheScript + `if [ -z "$ARVM_TOOL_CACHE" ] && ! own_tool_cache && make_tool_cache; then
+` + environmentScript + startProgramScript + ownToolCacheScript + `if [ -z "$ARVM_TOOL_CACHE" ] && ! own_tool_cache && make_tool_cache; then
   ARVM_VARIABLES+=(RUNNER_TOOL_CACHE=/opt/hostedtoolcache)
 fi
-(set -- "${ARVM_RUN[@]}" ./run.sh; export_variables; exec nohup "$@") >"$RUNNER_LOG" 2>&1 </dev/null &
+(start_program ./run.sh) >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
 // startRunner runs a start script. variables are the lines of jobVariables, and args the
