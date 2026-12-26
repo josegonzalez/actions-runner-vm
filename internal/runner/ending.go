@@ -34,6 +34,40 @@ type ending struct {
 	lost bool
 	// untouched is set until arvm tries to delete the instance, which can stop it.
 	untouched bool
+	// free is set if the runner was deleted before it got a job. mayHaveJob is set if it
+	// got one, or if its provider does not know it, which is also so after a job.
+	free, mayHaveJob bool
+}
+
+// noteJob notes that a runner has a job, or that it may have had one. The caller holds
+// the mutex.
+func (m *Manager) noteJob(id string) {
+	e := m.endings[id]
+	e.mayHaveJob = true
+	m.endings[id] = e
+}
+
+// noteFree notes that a runner without a job is being deleted. It reports whether that
+// is certain. The caller holds the mutex.
+func (m *Manager) noteFree(r *store.Runner) bool {
+	e := m.endings[r.ID]
+	switch State(r.State) {
+	case StatePending, StateProvisioning, StateRegistering, StateIdle:
+		e.free = !e.mayHaveJob && !r.JobEndedAt.Valid
+	default:
+		return false
+	}
+	m.endings[r.ID] = e
+	return e.free
+}
+
+// jobIsOver reports whether a runner whose instance is gone had no job, or one whose end
+// its provider reported. Otherwise the provider's number of jobs can still include it, and
+// looking for missing runners would create one that nobody needs. After a restart, only
+// the reported end is known for a terminating runner. The caller holds the mutex.
+func (m *Manager) jobIsOver(r *store.Runner) bool {
+	e := m.endings[r.ID]
+	return r.JobEndedAt.Valid || !e.mayHaveJob && (e.free || r.State == string(StateFailed))
 }
 
 // lose notes that a runner is lost, unless arvm has stopped its job. The caller holds

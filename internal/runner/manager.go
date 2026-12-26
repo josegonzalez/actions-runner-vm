@@ -98,6 +98,11 @@ type Options struct {
 	BaseMaxAges map[string]time.Duration
 	// Metrics records jobs and provisioning.
 	Metrics *metrics.Metrics
+	// OnFreed is called when a missing runner can be created earlier than at the next
+	// check: a runner without a job is being deleted, or the instance of a runner is gone.
+	// It is not called if the runner may have a job whose end was not reported. The
+	// manager is locked, so it must not wait.
+	OnFreed func()
 }
 
 // limits stop steps that hang, so they are generous. Time in which the host sleeps
@@ -131,6 +136,7 @@ type Manager struct {
 	checksums          checksums
 	lastOldJob         int64
 	jobLogDetails      bool
+	onFreed            func()
 	provisionSem       chan struct{}
 	logTimeout         time.Duration
 	followEvery        time.Duration
@@ -220,6 +226,9 @@ func NewManager(
 	for backend := range opts.BaseMaxAges {
 		opts.Metrics.AddCloning(backend)
 	}
+	if opts.OnFreed == nil {
+		opts.OnFreed = func() {}
+	}
 	m := &Manager{
 		store:              s,
 		backends:           backends,
@@ -232,6 +241,7 @@ func NewManager(
 		lookUpChecksums:    opts.RunnerChecksums,
 		lastOldJob:         opts.LastOldJob,
 		jobLogDetails:      opts.JobLogDetails,
+		onFreed:            opts.OnFreed,
 		provisionSem:       make(chan struct{}, max(1, opts.ProvisionConcurrency)),
 		logTimeout:         opts.LogTimeout,
 		followEvery:        opts.FollowInterval,
@@ -1224,6 +1234,7 @@ func (m *Manager) JobStarted(event types.JobEvent) error {
 		return err
 	}
 	m.gotJob(r.ID)
+	m.noteJob(r.ID)
 	if job.CompletedAt.Valid {
 		return nil
 	}

@@ -39,7 +39,7 @@ func TestCompare(t *testing.T) {
 	}{
 		{name: "the same"},
 		{name: "defaults written out", old: "image: a}", new: "image: a, user: runner}, max_runners: 10, enabled: true, provider: github"},
-		{name: "global default written out", new: "global: {max_concurrent_runners: 50, log_level: info}\nlogging: {runner_logs: {retention_days: 7}}\n"},
+		{name: "global default written out", new: "global: {max_concurrent_runners: 50, log_level: info, fast_refill: true}\nlogging: {runner_logs: {retention_days: 7}}\n"},
 		{name: "limits", old: "max_runners: 3, min_runners: 1", new: "max_runners: 4, min_runners: 2", changes: []string{"pools[mac].max_runners: 3 to 4", "pools[mac].min_runners: 1 to 2"}},
 		{name: "numbers of the server", new: "global: {max_concurrent_runners: 5, log_level: debug}\nlogging: {runner_logs: {retention_days: 1}, job_history: {retention_days: 2}}\n",
 			changes: []string{"global.log_level: info to debug", "global.max_concurrent_runners: 50 to 5", "logging.runner_logs.retention_days: 7 to 1", "logging.job_history.retention_days: 30 to 2"}},
@@ -132,7 +132,7 @@ func TestCompare_EverySetting(t *testing.T) {
 	walk("", func(cfg *Config) reflect.Value { return reflect.ValueOf(cfg).Elem() })
 
 	want := []string{
-		"global.log_level", "global.max_concurrent_runners", "pools[linux].max_runners", "pools[linux].min_runners", "pools[linux].keep_failed", "pools[linux].price_per_minute",
+		"global.log_level", "global.max_concurrent_runners", "global.fast_refill", "pools[linux].max_runners", "pools[linux].min_runners", "pools[linux].keep_failed", "pools[linux].price_per_minute",
 		"logging.runner_logs.retention_days", "logging.job_history.retention_days",
 	}
 	if !slices.Equal(reloadable, want) {

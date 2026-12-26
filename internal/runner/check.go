@@ -452,6 +452,7 @@ func (m *Manager) deleteUnknown(id string, answers bool) {
 	if err == nil && r != nil && m.settled(r) && !m.awaitsResult(r, answers) {
 		m.log.Info().Str("runner", id).Msg("Deleting runner that " + providerTitle(r.Provider) + " no longer knows")
 		m.lose(id)
+		m.noteJob(id)
 		_, err = m.terminate(r, true)
 	}
 	if err != nil {

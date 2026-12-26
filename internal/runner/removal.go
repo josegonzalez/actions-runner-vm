@@ -128,6 +128,9 @@ func (m *Manager) endRemoval(id string, own *removal, answer types.Removal, appl
 			}
 			r.Disabled = false
 		}
+		if answer == types.RemovalHasJob || answer == types.RemovalUnknown {
+			m.noteJob(id)
+		}
 		apply(r)
 	}
 	own.answer = answer

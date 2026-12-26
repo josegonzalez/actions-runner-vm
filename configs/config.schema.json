@@ -79,6 +79,14 @@
             "null"
           ]
         },
+        "fast_refill": {
+          "description": "Create a missing runner as soon as another one is deleted. Without this, it can start up to 10 seconds later, which helps hosts that are slow in the meantime.",
+          "default": true,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "runner_version": {
           "pattern": "^$|^\\d+\\.\\d+\\.\\d+$",
           "description": "The Actions runner version to install, such as 2.339.1. Defaults to the version that this release of arvm ships with.",

@@ -13,6 +13,8 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/runner"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
 // syncBuffer can be written and read at the same time.
@@ -412,4 +414,71 @@ func TestReload_Concurrent(t *testing.T) {
 		capacity, err := rt.srv.dispatcher.Capacity(group)
 		return err == nil && capacity == 29
 	})
+}
+
+// A deleted runner wakes all listeners, unless the setting is off.
+func TestReload_FastRefill(t *testing.T) {
+	rt := startReloads(t, &recorder{})
+	if len(rt.srv.refill.wakes) != 1 { // The server was made with one listener
+		t.Fatalf("Expected to wake one listener, got %d", len(rt.srv.refill.wakes))
+	}
+	for _, on := range []bool{false, true} {
+		rt.reload(t, rt.changed(func(cfg *config.Config) { cfg.Global.FastRefill = &on }))
+		rt.waitFor(t, func() bool { return rt.srv.refill.on.Load() == on })
+	}
+}
+
+func TestNew_FastRefill(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		like := newTestServer(t, "")
+		if err := like.store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		like.cfg.Global.FastRefill = &on
+		like.cfg.Gitea, like.cfg.Pools = testGitea(), append(like.cfg.Pools, giteaPool("g"))
+		srv, err := New(like.cfg, logging.New("fatal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(srv.refill.wakes) != 2 {
+			t.Errorf("Expected to wake both listeners, got %d", len(srv.refill.wakes))
+		}
+		wakes := 0
+		srv.refill.wakes = []func(){func() { wakes++ }}
+		if err := srv.store.CreateRunner(&store.Runner{ID: "r1", Name: "r1", PoolID: srv.cfg.Pools[0].Name, State: "pending"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.runnerMgr.(*runner.Manager).Delete(t.Context(), "r1"); err != nil {
+			t.Fatal(err)
+		}
+		if (wakes == 1) != on {
+			t.Errorf("Expected one call only with the setting, got %d with %v", wakes, on)
+		}
+		if err := srv.store.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestRefill_Order(t *testing.T) {
+	first := map[int]bool{}
+	for range 100 { // Always the same one would be a chance of 1 to 2^99
+		calls := 0
+		r := &refill{}
+		for i := range 2 {
+			r.wakes = append(r.wakes, func() {
+				if calls++; calls == 1 {
+					first[i] = true
+				}
+			})
+		}
+		r.on.Store(true)
+		r.freed()
+		if calls != 2 {
+			t.Fatalf("Expected to wake both, got %d calls", calls)
+		}
+	}
+	if len(first) != 2 {
+		t.Errorf("Expected each of them to be the first one at times, got %v", first)
+	}
 }

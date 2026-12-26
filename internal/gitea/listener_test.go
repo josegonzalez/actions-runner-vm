@@ -1239,6 +1239,15 @@ func TestListener_Waits(t *testing.T) {
 			}
 		}
 	}
+	only := func(incomplete string) step {
+		return func(lt *listenerTest) {
+			lt.api.onList = func(_ context.Context, status string, list *JobList) {
+				if status == incomplete {
+					list.Incomplete = errListLimit
+				}
+			}
+		}
+	}
 	skipped := func(on bool) step {
 		return func(lt *listenerTest) {
 			lt.api.onList = func(_ context.Context, _ string, list *JobList) {
@@ -1258,16 +1267,18 @@ func TestListener_Waits(t *testing.T) {
 		steps []step
 		want  []string
 	}{
-		"waits":                       {[]step{nothing, queued, nothing, running, nothing}, []string{"7 20s"}},
-		"blocked first":               {[]step{nothing, blocked, nothing, queued, running}, []string{"7 10s"}},
-		"waits since before arvm":     {[]step{queued, nothing, running}, nil},
-		"runs since before arvm":      {[]step{running}, nil},
-		"restart":                     {[]step{nothing, queued, restart, nothing, running}, nil},
-		"restart while it runs":       {[]step{nothing, queued, running, restart, nothing}, []string{"7 10s"}},
-		"never seen waiting":          {[]step{nothing, running}, []string{"7 0s"}},
-		"never seen after an outage":  {[]step{nothing, outage, both(over, running)}, nil},
-		"never seen, incomplete list": {[]step{incomplete(true), both(incomplete(false), running)}, nil},
-		"never seen, skipped job":     {[]step{skipped(true), both(skipped(false), running)}, []string{"7 0s"}},
+		"waits":                                       {[]step{nothing, queued, nothing, running, nothing}, []string{"7 20s"}},
+		"blocked first":                               {[]step{nothing, blocked, nothing, queued, running}, []string{"7 10s"}},
+		"waits since before arvm":                     {[]step{queued, nothing, running}, nil},
+		"runs since before arvm":                      {[]step{running}, nil},
+		"restart":                                     {[]step{nothing, queued, restart, nothing, running}, nil},
+		"restart while it runs":                       {[]step{nothing, queued, running, restart, nothing}, []string{"7 10s"}},
+		"never seen waiting":                          {[]step{nothing, running}, []string{"7 0s"}},
+		"never seen after an outage":                  {[]step{nothing, outage, both(over, running)}, nil},
+		"never seen, incomplete list":                 {[]step{incomplete(true), both(incomplete(false), running)}, nil},
+		"never seen, incomplete list of queued jobs":  {[]step{only(JobQueued), both(only(""), running)}, nil},
+		"never seen, incomplete list of running jobs": {[]step{only(JobInProgress), both(only(""), running)}, nil},
+		"never seen, skipped job":                     {[]step{skipped(true), both(skipped(false), running)}, []string{"7 0s"}},
 		"half an outage": {[]step{nothing, func(lt *listenerTest) { lt.api.runningErr = errServer },
 			func(lt *listenerTest) { lt.api.runningErr = nil; running(lt) }}, nil},
 		"ends before its start": {[]step{nothing, queued, func(lt *listenerTest) { ended(lt, 7, -time.Second) }}, nil},

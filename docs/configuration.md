@@ -68,6 +68,7 @@ Without it, send the signal with `kill -HUP` and the process ID of arvm. These s
 |---------|----------|---------|
 | `global` | `log_level` | At once |
 | `global` | `max_concurrent_runners` | Within about 10 seconds, for new runners |
+| `global` | `fast_refill` | At once |
 | `pools` | `max_runners`, `min_runners` | Within about 10 seconds, for new runners |
 | `pools` | `keep_failed` | Within about a minute, also for a machine that is already kept |
 | `pools` | `price_per_minute` | At once, also for older jobs |
@@ -127,10 +128,24 @@ global:
 | `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state. |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools, of GitHub and [Gitea](gitea.md#the-shared-limit) together. Jobs above the limit wait on GitHub or Gitea. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
+| `fast_refill` | `true` | Create a missing runner [as soon as another one is deleted](#replacing-runners), instead of up to 10 seconds later. |
 | `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. A runner in the image is only used if it [has this version](backends.md#images-that-contain-the-runner). |
 | `job_log_details` | `false` | Show the pool and the image of a runner in the [log of its job](#details-in-the-log-of-a-job) on GitHub. |
 
 A configuration needs a [`github`](#github) section, a [`gitea`](#gitea) section or both.
+
+### Replacing runners
+
+arvm looks for missing runners when it learns of new or finished jobs, and every 10 seconds. By default, it also does so as soon as one of these happens:
+
+- A runner without a job is being deleted, for example with `arvmctl runner delete`.
+- The instance of a runner is gone, so that its place under `max_runners` and `max_concurrent_runners` is free.
+
+This matters most if jobs wait for a free place. In a test with simulated jobs, where a pool with `max_runners: 1` needed 2 seconds to delete an instance, the next runner started 2 seconds after the end of a job instead of 6.5 seconds on average. The number of requests to GitHub was the same.
+
+Limits, disabled pools, a pause and the [delay after failures](multiple-hosts.md#how-jobs-are-shared) apply as always. If the runner may have had a job whose end GitHub or Gitea has not reported yet, arvm waits for that or for the next regular check, since it could otherwise create a runner that nobody needs.
+
+Set `fast_refill: false` if deleting an instance slows the host down so much that a new one should rather start later. That is usually the case then, but not at a fixed time.
 
 ### Details in the log of a job
 

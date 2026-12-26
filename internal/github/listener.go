@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"sync"
@@ -90,9 +91,11 @@ type Listener struct {
 	dispatcher Dispatcher
 	jobs       JobTracker
 	log        *logging.Logger
-	newRunners *rateLimit   // For the JIT configs of all scale sets
-	changed    sync.Map     // Names of the scale sets that disableUpdates tried to change
-	responses  []*responses // One for each group
+	newRunners *rateLimit        // For the JIT configs of all scale sets
+	changed    sync.Map          // Names of the scale sets that disableUpdates tried to change
+	responses  []*responses      // One for each group
+	wakes      []chan struct{}   // Like responses
+	order      func(n int) []int // The order in which Wake goes through wakes
 
 	convergeInterval time.Duration
 	minBackoff       time.Duration
@@ -113,9 +116,9 @@ func newListener(api scaleSetAPI, prefix string, groups []pool.Group, d Dispatch
 	if err != nil {
 		owner = "arvm"
 	}
-	answers := make([]*responses, len(groups))
+	answers, wakes := make([]*responses, len(groups)), make([]chan struct{}, len(groups))
 	for i := range answers {
-		answers[i] = &responses{}
+		answers[i], wakes[i] = &responses{}, make(chan struct{}, 1)
 	}
 	return &Listener{
 		api:              api,
@@ -127,6 +130,8 @@ func newListener(api scaleSetAPI, prefix string, groups []pool.Group, d Dispatch
 		log:              log,
 		newRunners:       newRateLimit("new runners", log),
 		responses:        answers,
+		wakes:            wakes,
+		order:            rand.Perm,
 		convergeInterval: 10 * time.Second,
 		minBackoff:       5 * time.Second,
 		maxBackoff:       5 * time.Minute,
@@ -149,7 +154,7 @@ func (l *Listener) Start(ctx context.Context) error {
 		go func() {
 			defer l.wg.Done()
 			// Runners keep provisioning with ctx when only the listener stops
-			l.run(listenCtx, ctx, g, l.responses[i])
+			l.run(listenCtx, ctx, g, l.responses[i], l.wakes[i])
 		}()
 	}
 	l.wg.Add(1)
@@ -176,6 +181,18 @@ func (l *Listener) Stop() {
 	cancel()
 	l.wg.Wait()
 	l.log.Info().Msg("GitHub listener stopped")
+}
+
+// Wake looks for missing runners in all groups at once instead of at the next check. It
+// does not wait for that. Several calls during a check lead to one more. The order is
+// random, since the first group often gets the only free place.
+func (l *Listener) Wake() {
+	for _, i := range l.order(len(l.wakes)) {
+		select {
+		case l.wakes[i] <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // scaleSetName returns a name that stays the same as long as the labels do.
@@ -247,12 +264,12 @@ func (r *responses) time() time.Time {
 }
 
 // run listens for a group's jobs, reconnecting until ctx is done. It
-// records in answers when GitHub answers.
-func (l *Listener) run(ctx, runnerCtx context.Context, g pool.Group, answers *responses) {
+// records in answers when GitHub answers, and looks for missing runners after wake.
+func (l *Listener) run(ctx, runnerCtx context.Context, g pool.Group, answers *responses, wake <-chan struct{}) {
 	backoff := l.minBackoff
 	for {
 		started := time.Now()
-		err := l.listen(ctx, runnerCtx, g, answers)
+		err := l.listen(ctx, runnerCtx, g, answers, wake)
 		if ctx.Err() != nil {
 			return
 		}
@@ -289,7 +306,7 @@ func retryWait(err error, backoff time.Duration) time.Duration {
 
 // listen opens a session for the group's scale set and handles its messages
 // until an error occurs.
-func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answers *responses) error {
+func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answers *responses, wake <-chan struct{}) error {
 	set, err := l.ensureScaleSet(ctx, g)
 	if err != nil {
 		return err
@@ -349,7 +366,7 @@ func (l *Listener) listen(ctx, runnerCtx context.Context, g pool.Group, answers 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.convergeLoop(convergeCtx, l.convergeInterval)
+		s.convergeLoop(convergeCtx, l.convergeInterval, wake)
 	}()
 	defer func() {
 		cancel()
@@ -504,17 +521,18 @@ func (s *scaler) update(msg *scaleset.RunnerScaleSetMessage) error {
 }
 
 // convergeLoop replaces failed runners and uses capacity that was freed while
-// no messages arrive.
-func (s *scaler) convergeLoop(ctx context.Context, interval time.Duration) {
+// no messages arrive: after wake, and regularly.
+func (s *scaler) convergeLoop(ctx context.Context, interval time.Duration, wake <-chan struct{}) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
 		case <-ticker.C:
-			s.converge()
 		}
+		s.converge()
 	}
 }
 

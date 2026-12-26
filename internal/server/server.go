@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"slices"
@@ -57,8 +58,26 @@ type Server struct {
 	reload *reloadFile
 	// retention is set by a reload, and replaces that of cfg
 	retention atomic.Pointer[config.LoggingConfig]
+	refill    *refill
 	// answers has the providers that are asked for jobs
 	answers []answers
+}
+
+// refill makes the listeners look for missing runners when a runner is deleted, while
+// global.fast_refill is on.
+type refill struct {
+	on    atomic.Bool
+	wakes []func() // One for each listener. Set before the runner manager is used
+}
+
+func (r *refill) freed() {
+	if !r.on.Load() {
+		return
+	}
+	// Not always GitHub first, which could then get most of the free places
+	for _, i := range rand.Perm(len(r.wakes)) {
+		r.wakes[i]()
+	}
 }
 
 // backends is the part of backend.Coordinator that the server controls.
@@ -190,9 +209,13 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		return nil, err
 	}
 
+	fast := &refill{}
+	fast.on.Store(cfg.Global.RefillsFast())
+
 	// Initialize runner manager
 	options := runnerOptions(cfg, ghClient)
 	options.LastOldJob, options.BaseMaxAges, options.Metrics = lastOld, baseMaxAges, m
+	options.OnFreed = fast.freed
 	runnerMgr := runner.NewManager(s, coord, providers, poolMgr, options, log.WithComponent("runner"))
 
 	// Initialize job dispatcher
@@ -212,6 +235,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	if ghClient != nil {
 		listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.GroupsOf(config.ProviderGitHub), disp, runnerMgr, log.WithComponent("listener"))
 		listeners = append(listeners, listener)
+		fast.wakes = append(fast.wakes, listener.Wake)
 		apiServer.WatchGitHub(listener.LastResponse)
 		asked = append(asked, answers{config.ProviderGitHub, "GitHub", listener.LastResponse, problemAfter})
 
@@ -227,6 +251,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		// Also without a pool, since runners can be left from before
 		listener := gitea.NewListener(giteaClient, interval, poolMgr, s, disp, runnerMgr, log.WithComponent("gitea"))
 		listeners = append(listeners, listener)
+		fast.wakes = append(fast.wakes, listener.Wake)
 		if len(poolMgr.GroupsOf(config.ProviderGitea)) > 0 {
 			apiServer.WatchGitea(listener.LastResponse, interval)
 			last := func() (time.Time, bool) { return listener.LastResponse(), true }
@@ -251,6 +276,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		listeners:  listeners,
 		apiServer:  apiServer,
 		answers:    asked,
+		refill:     fast,
 
 		watchRunnerVersion: watchRunnerVersion,
 		watchRateLimits:    watchRateLimits,

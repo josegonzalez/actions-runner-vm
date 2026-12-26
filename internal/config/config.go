@@ -61,6 +61,9 @@ type GlobalConfig struct {
 	MaxConcurrentRunners int `yaml:"max_concurrent_runners" toml:"max_concurrent_runners" json:"max_concurrent_runners" jsonschema:"minimum=0,default=50" reload:"true"`
 	// How many runners are provisioned at once
 	DispatchConcurrency int `yaml:"dispatch_concurrency" toml:"dispatch_concurrency" json:"dispatch_concurrency" jsonschema:"minimum=0,default=50"`
+	// Create a missing runner as soon as another one is deleted. Without this, it can
+	// start up to 10 seconds later, which helps hosts that are slow in the meantime
+	FastRefill *bool `yaml:"fast_refill" toml:"fast_refill" json:"fast_refill" jsonschema:"default=true" reload:"true"`
 	// The Actions runner version to install, such as 2.339.1. Defaults to the
 	// version that this release of arvm ships with
 	RunnerVersion string `yaml:"runner_version" toml:"runner_version" json:"runner_version" jsonschema:"pattern=^\\d+\\.\\d+\\.\\d+$,example=2.339.1"`
@@ -179,6 +182,10 @@ type PoolConfig struct {
 	// change that until arvm restarts
 	Enabled *bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=true"`
 }
+
+// RefillsFast reports whether arvm looks for missing runners as soon as a runner is
+// deleted.
+func (g GlobalConfig) RefillsFast() bool { return g.FastRefill == nil || *g.FastRefill }
 
 // JobTimeLimit returns how long a job in the pool may run, or 0 if there is no limit.
 func (p PoolConfig) JobTimeLimit() (time.Duration, error) {
@@ -439,6 +446,9 @@ func (c *Config) setDefaults() {
 	}
 	if c.Global.DispatchConcurrency == 0 {
 		c.Global.DispatchConcurrency = 50
+	}
+	if c.Global.FastRefill == nil {
+		c.Global.FastRefill = new(true)
 	}
 	c.setProviderDefaults()
 	if c.API.Listen == "" {
