@@ -101,7 +101,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 // website may have made the browser send it.
 func (s *Server) serveWithoutToken(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	message := s.checkHost(r)
-	if message == "" && new(http.CrossOriginProtection).Check(r) != nil {
+	if message == "" && dashboard.FromOtherWebsite(r) {
 		message = "Requests from other websites need a token"
 		if s.cfg.Auth.Mode == "none" {
 			message = "Requests from other websites are not allowed"

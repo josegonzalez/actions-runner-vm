@@ -56,7 +56,7 @@ If you configured such a backend, `api.auth.mode` decides what arvm does:
 A browser on a machine that can reach arvm can also send it requests for a website. Browsers never add a token on their own, so arvm checks the requests that it accepts without one, and answers `403 Forbidden` if a check fails:
 
 - **Host name:** over plain HTTP, the address of the server must be an IP address, `localhost`, a name that ends in `.localhost`, or a name in [`api.allowed_hosts`](configuration.md#api). The port does not matter.
-- **Other websites:** requests that a browser sends from another website can only read, with `GET`, `HEAD` or `OPTIONS`.
+- **Other websites:** requests that a browser sends for another website are refused, also from another port of the same host. Links still work, so other pages can link to `/api/v1/metrics` and the like.
 
 In `none` and `optional` mode, `arvmctl` and `curl` work without a token when they use `localhost` or an IP address. For a name such as `http://runner-host:8443`, add `runner-host` to `api.allowed_hosts`, or send a token in `optional` mode:
 
@@ -68,6 +68,7 @@ api:
 - In `none` mode, requests with a token are checked too, since it is ignored.
 - Requests to `/health` and `/ready`, also under `/api/v1/`, and those that manage tokens are not checked.
 - With [TLS](configuration.md#api), arvm does not check the host name. A browser that connects to arvm directly refuses a certificate for another name.
+- **Over plain HTTP to another address than `localhost`,** browsers do not say that a request is for another website. arvm then still refuses requests that change something, and those of scripts that ask to read the answer. Others, such as those for images, are answered. The website cannot read the answers, but arvm does the work. To prevent that, listen on `localhost`, enable [TLS](configuration.md#api), or set the mode to `required`.
 - Behind a proxy, arvm can only check the host name that it receives. If the proxy connects over plain HTTP and passes on the original name, add that name to `api.allowed_hosts`, or send a token. If the proxy replaces the name or connects to arvm over TLS, the check cannot help: let the proxy accept only its own names, or set the mode to `required`.
 - The checks do not protect the API from other users and programs that can reach it. Only `required` does.
 

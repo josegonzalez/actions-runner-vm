@@ -89,6 +89,13 @@ func (d *Dashboard) Authorize(w http.ResponseWriter, r *http.Request, scope stri
 		return
 	}
 
+	// Also with a session, since browsers send it with requests of another program on the
+	// same host. A page would only make more work
+	if scope != ScopePublic && FromOtherWebsite(r) {
+		http.Error(w, "Requests from other websites are not allowed. Links to this page are.", http.StatusForbidden)
+		return
+	}
+
 	token, err := d.lookup(w, r)
 	if err != nil {
 		d.deps.Log.Error().Err(err).Msg("Failed to check API token")
@@ -173,6 +180,20 @@ func sameOrigin(r *http.Request) bool {
 		scheme = "https"
 	}
 	return origin == scheme+"://"+r.Host
+}
+
+// FromOtherWebsite reports whether a browser sent a request for another website, unless it
+// opens a page through a link. Browsers only say so over HTTPS and to loopback addresses.
+// Elsewhere, only requests with an Origin header are recognized.
+func FromOtherWebsite(r *http.Request) bool {
+	// Go lets all requests pass that only read
+	changes := *r
+	changes.Method = http.MethodPost
+	if new(http.CrossOriginProtection).Check(&changes) == nil {
+		return false
+	}
+	reads := r.Method == http.MethodGet || r.Method == http.MethodHead
+	return !reads || r.Header.Get("Sec-Fetch-Mode") != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document"
 }
 
 func isHTMX(r *http.Request) bool {
