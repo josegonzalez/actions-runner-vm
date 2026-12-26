@@ -110,7 +110,7 @@ func setAuthMode(cfg *config.Config, path, goos string, log *logging.Logger) {
 	}
 	if auth.Default {
 		event := log.Warn().Strs("backends", auth.Open)
-		how := "arvm token create --scope admin"
+		how := "arvm token create --scope admin in the directory where arvm is started,"
 		if command := createTokenCommand(path, cfg.Database.Path); command != "" {
 			event, how = event.Str("command", command), "this command"
 		}

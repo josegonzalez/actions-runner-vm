@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,6 +271,38 @@ func TestTokenCreate_PrintsDatabase(t *testing.T) {
 	}
 	if want := "Database: " + filepath.Join(data, "arvm", "state.db") + "\n"; stderr.String() != want || strings.Contains(out.String(), "Database") {
 		t.Errorf("Expected %q only on stderr, got %q and %q", want, stderr.String(), out.String())
+	}
+}
+
+func TestTokenCreate_PrintsFileOfDatabase(t *testing.T) {
+	path := filepath.Join(isolate(t), "config.yaml")
+	t.Chdir(t.TempDir())
+	setConfigFlag(t, path)
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	tokenCreateCmd.SetOut(io.Discard)
+	tokenCreateCmd.SetErr(&stderr)
+	t.Cleanup(func() {
+		tokenCreateCmd.SetOut(nil)
+		tokenCreateCmd.SetErr(nil)
+	})
+	for database, want := range map[string]string{
+		"a.db":                          "Database: " + dir + "/a.db\n",
+		"file:b.db":                     "Database: " + dir + "/b.db\n",
+		"file:" + dir + "/c%20d.db?a=b": "Database: " + dir + "/c d.db\n",
+		":memory:":                      "",
+	} {
+		stderr.Reset()
+		writeServeConfig(t, path, "", "database: {path: '"+database+"'}\n")
+		if err := tokenCreateCmd.RunE(tokenCreateCmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		if stderr.String() != want {
+			t.Errorf("Expected %q for %s, got %q", want, database, stderr.String())
+		}
 	}
 }
 

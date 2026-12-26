@@ -96,11 +96,12 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// It depends on the environment, which can be another one than that of the server
-	database := cfg.Database.Path
-	if path, err := filepath.Abs(database); err == nil {
-		database = path
+	if database, err := store.FilePath(cfg.Database.Path); err == nil && database != "" {
+		if path, err := filepath.Abs(database); err == nil {
+			database = path
+		}
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Database: %s\n", cleanText(database))
 	}
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Database: %s\n", cleanText(database))
 
 	if err := tokenoutput.Write(cmd.OutOrStdout(), token.ID, secret, token.ExpiresAt.Time); err != nil {
 		cmd.SilenceUsage = true // It would hide the ID

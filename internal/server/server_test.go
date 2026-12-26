@@ -23,6 +23,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
@@ -425,19 +426,70 @@ func TestCheckFiles(t *testing.T) {
 }
 
 // What was set by mistake can be anything, such as a password.
-func TestCheckFiles_ValuesAreNotPrinted(t *testing.T) {
-	t.Chdir(t.TempDir())
-	for _, value := range []string{
-		strings.Repeat("0123456789", 4), "hunter2", "docker pull node:24", "#!/bin/sh\necho hunter2\n", "curl https://bob:hunter2@host/x",
-	} {
-		for setting, instance := range map[string]config.InstanceConfig{
-			"instance.user_data":    {UserData: value},
-			"instance.setup_script": {SetupScript: value},
-		} {
-			err := checkFiles([]config.PoolConfig{{Name: "p1", Instance: instance}})
-			if want := setting + " of pool p1 is not the path of a file that can be read"; err == nil || err.Error() != want {
-				t.Errorf("Expected %q for %q, got %v", want, value, err)
+func TestFileSettings_ValuesAreNotPrinted(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	// They exist, but none of the settings can use them
+	if err := errors.Join(os.WriteFile("exists", []byte("two words\n"), 0o600), os.WriteFile("exists.yaml", nil, 0)); err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]func(cfg *config.Config, value string){
+		"gitea.token_path": func(cfg *config.Config, value string) {
+			cfg.Gitea = testGitea()
+			cfg.Gitea.Token, cfg.Gitea.TokenPath = "", value
+		},
+		"github.private_key_path": func(cfg *config.Config, value string) { cfg.GitHub.PrivateKey, cfg.GitHub.PrivateKeyPath = "", value },
+		"api.tls.cert_file": func(cfg *config.Config, value string) {
+			cfg.API.TLS = config.TLSConfig{Enabled: true, CertFile: value, KeyFile: "exists"}
+		},
+		"api.tls.key_file": func(cfg *config.Config, value string) {
+			cfg.API.TLS = config.TLSConfig{Enabled: true, CertFile: "exists", KeyFile: value}
+		},
+		"instance.user_data of pool p1":    func(cfg *config.Config, value string) { cfg.Pools[0].Instance.UserData = value },
+		"instance.setup_script of pool p1": func(cfg *config.Config, value string) { cfg.Pools[0].Instance.SetupScript = value },
+	}
+	valid := newTestServer(t, "127.0.0.1:0")
+	valid.shutdown()
+	start := func(setting, value string) string {
+		cfg := *valid.cfg
+		cfg.Pools = []config.PoolConfig{{Name: "p1", Backend: cfg.Backends[0].Name}}
+		settings[setting](&cfg, value)
+		srv, err := New(&cfg, valid.log)
+		if err == nil {
+			defer srv.shutdown()
+			var l net.Listener
+			if l, err = srv.apiServer.Listen(); err == nil {
+				_ = l.Close()
+				return ""
 			}
+		}
+		return err.Error()
+	}
+	for setting := range settings {
+		for _, value := range []string{
+			"hunter2", "ghp_" + strings.Repeat("a1", 18), "token hunter2", strings.Repeat("0123456789", 4), strings.Repeat("0123ABCDEF", 4),
+			"password: hunter2", "#cloud-config\npassword: hunter2\n", valid.cfg.GitHub.PrivateKey, "docker pull node/x", "cat a/b", "q83vEjRWeJ/+q83vEjRWeA==",
+			"https://bob:hunter2@host/x", "conf/missing",
+		} {
+			if got := start(setting, value); !strings.HasSuffix(got, hide.NoFile(setting)) || strings.Contains(got, value) {
+				t.Errorf("%s: expected an error without %q, got %q", setting, value, got)
+			}
+		}
+		for _, value := range []string{"/missing/file", "./missing", "../missing", "~/missing", filepath.Join(dir, "missing")} {
+			if got := start(setting, value); !strings.Contains(got, setting) || !strings.Contains(got, value) {
+				t.Errorf("%s: expected an error with %q, got %q", setting, value, got)
+			}
+		}
+	}
+	for setting, value := range map[string]string{
+		"gitea.token_path": "exists", "github.private_key_path": "exists", "instance.setup_script of pool p1": "exists",
+		"api.tls.cert_file": "exists.yaml", "api.tls.key_file": "exists.yaml", "instance.user_data of pool p1": "exists.yaml",
+	} {
+		if value == "exists.yaml" && os.Geteuid() == 0 {
+			continue // root can read it
+		}
+		if got := start(setting, value); !strings.Contains(got, setting) || !strings.Contains(got, " "+value) {
+			t.Errorf("%s: expected an error with the path %s, got %q", setting, value, got)
 		}
 	}
 }

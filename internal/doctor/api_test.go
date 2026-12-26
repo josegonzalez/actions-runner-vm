@@ -84,7 +84,7 @@ func TestAPIAccess_Command(t *testing.T) {
 
 	// Such a path cannot be printed as it is
 	s.config = filepath.Join(s.home, "a\nb", "config.yaml")
-	if l := s.run().expect(OK, "API access"); !strings.HasSuffix(l.text, ": arvm token create --scope admin") {
+	if l := s.run().expect(OK, "API access"); !strings.HasSuffix(l.text, ", in the directory where it is started: arvm token create --scope admin") {
 		t.Errorf("Expected a short command, got %s", l.text)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/bradleyfalzon/ghinstallation/v2"
 	"github.com/google/go-github/v60/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -84,7 +84,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 	}}
 	transport, err := ghinstallation.New(&tokenTransport{restTransport}, cfg.AppID, cfg.InstallationID, privateKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create GitHub transport: %w", err)
+		return nil, keyError(cfg, err)
 	}
 
 	httpClient := &http.Client{Transport: transport, Timeout: rest.Timeout}
@@ -148,11 +148,18 @@ func readPrivateKey(cfg config.GitHubConfig) ([]byte, error) {
 	if cfg.PrivateKeyPath == "" {
 		return nil, errors.New("private key is required")
 	}
-	privateKey, err := os.ReadFile(cfg.PrivateKeyPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read private key: %w", err)
+	return hide.ReadFile(privateKeyPath, cfg.PrivateKeyPath)
+}
+
+const privateKeyPath = "github.private_key_path"
+
+// keyError returns an error about a private key that was read, but is not one.
+func keyError(cfg config.GitHubConfig, err error) error {
+	err = fmt.Errorf("%w: %w", ErrPrivateKey, err)
+	if cfg.PrivateKey != "" {
+		return fmt.Errorf("github.private_key is %w", err)
 	}
-	return privateKey, nil
+	return hide.FileError(privateKeyPath, cfg.PrivateKeyPath, fmt.Errorf("%s is %w", cfg.PrivateKeyPath, err))
 }
 
 // maxRESTAnswer limits how much of an answer of the REST API is read.

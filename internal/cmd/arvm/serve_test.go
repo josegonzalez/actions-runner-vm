@@ -143,7 +143,7 @@ func TestSetAuthMode_NoCommand(t *testing.T) {
 		if works != strings.HasSuffix(command, " --config '"+path+"'") || !works && command != "" {
 			t.Errorf("Expected a command for %q: %t, got %q", name, works, command)
 		}
-		if works == strings.Contains(message, "arvm token create") {
+		if works == strings.Contains(message, "arvm token create --scope admin in the directory where arvm is started, as the user") {
 			t.Errorf("Expected the name of the command in the message for %q: %t, got %s", name, !works, message)
 		}
 	}

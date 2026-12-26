@@ -23,6 +23,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
@@ -142,7 +143,7 @@ func TestNew_InvalidGitea(t *testing.T) {
 		}, "gitea.token_path"},
 		"token as the path": {func(cfg *config.GiteaConfig) {
 			cfg.Token, cfg.TokenPath = "", strings.Repeat("0123456789", 4)
-		}, "gitea.token_path is a token"},
+		}, hide.NoFile("gitea.token_path")},
 		"token":    {func(cfg *config.GiteaConfig) { cfg.Token = "two words" }, "failed to initialize Gitea client"},
 		"interval": {func(cfg *config.GiteaConfig) { cfg.PollInterval = "often" }, "invalid gitea.poll_interval"},
 	} {

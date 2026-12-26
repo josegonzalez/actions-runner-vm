@@ -7,6 +7,7 @@ import (
 	"net"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 )
 
 // Listen opens the server's address, and reads the certificate if TLS is
@@ -23,9 +24,17 @@ func (s *Server) Listen() (net.Listener, error) {
 }
 
 func loadCertificate(cfg config.TLSConfig) (tls.Certificate, error) {
-	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+	certificate, err := hide.ReadFile("api.tls.cert_file", cfg.CertFile)
 	if err != nil {
-		return cert, fmt.Errorf("failed to load the TLS certificate: %w", err)
+		return tls.Certificate{}, err
+	}
+	key, err := hide.ReadFile("api.tls.key_file", cfg.KeyFile)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	cert, err := tls.X509KeyPair(certificate, key)
+	if err != nil {
+		return cert, fmt.Errorf("cannot use the TLS certificate of api.tls.cert_file with the key of api.tls.key_file: %w", err)
 	}
 	return cert, nil
 }

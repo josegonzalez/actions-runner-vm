@@ -13,6 +13,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	runnerversion "github.com/josegonzalez/actions-runner-vm/internal/runner/version"
 )
@@ -102,23 +103,24 @@ func (d *doctor) keyProblem(err error) Result {
 	path := d.cfg.GitHub.PrivateKeyPath
 	inFile := d.cfg.GitHub.PrivateKey == ""
 	switch {
-	case inFile && !d.isPath(path):
-		return problem("github.private_key_path is not the path of a file that can be read", saveKey)
+	case inFile && !d.isFile(path):
+		return problem(hide.NoFile("github.private_key_path"), saveKey)
 	case errors.Is(err, github.ErrPrivateKey) && inFile:
 		return problem(path+" is not a private key", "Download a new private key in the settings of the app, and save it there unchanged")
 	case errors.Is(err, github.ErrPrivateKey):
 		return problem("github.private_key is not a private key", "Set it to the whole text of the key file, with its line breaks")
 	case errors.Is(err, fs.ErrNotExist):
-		return problem("the private key "+path+" does not exist", "Correct github.private_key_path. A relative path starts at the directory that arvm is started in")
+		return problem("the file of github.private_key_path does not exist: "+path, "Correct github.private_key_path. A relative path starts at the directory that arvm is started in")
 	case errors.Is(err, fs.ErrPermission):
-		return d.unreadable("private key", path)
+		return d.unreadable("github.private_key_path", path)
 	}
 	return problem(err.Error(), "Correct the github section of the configuration. See "+docs+"configuration.md#github")
 }
 
-// unreadable describes a secret file that this user may not read.
-func (d *doctor) unreadable(kind, path string) Result {
-	text := fmt.Sprintf("%s may not read the %s %s", who(d.Euid()), kind, path)
+// unreadable describes the file of a setting that this user may not read. The word token
+// right before the path would hide it.
+func (d *doctor) unreadable(setting, path string) Result {
+	text := fmt.Sprintf("%s may not read the file of %s: %s", who(d.Euid()), setting, path)
 	if info, err := os.Lstat(path); err == nil && isPlain(info) && uidOf(info) == d.Euid() {
 		if command := d.shell("chmod", "u+r", absolute(path)); command != "" {
 			return problem(text, "Run: "+command)

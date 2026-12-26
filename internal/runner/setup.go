@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -71,14 +72,19 @@ const maxSetupScript = 1 << 20
 // openRegular opens a file, but nothing else, such as a pipe, which would wait for a
 // writer.
 func openRegular(path string) (*os.File, error) {
-	info, err := os.Stat(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
 	}
-	return os.Open(path)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 // CheckUserData returns an error if a pool's user data file cannot be read. An empty

@@ -127,6 +127,7 @@ type doctor struct {
 	inspector    *github.Inspector
 	installation *github.Installation
 
+	changed          map[string]bool     // Whether a pool is enabled, if a command changed that
 	backends         map[string][]Result // By the name of the check
 	running          sync.WaitGroup      // Checks, also those that were left behind
 	width            int
@@ -137,7 +138,7 @@ type doctor struct {
 // Run runs all checks and prints what they find. It returns the number of
 // problems.
 func Run(ctx context.Context, opts Options) (problems int, err error) {
-	d := &doctor{Options: opts, quiet: logging.NewWithOutput("fatal", io.Discard), failed: map[string]bool{}}
+	d := &doctor{Options: opts, quiet: logging.NewWithOutput("fatal", io.Discard), failed: map[string]bool{}, changed: map[string]bool{}}
 	d.setDefaults()
 	defer d.wait()
 
@@ -204,7 +205,8 @@ func (d *doctor) tryBackends(ctx context.Context, checks []check) {
 	starts := slices.ContainsFunc(results, func(found []Result) bool { return !slices.ContainsFunc(found, fails) })
 	pools := map[string][]string{} // Names of the enabled pools by the check of their backend
 	for _, p := range d.cfg.Pools {
-		if p.IsEnabled() {
+		enabled, changed := d.changed[p.Name]
+		if enabled || !changed && p.IsEnabled() {
 			name := backendCheck(p.Backend)
 			pools[name] = append(pools[name], p.Name)
 		}

@@ -56,7 +56,7 @@ func NewInspector(cfg config.GitHubConfig, log *logging.Logger) (*Inspector, err
 		applies: func(*http.Request) bool { return true },
 	}}, cfg.AppID, key)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrPrivateKey, err)
+		return nil, keyError(cfg, err)
 	}
 	client, err := newClient(cfg, rest, scaleSets, m, log)
 	if err != nil {

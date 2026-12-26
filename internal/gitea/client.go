@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -113,18 +112,19 @@ func NewClient(cfg config.GiteaConfig, m *metrics.Metrics) (*Client, error) {
 		if cfg.TokenPath == "" {
 			return nil, errors.New("gitea.token_path or gitea.token is required")
 		}
-		content, err := os.ReadFile(cfg.TokenPath)
-		if err != nil && hide.IsGiteaToken(cfg.TokenPath) {
-			return nil, errors.New("gitea.token_path is a token, but it must be the path of a file that has the token")
-		}
+		content, err := hide.ReadFile("gitea.token_path", cfg.TokenPath)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read gitea.token_path: %w", err)
+			return nil, err
 		}
 		token = string(content)
 	}
 	token = strings.TrimSpace(token)
 	if !tokenPattern.MatchString(token) {
-		return nil, errors.New("the Gitea token is empty or has characters that a token cannot have")
+		err := errors.New("the Gitea token is empty or has characters that a token cannot have")
+		if cfg.Token == "" {
+			err = hide.FileError("gitea.token_path", cfg.TokenPath, fmt.Errorf("%s: %w", cfg.TokenPath, err))
+		}
+		return nil, err
 	}
 
 	path, err := scopePath(cfg.Scope)

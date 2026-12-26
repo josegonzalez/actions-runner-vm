@@ -28,13 +28,13 @@ func (d *doctor) addConfigSecrets(cfg *config.Config) {
 	d.addSecret(cfg.Gitea.Token)
 	// What was set by mistake can be anything
 	for _, value := range []string{cfg.GitHub.PrivateKeyPath, cfg.API.TLS.CertFile, cfg.API.TLS.KeyFile, cfg.Gitea.TokenPath} {
-		if !d.isPath(value) {
+		if !d.isFile(value) {
 			d.addSecret(value)
 		}
 	}
 	for _, p := range cfg.Pools {
 		for _, value := range []string{p.Instance.UserData, p.Instance.SetupScript} {
-			if !d.isPath(value) {
+			if !d.isFile(value) {
 				d.addSecret(value)
 			}
 		}
@@ -49,10 +49,9 @@ func (d *doctor) addConfigSecrets(cfg *config.Config) {
 	}
 }
 
-// isPath reports whether a value looks like a path, and not like a secret or the
-// contents of the file. Only such a value may be printed. An empty one is fine.
-func (d *doctor) isPath(value string) bool {
-	return hide.IsPath(value) && d.clean(value) == value
+// isFile reports whether the value of a setting for the path of a file may be printed.
+func (d *doctor) isFile(value string) bool {
+	return hide.IsFile(value) && d.clean(value) == value
 }
 
 var (
@@ -60,7 +59,7 @@ var (
 	namePattern = regexp.MustCompile(`^[A-Za-z0-9_./-]{0,100}$`)
 )
 
-// isAddress is like isPath, for addresses with a port that is a number or known.
+// isAddress is like isFile, for addresses with a port that is a number or known.
 func isAddress(value string) bool {
 	host, port, err := net.SplitHostPort(value)
 	if err != nil || !hostPattern.MatchString(host) {
@@ -70,7 +69,7 @@ func isAddress(value string) bool {
 	return err == nil
 }
 
-// isName is like isPath, for names.
+// isName is like isFile, for names.
 func isName(value string) bool { return namePattern.MatchString(value) }
 
 // holdsKey reports whether a path is a key that was given instead of its path.

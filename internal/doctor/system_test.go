@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
 func TestBackends(t *testing.T) {
@@ -108,6 +109,25 @@ func TestBackends_Pools(t *testing.T) {
 			}
 		})
 	}
+}
+
+// What a command changed wins over the configuration.
+func TestBackends_ChangedPools(t *testing.T) {
+	s := newSetup(t)
+	s.backends = dockerBackend + "  - {name: broken, type: lxd}\n"
+	s.pools = "  - {name: p1, backend: broken, labels: [linux], instance: {image: x}}\n" +
+		"  - {name: p2, enabled: false, backend: local, labels: [linux], instance: {image: x}}\n"
+	s.tool("lxc", "echo no daemon >&2; exit 1")
+	db, _ := s.database(s.server(), 0)
+	s.run().expect(Problem, "backend broken", "no runners for the pool p1: ")
+	if err := db.UpsertPoolState(&store.PoolState{Name: "p2", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.check().expect(Warning, "backend broken", "no runners for the pool p1: ")
+	if err := errors.Join(db.UpsertPoolState(&store.PoolState{Name: "p1"}), db.DeletePoolState("p2")); err != nil {
+		t.Fatal(err)
+	}
+	s.check().expect(Warning, "backend broken", "arvm starts without this backend: ")
 }
 
 // Backends get the time that the server gives them.

@@ -68,19 +68,11 @@ func (d *doctor) configuration(ctx context.Context) Result {
 	return r
 }
 
-// listen is api.CheckListen, but does not print values that are not a path or an
-// address.
+// listen is api.CheckListen, but does not print a value that is not an address.
 func (d *doctor) listen(ctx context.Context, cfg config.APIConfig) error {
 	err := api.CheckListen(ctx, cfg)
-	switch {
-	case err == nil:
-		return nil
-	case !isAddress(cfg.Listen):
+	if err != nil && !isAddress(cfg.Listen) {
 		return errors.New("api.listen is not an address with a known port")
-	case !d.isPath(cfg.TLS.CertFile):
-		return errors.New("api.tls.cert_file is not the path of a file that can be read")
-	case !d.isPath(cfg.TLS.KeyFile):
-		return errors.New("api.tls.key_file is not the path of a file that can be read")
 	}
 	return err
 }
