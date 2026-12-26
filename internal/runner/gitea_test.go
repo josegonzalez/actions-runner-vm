@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -161,6 +162,16 @@ func newGiteaTest(t *testing.T) *giteaTest {
 	gt.usePool(config.ProviderGitea, 10)
 	gt.replaceManager(Providers{GitHub: tt.gh, Gitea: gt.g})
 	return gt
+}
+
+// testGitea runs f in fake time, see testConnection.
+func testGitea(t *testing.T, f func(t *testing.T, gt *giteaTest)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.s.DB().SetMaxOpenConns(1)
+		f(t, gt)
+	})
 }
 
 // replaceManager replaces the manager by one that has nothing in memory.
@@ -597,64 +608,66 @@ func TestGitea_JobGivenBack(t *testing.T) {
 
 // Runners that are checked in the same round share the wait and the lists.
 func TestGitea_SharedLists(t *testing.T) {
-	gt := newGiteaTest(t)
-	gt.m.gitea.settle = 100 * time.Millisecond
-	for i := range int64(8) {
-		gt.both(fmt.Sprintf("r%d", i), 40+i, StateFailed, "online", time.Hour)
-	}
-	gt.g.jobs[7] = gitea.Job{ID: 7, Status: gitea.JobInProgress, RunnerID: 43}
-	start := time.Now()
-	gt.check()
-	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
-		t.Errorf("Expected a wait after disabling the runners, took %s", elapsed)
-	}
-	gt.wantCalls("list in_progress", 2)
-	for i := range int64(8) {
-		gt.want(fmt.Sprintf("r%d", i), StateFailed, i == 3)
-	}
+	testGitea(t, func(t *testing.T, gt *giteaTest) {
+		gt.m.gitea.settle = giteaSettle
+		for i := range int64(8) {
+			gt.both(fmt.Sprintf("r%d", i), 40+i, StateFailed, "online", time.Hour)
+		}
+		gt.g.jobs[7] = gitea.Job{ID: 7, Status: gitea.JobInProgress, RunnerID: 43}
+		start := time.Now()
+		gt.check()
+		if elapsed := time.Since(start); elapsed != giteaSettle {
+			t.Errorf("Expected a wait of %s after disabling the runners, took %s", giteaSettle, elapsed)
+		}
+		gt.wantCalls("list in_progress", 2)
+		for i := range int64(8) {
+			gt.want(fmt.Sprintf("r%d", i), StateFailed, i == 3)
+		}
+	})
 }
 
 // The lists must start late enough after each runner was disabled.
 func TestGitea_ListsStartAfterWait(t *testing.T) {
-	gt := newGiteaTest(t)
-	gt.m.gitea.settle, gt.m.gitea.gather = 60*time.Millisecond, 100*time.Millisecond
-	var mu sync.Mutex
-	disabled := map[int64]time.Time{}
-	var lists []time.Time
-	gt.g.onDisable = func(id int64) error { mu.Lock(); defer mu.Unlock(); disabled[id] = time.Now(); return nil }
-	gt.g.onList = func(context.Context, int, *gitea.JobList) error {
-		mu.Lock()
-		defer mu.Unlock()
-		lists = append(lists, time.Now())
-		return nil
-	}
-	var wg sync.WaitGroup
-	for i := range int64(10) {
-		name := fmt.Sprintf("r%d", i)
-		gt.both(name, i+1, StateIdle, "online", time.Hour)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			answer, err := gt.m.gitea.RemoveUnlessBusy(context.Background(), name, i+1)
+	testGitea(t, func(t *testing.T, gt *giteaTest) {
+		gt.m.gitea.settle, gt.m.gitea.gather = 60*time.Millisecond, 100*time.Millisecond
+		var mu sync.Mutex
+		disabled := map[int64]time.Time{}
+		var lists []time.Time
+		gt.g.onDisable = func(id int64) error { mu.Lock(); defer mu.Unlock(); disabled[id] = time.Now(); return nil }
+		gt.g.onList = func(context.Context, int, *gitea.JobList) error {
 			mu.Lock()
 			defer mu.Unlock()
-			n := 0
-			for _, at := range lists {
-				if at.Sub(disabled[i+1]) >= 60*time.Millisecond {
-					n++
+			lists = append(lists, time.Now())
+			return nil
+		}
+		var wg sync.WaitGroup
+		for i := range int64(10) {
+			name := fmt.Sprintf("r%d", i)
+			gt.both(name, i+1, StateIdle, "online", time.Hour)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				answer, err := gt.m.gitea.RemoveUnlessBusy(context.Background(), name, i+1)
+				mu.Lock()
+				defer mu.Unlock()
+				n := 0
+				for _, at := range lists {
+					if at.Sub(disabled[i+1]) >= 60*time.Millisecond {
+						n++
+					}
 				}
-			}
-			if answer != types.RemovalDone || err != nil || n < 2 {
-				t.Errorf("Expected %s to be removed after two later lists, got %q, %v and %d", name, answer, err, n)
-			}
-		}()
-		time.Sleep(25 * time.Millisecond)
-	}
-	wg.Wait()
-	// They come for too long to share everything
-	if len(lists) < 4 || len(lists) >= 20 {
-		t.Errorf("Expected some runners to share lists, got %d", len(lists))
-	}
+				if answer != types.RemovalDone || err != nil || n < 2 {
+					t.Errorf("Expected %s to be removed after two later lists, got %q, %v and %d", name, answer, err, n)
+				}
+			}()
+			time.Sleep(25 * time.Millisecond)
+		}
+		wg.Wait()
+		// They come for too long to share everything, so there are two groups
+		if len(lists) != 4 {
+			t.Errorf("Expected 4 lists, got %d", len(lists))
+		}
+	})
 }
 
 // Asking about Gitea's runners takes a while, which must not delay other checks.
@@ -682,16 +695,20 @@ func TestGitea_DoesNotHoldUpChecks(t *testing.T) {
 }
 
 func TestGitea_RemoveLimit(t *testing.T) {
-	gt := newGiteaTest(t)
-	gt.m.gitea.limit = 50 * time.Millisecond
-	gt.both("r1", 42, StateFailed, "online", time.Hour)
-	gt.g.onList = func(ctx context.Context, _ int, _ *gitea.JobList) error { <-ctx.Done(); return ctx.Err() }
-	gt.check()
-	gt.want("r1", StateFailed, true)
-	gt.wantDisabled("r1", true)
-	if gt.m.gitea.open != nil {
-		t.Error("Expected nobody to join the lists that ended")
-	}
+	testGitea(t, func(t *testing.T, gt *giteaTest) {
+		gt.both("r1", 42, StateFailed, "online", time.Hour)
+		gt.g.onList = func(ctx context.Context, _ int, _ *gitea.JobList) error { <-ctx.Done(); return ctx.Err() }
+		start := time.Now()
+		gt.check()
+		if elapsed := time.Since(start); elapsed != giteaRemoveLimit {
+			t.Errorf("Expected to give up after %s, took %s", giteaRemoveLimit, elapsed)
+		}
+		gt.want("r1", StateFailed, true)
+		gt.wantDisabled("r1", true)
+		if gt.m.gitea.open != nil {
+			t.Error("Expected nobody to join the lists that ended")
+		}
+	})
 }
 
 // The answer after an error comes from a later check, also after a restart.
@@ -1247,21 +1264,21 @@ func TestMovedPool(t *testing.T) {
 		}
 	})
 	t.Run("GitHub never answers", func(t *testing.T) {
-		gt := newGiteaTest(t)
-		gt.m.requestTimeout = 50 * time.Millisecond
-		for i := range int64(5) {
-			gt.store(fmt.Sprintf("r%d", i), "github", i+1, StateIdle, time.Hour)
-		}
-		gt.gh.onRemove = func(ctx context.Context, _ string) (types.Removal, error) { <-ctx.Done(); return "", ctx.Err() }
-		start := time.Now()
-		gt.m.RemoveMoved(context.Background())
-		if elapsed := time.Since(start); elapsed > 5*time.Second {
-			t.Errorf("Expected to go on after one limit, took %s", elapsed)
-		}
-		gt.wantCalls("remove", 1)
-		for i := range 5 {
-			gt.want(fmt.Sprintf("r%d", i), StateIdle, true)
-		}
+		testGitea(t, func(t *testing.T, gt *giteaTest) {
+			for i := range int64(5) {
+				gt.store(fmt.Sprintf("r%d", i), "github", i+1, StateIdle, time.Hour)
+			}
+			gt.gh.onRemove = func(ctx context.Context, _ string) (types.Removal, error) { <-ctx.Done(); return "", ctx.Err() }
+			start := time.Now()
+			gt.m.RemoveMoved(context.Background())
+			if elapsed := time.Since(start); elapsed != gt.m.requestTimeout {
+				t.Errorf("Expected to go on after one limit of %s, took %s", gt.m.requestTimeout, elapsed)
+			}
+			gt.wantCalls("remove", 1)
+			for i := range 5 {
+				gt.want(fmt.Sprintf("r%d", i), StateIdle, true)
+			}
+		})
 	})
 	t.Run("removed pool", func(t *testing.T) {
 		gt := newGiteaTest(t)

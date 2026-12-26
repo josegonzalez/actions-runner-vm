@@ -52,22 +52,23 @@ func TestNested_WaitsForDocker(t *testing.T) {
 }
 
 func TestNested_DockerDoesNotStart(t *testing.T) {
-	tt := newTracked(t)
-	tt.b.typ = types.BackendFirecracker
-	if limit := tt.m.bases.limits.docker; limit != 2*time.Minute {
-		t.Errorf("Expected a limit of 2 minutes, got %s", limit)
-	}
-	tt.m.bases.limits.docker = 50 * time.Millisecond
-	tt.b.onDocker = func() (*types.ExecResult, error) {
-		return &types.ExecResult{ExitCode: 1, Stderr: "cannot connect"}, nil
-	}
-	id, calls := tt.startNested(true, config.ProviderGitHub)
-	tt.want(id, StateFailed, false)
-	tt.wantMessage(id, "docker did not start within 50ms: exit code 1: cannot connect")
-	tt.wantFailures(1)
-	if slices.Contains(calls, "register") {
-		t.Error("Expected the runner not to be registered")
-	}
+	testConnection(t, func(t *testing.T, tt *connectionTest) {
+		tt.b.typ = types.BackendFirecracker
+		if limit := tt.m.bases.limits.docker; limit != 2*time.Minute {
+			t.Errorf("Expected a limit of 2 minutes, got %s", limit)
+		}
+		tt.m.bases.limits.docker = 50 * time.Millisecond
+		tt.b.onDocker = func() (*types.ExecResult, error) {
+			return &types.ExecResult{ExitCode: 1, Stderr: "cannot connect"}, nil
+		}
+		id, calls := tt.startNested(true, config.ProviderGitHub)
+		tt.want(id, StateFailed, false)
+		tt.wantMessage(id, "docker did not start within 50ms: exit code 1: cannot connect")
+		tt.wantFailures(1)
+		if slices.Contains(calls, "register") {
+			t.Error("Expected the runner not to be registered")
+		}
+	})
 }
 
 // The limit for the whole installation also applies to the wait.
