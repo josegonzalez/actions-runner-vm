@@ -98,3 +98,21 @@ func TestValidInstanceName(t *testing.T) {
 		t.Error("Expected unknown backend types to accept any name")
 	}
 }
+
+func TestRunnerIDPrefix(t *testing.T) {
+	for name, want := range map[string]string{
+		RunnerName("linux", "0a1b2c3d-7a53-4c0e-9b2e-3d1f4a5b6c7d"):     "0a1b2c3d",
+		RunnerName("linux-x64", "ffffffff-7a53-4c0e-9b2e-3d1f4a5b6c7d"): "ffffffff",
+		"":                    "",
+		"0a1b2c3d":            "",
+		"arvm-0a1b2c3d":       "",
+		"other-pool-0a1b2c3d": "",
+		"arvm-pool-0a1b2c3":   "",
+		"arvm-pool-0a1b2c3x":  "",
+		"arvm-pool-":          "",
+	} {
+		if got := RunnerIDPrefix(name); got != want {
+			t.Errorf("Expected %q for %q, got %q", want, name, got)
+		}
+	}
+}

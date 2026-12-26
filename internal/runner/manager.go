@@ -164,6 +164,7 @@ type Manager struct {
 	// round of checks then.
 	returned map[string]time.Time
 	checkNow chan struct{}
+	endings  map[string]ending // Of runners that are being deleted
 	// lastAsked is the runner that checkConnections asked about last.
 	lastAsked string
 	// lastFailed has the runner whose request ended the last round of checks
@@ -247,6 +248,7 @@ func NewManager(
 		notConnected:    make(map[string]bool),
 		returned:        make(map[string]time.Time),
 		checkNow:        make(chan struct{}, 1),
+		endings:         make(map[string]ending),
 	}
 	if providers.Gitea != nil {
 		m.gitea = newGiteaProvider(providers.Gitea, s, log)
@@ -1261,10 +1263,18 @@ func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 		}
 	}
 
+	if event.Result == resultSucceeded {
+		if err := m.succeeded(r, event.RunnerName); err != nil {
+			return err
+		}
+	}
 	if r == nil || r.State == string(StateTerminating) {
 		return nil
 	}
 	m.log.Info().Str("runner", r.ID).Int64("job_id", event.RequestID).Str("result", event.Result).Msg("Job completed")
+	if event.Result == resultAbandoned {
+		m.lose(r.ID) // GitHub ended the job, not the runner
+	}
 	if m.stopped {
 		// Delete it after the next start
 		r.State = string(StateTerminating)

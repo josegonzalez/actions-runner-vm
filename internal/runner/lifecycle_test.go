@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
@@ -49,6 +51,8 @@ type fakeBackend struct {
 	calls       *callLog
 	// results has the answers of setup commands, by script
 	results map[string]*types.ExecResult
+	// root has the files of the instance. If it is set, endScript runs with them
+	root string
 	// instance answers reads of logs and deletions
 	instance backendtest.Fake
 }
@@ -136,8 +140,11 @@ func (v backendView) WaitForReady(ctx context.Context, id string, timeout time.D
 }
 
 func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
-	if len(cmd) > 2 && cmd[2] == readLogScript {
+	if len(cmd) > 2 && (cmd[2] == readLogScript || cmd[2] == endScript) {
 		v.f.calls.add("output")
+		if cmd[2] == endScript && v.f.root != "" {
+			return v.f.runEndScript(ctx, cmd)
+		}
 		return v.f.instance.Exec(ctx, id, cmd, stdin)
 	}
 	if slices.Equal(cmd, []string{"docker", "info"}) {
@@ -523,4 +530,15 @@ func TestStartRemovesInterruptedRunners(t *testing.T) {
 	if m.Get("idle") == nil {
 		t.Error("Expected the idle runner to be kept")
 	}
+}
+
+// runEndScript runs endScript with the files in root.
+func (b *fakeBackend) runEndScript(ctx context.Context, cmd []string) (*types.ExecResult, error) {
+	args := slices.Clone(cmd[1:])
+	for i, arg := range args {
+		if i > 1 && strings.HasPrefix(arg, "/") {
+			args[i] = b.root + arg
+		}
+	}
+	return cli.Run(ctx, exec.CommandContext(ctx, cmd[0], args...), nil)
 }

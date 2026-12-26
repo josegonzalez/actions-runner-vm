@@ -708,6 +708,27 @@ func (s *Store) AddRunnerLog(runnerID, level, message string, skipped int64) err
 	return err
 }
 
+// AddRunnerLogOnce adds a log entry for a runner, unless it has one of that level.
+func (s *Store) AddRunnerLogOnce(runnerID, level, message string) error {
+	_, err := s.db.Exec(`
+		INSERT INTO runner_logs (runner_id, level, message)
+		SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM runner_logs WHERE runner_id = ? AND level = ?)
+	`, runnerID, level, message, runnerID, level)
+	return err
+}
+
+// DeleteRunnerLogs deletes the log entries of a level of the runners whose ID starts
+// with a text. That can be a whole ID.
+func (s *Store) DeleteRunnerLogs(idPrefix, level string) error {
+	if idPrefix == "" {
+		return errors.New("no runner")
+	}
+	// Unlike LIKE, a range uses the index
+	_, err := s.db.Exec("DELETE FROM runner_logs WHERE runner_id >= ? AND runner_id < ? AND level = ?",
+		idPrefix, idPrefix+"\U0010FFFF", level)
+	return err
+}
+
 // SaveRunnerOutput stores the output of the Actions runner. It replaces what
 // was saved before, unless that reaches further, so that saving it more than
 // once does not repeat it. skipped is the number of bytes left out before it.

@@ -70,7 +70,7 @@ func TestDeletionSavesOutputOnce(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			m.saveOutput(ctx, r)
+			m.saveRemains(ctx, r)
 			return m.Delete(ctx, "r1")
 		}},
 		{"canceled", StateIdle, func(m *Manager) error {
@@ -169,7 +169,7 @@ func TestSavingDoesNotHoldTheMutex(t *testing.T) {
 	addStarted(t, s, "r1", StateIdle)
 	addStarted(t, s, "r2", StateIdle)
 	b.instance.OnRead(func(ctx context.Context) (*types.ExecResult, error) {
-		return &types.ExecResult{Stdout: "0\nhello\n"}, m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: "r2"})
+		return &types.ExecResult{Stdout: "0 6 0 0 0 0 0\nhello\n"}, m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: "r2"})
 	})
 	if err := m.Delete(context.Background(), "r1"); err != nil {
 		t.Fatal(err)

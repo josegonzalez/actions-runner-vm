@@ -26,6 +26,10 @@ const (
 	logLevelSetup   = "setup"
 	logLevelError   = "error"
 	logLevelConsole = "console"
+	// logLevelInstance has what the kernel or Docker says about the instance, and
+	// logLevelDiag the own logs of a runner that was lost.
+	logLevelInstance = "instance"
+	logLevelDiag     = "diag"
 )
 
 // maxLogBytes limits the size of each log entry. The end is kept.
@@ -95,29 +99,19 @@ func (m *Manager) readOutput(ctx context.Context, r *store.Runner, position int6
 		return output{}, errors.New("unexpected answer from the instance")
 	}
 
+	return newOutput(text, start, position, secrets), nil
+}
+
+// newOutput returns text from an instance that begins at start, although it was
+// wanted from position. It is safe to store and to print.
+func newOutput(text string, start, position int64, secrets []string) output {
 	o := output{start: start, text: cleanOutput(text, secrets...)}
 	if start > position {
 		// Starts within a line
 		o.text = dropPartialLine(o.text)
 		o.start += int64(len(text) - len(o.text))
 	}
-	return o, nil
-}
-
-// saveOutput stores the output of the Actions runner before its instance is
-// deleted. It takes a limited time and only logs errors, so that they do not
-// prevent the deletion.
-func (m *Manager) saveOutput(ctx context.Context, r *store.Runner) {
-	if !hasOutput(r) {
-		return
-	}
-	o, err := m.readOutput(ctx, r, 0)
-	if err == nil && o.end() > 0 {
-		err = m.store.SaveRunnerOutput(r.ID, o.text, o.start)
-	}
-	if err != nil {
-		m.log.Warn().Err(err).Str("runner", r.ID).Msg("Failed to save the runner's output")
-	}
+	return o
 }
 
 // saveConsole stores the console log of an instance, if its backend has one and
@@ -431,8 +425,13 @@ func secretRanges(text string, secrets []string) [][2]int {
 // characters, which include escape sequences. The length and the lines stay the
 // same.
 func cleanOutput(text string, secrets ...string) string {
+	return cleanRanges(text, secretRanges(text, secrets))
+}
+
+// cleanRanges is cleanOutput for secrets of which the start and the end are known.
+func cleanRanges(text string, secrets [][2]int) string {
 	data := []byte(text)
-	for _, r := range secretRanges(text, secrets) {
+	for _, r := range secrets {
 		for i := r[0]; i < r[1]; i++ {
 			if data[i] != '\n' {
 				data[i] = '*'

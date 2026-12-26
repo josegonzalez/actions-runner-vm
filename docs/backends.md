@@ -117,6 +117,22 @@ A pool's `instance.cpus`, `instance.memory_mb` and `instance.disk_gb` limit what
 | `docker` | Yes | No |
 | `firecracker` | Yes | Yes, 10 by default |
 
+### Processes killed for lack of memory
+
+If a job fails without a clear reason, the kernel may have killed one of its processes for lack of memory. The [runner's logs](http-api.md#runner-logs) then have a line such as:
+
+```text
+[2026-12-18T23:10:28Z] [instance] 2 processes were killed for lack of memory. The pool's memory_mb is now 4096.
+```
+
+arvm only counts these processes and does not know the cause:
+
+- **The limit of the runner:** raise `instance.memory_mb`. The line has the present value of the pool, which may differ from the one that the runner was created with.
+- **A limit that the job set itself**, for example with `docker run --memory`.
+- **The host has no free memory:** lower `max_runners`, or the `memory_mb` of the pools.
+
+arvm reads the counter just before it deletes an instance. There is no line if the instance no longer answers, or if a container has no `/sys/fs/cgroup/memory.events`, as on hosts with cgroup v1.
+
 ### Disk size on Incus and LXD
 
 arvm takes the root disk from the instance's profiles and changes its size, so the storage pool and other options set there still apply.

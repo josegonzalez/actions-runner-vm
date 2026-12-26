@@ -95,6 +95,9 @@ func (m *Manager) startDelete(id string) (*deletion, error) {
 // its provider no longer has it. The caller holds the mutex.
 func (m *Manager) terminate(r *store.Runner, gone bool) (*deletion, error) {
 	if r.State != string(StateTerminating) {
+		if r.State != string(StateFailed) {
+			m.setUntouched(r.ID, true)
+		}
 		r.State = string(StateTerminating)
 		if err := m.store.UpdateRunner(r); err != nil {
 			return nil, fmt.Errorf("failed to save runner %s: %w", r.ID, err)
@@ -299,6 +302,7 @@ func (m *Manager) forget(id string) error {
 	delete(m.mayAppear, id)
 	delete(m.offline, id)
 	delete(m.notConnected, id)
+	delete(m.endings, id)
 	return nil
 }
 
@@ -331,7 +335,7 @@ func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *de
 			if failed {
 				m.saveConsole(ctx, r)
 			}
-			m.saveOutput(ctx, r)
+			m.saveRemains(ctx, r)
 			return nil
 		}); err != nil {
 			return err
@@ -346,6 +350,9 @@ func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *de
 				return err
 			}
 		}
+		m.mu.Lock()
+		m.setUntouched(r.ID, false)
+		m.mu.Unlock()
 		return deleteExisting(ctx, b, name)
 	})
 }

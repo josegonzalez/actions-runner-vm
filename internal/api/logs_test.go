@@ -167,3 +167,19 @@ func TestFollowRunnerLogs_Shutdown(t *testing.T) {
 		}
 	}
 }
+
+// The logs of a lost runner can have details of its job, so the documentation says
+// who can read them.
+func TestGetRunnerLogs_DiagNeedsToken(t *testing.T) {
+	for mode, want := range map[string]int{"required": http.StatusUnauthorized, "optional": http.StatusOK} {
+		srv, s, _ := setupLogsWith(t, func(cfg *config.APIConfig) { cfg.Auth.Mode = mode })
+		if err := s.AddRunnerLogOnce("r1", "diag", "job message\n"); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, newRequest(http.MethodGet, "/api/v1/runners/r1/logs", nil))
+		if w.Code != want || strings.Contains(w.Body.String(), "[diag] job message\n") != (want == http.StatusOK) {
+			t.Errorf("%s: expected %d, got %d, %q", mode, want, w.Code, w.Body.String())
+		}
+	}
+}

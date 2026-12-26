@@ -80,6 +80,8 @@ func (w *world) add(name string, runs bool) {
 	}
 }
 
+func (v worldView) Type() types.BackendType { return types.BackendDocker }
+
 func (v worldView) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	w := v.w
 	w.mu.Lock()

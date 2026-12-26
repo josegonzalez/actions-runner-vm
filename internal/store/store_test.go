@@ -767,6 +767,60 @@ func TestListRunnerLogs_PagesByID(t *testing.T) {
 	}
 }
 
+func TestAddRunnerLogOnce(t *testing.T) {
+	s := newTestStore(t)
+	for _, add := range []struct{ runner, level, message string }{
+		{"r", "instance", "first"}, {"r", "instance", "second"}, {"r", "diag", "other level"}, {"r2", "instance", "other runner"},
+	} {
+		if err := s.AddRunnerLogOnce(add.runner, add.level, add.message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for runner, want := range map[string][]string{"r": {"first", "other level"}, "r2": {"other runner"}} {
+		logs, err := s.ListRunnerLogs(runner, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, l := range logs {
+			got = append(got, l.Message)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Expected %q for %s, got %q", want, runner, got)
+		}
+	}
+}
+
+func TestDeleteRunnerLogs(t *testing.T) {
+	const all = "aaaa-1 diag, aaab-1 diag, aaaa-1 error, aaaa-2 diag, aaa diag"
+	for prefix, want := range map[string]string{
+		"aaaa":   "aaab-1 diag, aaaa-1 error, aaa diag",
+		"aaaa-1": "aaab-1 diag, aaaa-1 error, aaaa-2 diag, aaa diag",
+		"bbbb":   all,
+		"%":      all,
+	} {
+		s := newTestStore(t)
+		if err := s.DeleteRunnerLogs("", "diag"); err == nil {
+			t.Error("Expected an error without a runner")
+		}
+		for _, l := range [][2]string{{"aaaa-1", "diag"}, {"aaab-1", "diag"}, {"aaaa-1", "error"}, {"aaaa-2", "diag"}, {"aaa", "diag"}} {
+			if err := s.AddRunnerLog(l[0], l[1], "x", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.DeleteRunnerLogs(prefix, "diag"); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := s.DB().QueryRow("SELECT group_concat(runner_id || ' ' || level, ', ') FROM (SELECT * FROM runner_logs ORDER BY id)").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("Expected %q after deleting those of %s, got %q", want, prefix, got)
+		}
+	}
+}
+
 func TestSaveRunnerOutput(t *testing.T) {
 	s := newTestStore(t)
 	if err := s.AddRunnerLog("r", "setup", "installed", 0); err != nil {
