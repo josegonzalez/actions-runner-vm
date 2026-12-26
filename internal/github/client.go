@@ -83,7 +83,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 	// for the token too. That one does not follow redirects.
 	waits := &askedWait{}
 	restTransport := &redirectTransport{apiURL: apiURL, next: &limitedTransport{
-		next:    &instrumentedTransport{next: rest.Transport, metrics: m, waits: waits},
+		next:    &instrumentedTransport{next: rest.Transport, metrics: m, waits: waits, rest: true},
 		applies: func(*http.Request) bool { return true },
 	}}
 	transport, err := ghinstallation.New(&tokenTransport{restTransport}, cfg.AppID, cfg.InstallationID, privateKey)

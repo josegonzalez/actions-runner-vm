@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/actions/scaleset"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
@@ -58,11 +59,20 @@ func TestWatchRateLimits(t *testing.T) {
 	failed, missing := answer{status: 500, body: `{}`}, answer{status: 404, body: `{}`}
 	used := answer{status: 403, body: `{}`, header: map[string]string{"X-RateLimit-Remaining": "0"}}
 	reset := func(at string) answer {
+		t.Helper()
 		end, err := time.Parse(time.RFC3339, at)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return answer{status: 403, body: `{}`, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": strconv.FormatInt(end.Unix(), 10)}}
+	}
+	tooMany := func(remaining, wait string) answer {
+		a := reset("2026-12-25T12:30:00Z")
+		a.status, a.header["X-RateLimit-Remaining"] = 429, remaining
+		if wait != "" {
+			a.header["Retry-After"] = wait
+		}
+		return a
 	}
 	wait := answer{status: 403, body: `{}`, header: map[string]string{"Retry-After": "3600"}}
 	date := answer{status: 429, body: `{}`, header: map[string]string{"Retry-After": "Fri, 25 Dec 2026 14:00:00 GMT"}}
@@ -80,6 +90,10 @@ func TestWatchRateLimits(t *testing.T) {
 		{"no limits", []answer{missing}, []int{0, 2, 6}, []metricstest.Series{none, none, none}, []string{"info"}},
 		{"only used up", []answer{used, used, all}, []int{0, 1, 2}, []metricstest.Series{none, none, both}, []string{"warn"}},
 		{"used up until a time", []answer{reset("2026-12-25T12:30:00Z"), all}, []int{0, 30, 31}, []metricstest.Series{none, both, both}, []string{"warn"}},
+		{"used up with status 429", []answer{tooMany("0", ""), all}, []int{0, 30, 31}, []metricstest.Series{none, both, both}, []string{"warn"}},
+		{"used up with status 429 and a time", []answer{tooMany("0", "600"), all}, []int{0, 10, 11}, []metricstest.Series{none, both, both}, []string{"warn"}},
+		{"status 429, not used up", []answer{tooMany("1", ""), all}, []int{0, 2, 3}, []metricstest.Series{none, both, both}, []string{"warn"}},
+		{"failure after used up", []answer{reset("2026-12-25T12:50:00Z"), failed, all}, []int{0, 50, 52, 53}, []metricstest.Series{none, none, both, both}, []string{"warn"}},
 		{"used up for long", []answer{reset("2026-12-25T18:00:00Z"), all}, []int{0, 60, 61}, []metricstest.Series{none, both, both}, []string{"warn"}},
 		{"used up until now", []answer{reset("2026-12-25T11:59:00Z"), all}, []int{0, 1, 2}, []metricstest.Series{none, both, both}, []string{"warn"}},
 		{"used up after an outage", []answer{failed, failed, used, used, all}, []int{0, 2, 6, 7, 8}, []metricstest.Series{none, none, none, none, both}, []string{"warn"}},
@@ -179,7 +193,7 @@ func TestWatchRateLimits_OtherRequestHasToWait(t *testing.T) {
 }
 
 // A short wait is not worth a line, and a longer one gets one line even if GitHub asks
-// for more time during it. The next wait gets its own.
+// for more time during it. The next one gets its own, but not within an hour.
 func TestWatchRateLimits_LogsLongWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _, logs := versionClient(t, testOrg, limitsAnswer(coreLimit))
@@ -191,7 +205,8 @@ func TestWatchRateLimits_LogsLongWaits(t *testing.T) {
 			seconds string
 			pass    time.Duration
 			want    int
-		}{{"90", 2 * time.Minute, 0}, {"600", 5 * time.Minute, 1}, {"600", 12 * time.Minute, 1}, {"600", 12 * time.Minute, 2}} {
+		}{{"90", 2 * time.Minute, 0}, {"600", 5 * time.Minute, 1}, {"600", 12 * time.Minute, 1},
+			{"600", 12 * time.Minute, 1}, {"14400", 20 * time.Minute, 1}, {"0", 20 * time.Minute, 2}, {"0", 5 * time.Hour, 2}, {"600", 5 * time.Minute, 3}} {
 			time.Sleep(time.Second)
 			ask(tt.seconds)
 			time.Sleep(tt.pass)
@@ -203,27 +218,84 @@ func TestWatchRateLimits_LogsLongWaits(t *testing.T) {
 	})
 }
 
-// A strange number must not keep the REST client from sending requests for years.
-func TestRetryAfter_OutOfRange(t *testing.T) {
-	for value, wait := range map[string]time.Duration{
-		"-10000000000": 0, "-99999999999999999999": 0, "10000000000": 24 * time.Hour, "99999999999999999999": 24 * time.Hour, "99999999": 24 * time.Hour,
+// A strange time must not keep the REST client from sending requests for years.
+func TestLimitTimes_RESTClient(t *testing.T) {
+	const day = 24 * time.Hour
+	secondary := `{"documentation_url":"https://docs.github.com/#secondary-rate-limits"}`
+	online := `{"id":42,"name":"r1","status":"online","busy":false}`
+	for _, tt := range []struct {
+		name    string
+		refused answer
+		wait    time.Duration
+	}{
+		{"negative", answer{403, secondary, map[string]string{"Retry-After": "-10000000000"}}, 0},
+		{"negative, no integer", answer{403, secondary, map[string]string{"Retry-After": "-99999999999999999999"}}, 0},
+		{"negative, with a reset", answer{403, secondary, map[string]string{"Retry-After": "-5", "X-RateLimit-Remaining": "10", "X-RateLimit-Reset": "1798201800"}}, 30 * time.Minute},
+		{"three years", answer{403, secondary, map[string]string{"Retry-After": "99999999"}}, day},
+		{"overflow", answer{403, secondary, map[string]string{"Retry-After": "10000000000"}}, day},
+		{"no integer", answer{403, secondary, map[string]string{"Retry-After": "99999999999999999999"}}, day},
+		{"used up", answer{403, `{}`, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "32503680000"}}, day},
+		{"used up, no integer", answer{403, `{}`, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "99999999999999999999"}}, day},
+		{"used up, negative", answer{403, `{}`, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "-9223372036854775808"}}, 0},
+		{"used up, soon", answer{403, `{}`, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1798201800"}}, 30 * time.Minute},
+		{"secondary, only a reset", answer{403, secondary, map[string]string{"X-RateLimit-Reset": "32503680000"}}, day},
+		{"no error, only a reset", answer{200, online, map[string]string{"X-RateLimit-Reset": "32503680000"}}, day},
 	} {
-		synctest.Test(t, func(t *testing.T) {
-			online := answer{status: 200, body: `{"id":42,"name":"r1","status":"online","busy":false}`}
-			refused := answer{status: 403, body: `{"documentation_url":"https://docs.github.com/#secondary-rate-limits"}`, header: map[string]string{"Retry-After": value}}
-			c, _, _ := versionClient(t, testOrg, refused, online)
-			if _, err := c.RunnerConnection(t.Context(), "r1", 42); err == nil {
-				t.Error("Expected an error")
-			}
-			if left := max(0, c.waits.left()); left != wait {
-				t.Errorf("%s: expected to wait for %s, got %s", value, wait, left)
-			}
-			time.Sleep(wait + time.Second)
-			if got, err := c.RunnerConnection(t.Context(), "r1", 42); got != types.ConnectionOnline || err != nil {
-				t.Errorf("%s: expected an answer after %s, got %s, %v", value, wait, got, err)
-			}
-			time.Sleep(restTimeout) // The HTTP client keeps a timer after an error
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, paths, _ := versionClient(t, testOrg, tt.refused, answer{status: 200, body: online})
+				ask := func() (types.Connection, error) { return c.RunnerConnection(t.Context(), "r1", 42) }
+				if _, err := ask(); (err == nil) != (tt.refused.status == 200) {
+					t.Errorf("Unexpected result: %v", err)
+				}
+				if tt.wait > 0 {
+					time.Sleep(tt.wait - time.Minute)
+					if _, err := ask(); err == nil || len(*paths) != 1 {
+						t.Errorf("Expected no request during the wait, got %d, %v", len(*paths), err)
+					}
+				}
+				time.Sleep(time.Minute + time.Second)
+				if got, err := ask(); got != types.ConnectionOnline || err != nil {
+					t.Errorf("Expected an answer after %s, got %s, %v", tt.wait, got, err)
+				}
+				time.Sleep(restTimeout) // The HTTP client keeps a timer after an error
+			})
 		})
+	}
+}
+
+// The scale set client checks these times itself, so it gets them as GitHub sent them.
+func TestLimitTimes_ScaleSetClient(t *testing.T) {
+	reset := strconv.FormatInt(time.Now().Add(30*time.Minute).Unix(), 10)
+	for _, tt := range []struct {
+		value, reset string
+		want, waits  time.Duration
+	}{
+		{"-5", reset, 30 * time.Minute, 0},
+		{"99999999999", "", 0, 24 * time.Hour},
+	} {
+		c, err := newClient(config.GitHubConfig{AppID: 1, InstallationID: 2, PrivateKey: testPrivateKey(t), Scope: testOrg.Scope}, &http.Client{},
+			&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				header := http.Header{}
+				header.Set("Retry-After", tt.value)
+				if tt.reset != "" {
+					header.Set("X-RateLimit-Remaining", "0")
+					header.Set("X-RateLimit-Reset", tt.reset)
+				}
+				return &http.Response{StatusCode: http.StatusForbidden, Header: header, Body: http.NoBody, Request: r}, nil
+			})}, metrics.New(), logging.New("fatal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.RunnerExists(t.Context(), "r1")
+		var limit *scaleset.RateLimitError
+		if !errors.As(err, &limit) {
+			t.Fatalf("%s: expected a rate limit, got %v", tt.value, err)
+		}
+		near := func(got, want time.Duration) bool { return got <= want && got > want-time.Minute }
+		if !near(limit.RetryAfter, tt.want) || !near(max(0, c.waits.left()), tt.waits) {
+			t.Errorf("%s: expected to wait for %s, and %s for the metrics, got %s and %s", tt.value, tt.want, tt.waits, limit.RetryAfter, c.waits.left())
+		}
 	}
 }
 
@@ -271,14 +343,13 @@ func TestAskedWait(t *testing.T) {
 			{429, "60", time.Minute},
 			{503, "60", time.Minute},
 			{403, time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), time.Hour},
-			{403, "99999999999", 24 * time.Hour},
+			{403, "99999999999", 24 * time.Hour}, {403, "99999999999999999999", 24 * time.Hour},
+			{403, "-10000000000", 0}, {403, "-99999999999999999999", 0},
 			{403, "Fri, 25 Dec 2099 14:00:00 GMT", 24 * time.Hour},
 			{403, "-60", 0}, {403, "", 0}, {403, "soon", 0}, {200, "60", 0},
 		} {
 			w := &askedWait{}
-			resp := &http.Response{StatusCode: tt.status, Header: http.Header{"Retry-After": {tt.value}}}
-			limitRetryAfter(resp.Header)
-			w.note(resp)
+			w.note(&http.Response{StatusCode: tt.status, Header: http.Header{"Retry-After": {tt.value}}})
 			if got := max(0, w.left()); got != tt.want {
 				t.Errorf("%d, %q: expected %s, got %s", tt.status, tt.value, tt.want, got)
 			}
