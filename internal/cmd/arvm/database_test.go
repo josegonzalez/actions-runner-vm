@@ -641,6 +641,8 @@ type oneBackend struct{ types.Backend }
 
 func (b oneBackend) Get(string) (types.Backend, error) { return b.Backend, nil }
 
+func (b oneBackend) Configured(string) (types.Backend, error) { return b.Backend, nil }
+
 // A restored runner that no longer exists is forgotten after the start.
 func TestDatabaseRestore_GoneRunner(t *testing.T) {
 	dt := newDatabaseTest(t)

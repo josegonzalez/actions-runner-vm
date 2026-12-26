@@ -51,8 +51,10 @@ type bases struct {
 	// backends share it, since they can share bases.
 	lock sync.RWMutex
 
-	mu     sync.Mutex // Protects states. Never held while waiting
+	mu     sync.Mutex // Protects the fields below. Never held while waiting
 	states map[string]*baseState
+	// started has the builds that this arvm has started, by the end of their names
+	started map[string]bool
 }
 
 // baseState is what is known about the builds of one hash.
@@ -90,6 +92,8 @@ func newBases(m *Manager, maxAges map[string]time.Duration) *bases {
 		},
 		now:    time.Now,
 		states: make(map[string]*baseState),
+
+		started: make(map[string]bool),
 	}
 }
 
@@ -300,6 +304,9 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 	}
 	suffix := hash + "." + s.now().UTC().Format(baseTimeFormat)
 	spec.Name = types.BuildPrefix + suffix
+	s.mu.Lock()
+	s.started[suffix] = true
+	s.mu.Unlock()
 	spec.CPUs, spec.MemoryMB, spec.DiskGB = 0, 0, 0
 
 	buildCtx, cancel := context.WithTimeout(ctx, s.limits.build)
@@ -399,8 +406,15 @@ func (s *bases) waitForDocker(ctx context.Context, b types.Backend, instanceID s
 
 // cleanup deletes what earlier runs of arvm left behind: unfinished builds,
 // bases that no pool uses and all but the newest base of each hash. It only
-// logs errors, since the next startup tries again.
+// logs errors, since the next startup tries again. Backends that do not work follow
+// when they do.
 func (s *bases) cleanup(ctx context.Context) {
+	s.cleanupOf(ctx, slices.Sorted(maps.Keys(s.maxAges))...)
+}
+
+// cleanupOf is cleanup for some backends. They can share machines with others that are
+// in use, so it leaves the builds that this arvm has started and what came of them.
+func (s *bases) cleanupOf(ctx context.Context, backends ...string) {
 	// A base whose hash is not known to be unused is kept
 	used, complete := make(map[string]bool), true
 	for _, p := range s.m.poolMgr.Snapshot() {
@@ -418,8 +432,11 @@ func (s *bases) cleanup(ctx context.Context) {
 
 	// Backends can share machines, so the same name may be listed twice
 	seen := make(map[string]bool)
-	for _, backend := range slices.Sorted(maps.Keys(s.maxAges)) {
+	for _, backend := range backends {
 		b, names, err := s.list(ctx, backend)
+		if errors.Is(err, types.ErrBackendUnavailable) {
+			continue
+		}
 		if err != nil {
 			s.m.log.Error().Err(err).Str("backend", backend).Msg("Failed to list bases")
 			continue
@@ -435,11 +452,19 @@ func (s *bases) cleanup(ctx context.Context) {
 				newest, _ := newestBase(names, hash)
 				unneeded = name != newest || (complete && !used[hash])
 			}
-			if unneeded {
+			if unneeded && !s.startedHere(name) {
 				s.remove(ctx, b, name)
 			}
 		}
 	}
+}
+
+// startedHere reports whether this arvm has started the build of a machine.
+func (s *bases) startedHere(name string) bool {
+	suffix := strings.TrimPrefix(strings.TrimPrefix(name, types.BuildPrefix), types.BasePrefix)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.started[suffix]
 }
 
 func (s *bases) list(ctx context.Context, backend string) (types.Backend, []string, error) {
@@ -509,7 +534,7 @@ func (s *bases) maxAge(backend, hash string) time.Duration {
 }
 
 func (s *bases) poolHash(p config.PoolConfig) (string, error) {
-	b, err := s.m.backends.Get(p.Backend)
+	b, err := s.m.backends.Configured(p.Backend)
 	if err != nil {
 		return "", err
 	}

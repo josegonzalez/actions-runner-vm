@@ -228,8 +228,8 @@ func (m *Manager) instanceDeleted(ctx context.Context, id string, d *deletion, e
 		return nil, false
 	}
 	if err != nil {
-		if errors.Is(err, errMayAppear) {
-			m.log.Info().Str("runner", id).Msg("Keeping the runner for now, since its instance may still appear")
+		if errors.Is(err, errMayAppear) || errors.Is(err, types.ErrBackendUnavailable) {
+			m.log.Info().Str("runner", id).Str("reason", err.Error()).Msg("Keeping the runner for now, since its instance cannot be deleted yet")
 			if r != nil {
 				m.save(r)
 			}

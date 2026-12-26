@@ -309,6 +309,7 @@ func (s *Server) handleListPools(w http.ResponseWriter, r *http.Request) {
 			"labels":      p.Config.Labels,
 			"max_runners": p.Config.MaxRunners,
 			"enabled":     p.Enabled,
+			"available":   p.Available,
 		})
 	}
 

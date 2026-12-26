@@ -4,6 +4,7 @@ package pool
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -24,6 +25,8 @@ type Manager struct {
 	stopCh  chan struct{}
 	running bool
 	retries map[string]retry
+	// available is set by WatchBackends
+	available func(backend string) bool
 }
 
 // Delays before a pool is used again after its runners fail to provision.
@@ -60,8 +63,9 @@ func (g Group) Key() string {
 
 // Pool represents a runner pool.
 type Pool struct {
-	Config  config.PoolConfig
-	Enabled bool
+	Config    config.PoolConfig
+	Enabled   bool
+	Available bool // Whether its backend works. Only set in copies
 }
 
 // NewManager creates a new pool manager.
@@ -72,6 +76,8 @@ func NewManager(pools []config.PoolConfig, s *store.Store, log *logging.Logger) 
 		log:     log,
 		stopCh:  make(chan struct{}),
 		retries: make(map[string]retry),
+
+		available: func(string) bool { return true },
 	}
 
 	for _, cfg := range pools {
@@ -83,6 +89,19 @@ func NewManager(pools []config.PoolConfig, s *store.Store, log *logging.Logger) 
 	}
 
 	return m
+}
+
+// WatchBackends sets what says whether a backend works. Without it, all do. It must be
+// called before the manager is used, and available must not call the manager.
+func (m *Manager) WatchBackends(available func(backend string) bool) {
+	m.available = available
+}
+
+// copyOf returns a copy of a pool. The caller holds the mutex.
+func (m *Manager) copyOf(p *Pool) Pool {
+	pool := *p
+	pool.Available = m.available(p.Config.Backend)
+	return pool
 }
 
 // Start starts the pool manager.
@@ -121,7 +140,7 @@ func (m *Manager) Get(name string) *Pool {
 	if !ok {
 		return nil
 	}
-	pool := *p
+	pool := m.copyOf(p)
 	return &pool
 }
 
@@ -144,7 +163,7 @@ func (m *Manager) Snapshot() []Pool {
 
 	pools := make([]Pool, 0, len(m.pools))
 	for _, p := range m.pools {
-		pools = append(pools, *p)
+		pools = append(pools, m.copyOf(p))
 	}
 	sort.Slice(pools, func(i, j int) bool { return pools[i].Config.Name < pools[j].Config.Name })
 	return pools
@@ -208,18 +227,35 @@ func (m *Manager) GroupsOf(provider string) []Group {
 	})
 }
 
-// EnabledConfigs returns the configuration of the group's enabled pools.
+// EnabledConfigs returns the configuration of the group's pools that can get runners:
+// those that are enabled and whose backend works.
 func (m *Manager) EnabledConfigs(g Group) []config.PoolConfig {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	var configs []config.PoolConfig
 	for _, name := range g.Pools {
-		if p := m.pools[name]; p != nil && p.Enabled {
+		if p := m.pools[name]; p != nil && p.Enabled && m.available(p.Config.Backend) {
 			configs = append(configs, p.Config)
 		}
 	}
 	return configs
+}
+
+// BusyOnUnavailable counts the busy runners of the group's pools whose backend does not
+// work. GitHub still counts their jobs.
+func (m *Manager) BusyOnUnavailable(g Group) (int, error) {
+	busy := 0
+	for _, name := range g.Pools {
+		status, err := m.GetStatus(name)
+		if err != nil {
+			return 0, fmt.Errorf("failed to count runners of pool %s: %w", name, err)
+		}
+		if status != nil && !status.Available {
+			busy += status.BusyRunners
+		}
+	}
+	return busy, nil
 }
 
 // normalizeLabels makes label lists that match the same jobs equal. GitHub
@@ -327,6 +363,7 @@ func (m *Manager) GetStatus(name string) (*Status, error) {
 	return &Status{
 		Name:           name,
 		Enabled:        pool.Enabled,
+		Available:      pool.Available,
 		TotalRunners:   sumCounts(counts),
 		IdleRunners:    counts["idle"].Total,
 		BusyRunners:    counts["busy"].Total,
@@ -338,6 +375,7 @@ func (m *Manager) GetStatus(name string) (*Status, error) {
 type Status struct {
 	Name           string `json:"name"`
 	Enabled        bool   `json:"enabled"`
+	Available      bool   `json:"available"`
 	TotalRunners   int    `json:"total_runners"`
 	IdleRunners    int    `json:"idle_runners"`
 	BusyRunners    int    `json:"busy_runners"`

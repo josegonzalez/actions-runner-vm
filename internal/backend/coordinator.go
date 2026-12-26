@@ -2,9 +2,11 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/firecracker"
@@ -17,13 +19,34 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
+const (
+	// initializeLimit is how long a backend can take to be initialized.
+	initializeLimit = 30 * time.Second
+	// minRetry and maxRetry are the shortest and longest time until arvm tries again
+	// to initialize a backend.
+	minRetry = 10 * time.Second
+	maxRetry = 5 * time.Minute
+)
+
 // Coordinator manages multiple backends.
 type Coordinator struct {
-	backends    map[string]types.Backend
-	maintainers []maintainer
-	log         *logging.Logger
-	mu          sync.RWMutex
+	backends        map[string]types.Backend
+	maintainers     []maintainer
+	log             *logging.Logger
+	initializeLimit time.Duration
+
+	mu     sync.RWMutex // Protects states
+	states map[string]state
 }
+
+// state says how far a backend can be used. Before Initialize, all are available.
+type state int
+
+const (
+	available   state = iota
+	unavailable       // Must not be asked for anything
+	returning         // Works, but its pools do not get runners yet
+)
 
 // maintainer is a backend with work to do in the background.
 type maintainer interface {
@@ -35,8 +58,10 @@ type maintainer interface {
 // backends are counted in m.
 func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *logging.Logger) (*Coordinator, error) {
 	c := &Coordinator{
-		backends: make(map[string]types.Backend),
-		log:      log,
+		backends:        make(map[string]types.Backend),
+		log:             log,
+		initializeLimit: initializeLimit,
+		states:          make(map[string]state),
 	}
 
 	firecrackers := 0
@@ -82,18 +107,116 @@ func (c *Coordinator) createBackend(cfg config.BackendConfig) (types.Backend, er
 	}
 }
 
-// Initialize initializes all backends.
+// Initialize initializes all backends at the same time. Those that do not work are
+// unavailable until Retry succeeds. It only fails if none works.
 func (c *Coordinator) Initialize(ctx context.Context) error {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	names := c.List()
+	slices.Sort(names)
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		c.setState(name, unavailable)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if errs[i] = c.initialize(ctx, name); errs[i] == nil {
+				c.setState(name, available)
+			}
+		}()
+	}
+	wg.Wait()
 
-	for name, backend := range c.backends {
-		c.log.Info().Str("backend", name).Str("type", string(backend.Type())).Msg("Initializing backend")
-		if err := backend.Initialize(ctx); err != nil {
-			return fmt.Errorf("failed to initialize backend %s: %w", name, err)
+	if len(names) > 0 && !slices.Contains(errs, nil) {
+		return errors.Join(errs...)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i, err := range errs {
+		if err != nil {
+			c.log.Error().Err(err).Str("backend", names[i]).Msg("Backend is unavailable, starting without it")
 		}
 	}
 	return nil
+}
+
+// initialize makes one attempt to initialize a backend.
+func (c *Coordinator) initialize(ctx context.Context, name string) error {
+	backend := c.backends[name]
+	c.log.Info().Str("backend", name).Str("type", string(backend.Type())).Msg("Initializing backend")
+	limited, cancel := context.WithTimeout(ctx, c.initializeLimit)
+	defer cancel()
+	err := backend.Initialize(limited)
+	if err == nil {
+		return nil
+	}
+	if limited.Err() != nil && ctx.Err() == nil {
+		err = fmt.Errorf("took longer than %s: %w", c.initializeLimit, err)
+	}
+	return fmt.Errorf("failed to initialize backend %s: %w", name, err)
+}
+
+// Retry initializes the unavailable backends again until they work. Once one does,
+// it can be used, and prepare is called. Its pools only get runners after that. Retry
+// returns when all backends are available, or when ctx has ended and nothing that it
+// started is left.
+func (c *Coordinator) Retry(ctx context.Context, prepare func(ctx context.Context, name string)) {
+	var wg sync.WaitGroup
+	for _, name := range c.List() {
+		if c.Available(name) {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.retry(ctx, name, prepare)
+		}()
+	}
+	wg.Wait()
+}
+
+func (c *Coordinator) retry(ctx context.Context, name string, prepare func(ctx context.Context, name string)) {
+	for delay := minRetry; ; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		err := c.initialize(ctx, name)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			break
+		}
+		delay = min(delay*2, maxRetry)
+		c.log.Error().Err(err).Str("backend", name).Dur("delay", delay).Msg("Backend is still unavailable, trying again later")
+	}
+
+	c.setState(name, returning)
+	prepare(ctx, name)
+	if ctx.Err() != nil {
+		return
+	}
+	c.setState(name, available)
+	c.log.Info().Str("backend", name).Msg("Backend is available now")
+}
+
+func (c *Coordinator) setState(name string, s state) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.states[name] = s
+}
+
+func (c *Coordinator) state(name string) state {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.states[name]
+}
+
+// Available reports whether the pools of a backend can get runners.
+func (c *Coordinator) Available(name string) bool {
+	return c.state(name) == available
 }
 
 // Maintain does the background work of all backends that have any. It returns
@@ -111,11 +234,21 @@ func (c *Coordinator) Maintain(ctx context.Context) {
 }
 
 // Get returns a backend by name. The error wraps types.ErrBackendNotFound if it
-// is not in the configuration.
+// is not in the configuration, and types.ErrBackendUnavailable if it does not work.
 func (c *Coordinator) Get(name string) (types.Backend, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	backend, err := c.Configured(name)
+	if err != nil {
+		return nil, err
+	}
+	if c.state(name) == unavailable {
+		return nil, fmt.Errorf("backend %s is %w", name, types.ErrBackendUnavailable)
+	}
+	return backend, nil
+}
 
+// Configured is like Get, but also returns a backend that is unavailable. Only use it
+// for what does not ask the backend's host.
+func (c *Coordinator) Configured(name string) (types.Backend, error) {
 	backend, ok := c.backends[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", types.ErrBackendNotFound, name)
@@ -125,9 +258,6 @@ func (c *Coordinator) Get(name string) (types.Backend, error) {
 
 // List returns all backend names.
 func (c *Coordinator) List() []string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
 	names := make([]string, 0, len(c.backends))
 	for name := range c.backends {
 		names = append(names, name)
@@ -139,7 +269,7 @@ func (c *Coordinator) List() []string {
 // sets but its backend ignores.
 func (c *Coordinator) WarnIgnoredSettings(pools []config.PoolConfig) {
 	for _, p := range pools {
-		backend, err := c.Get(p.Backend)
+		backend, err := c.Configured(p.Backend)
 		if err != nil {
 			continue
 		}

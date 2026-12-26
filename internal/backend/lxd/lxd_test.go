@@ -1,8 +1,10 @@
 package lxd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,4 +204,62 @@ func TestStoppedCommandsReturn(t *testing.T) {
 			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
 		},
 	})
+}
+
+func TestInitialize(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	calls := filepath.Join(dir, "calls")
+	// Like the real tools, it prints a version without an error if the server does not
+	// answer, and an empty list for a project that does not exist
+	const script = `#!/bin/sh
+echo "$*" >>"$(dirname "$0")/calls"
+case "$*" in
+  *version*) echo "Server version: unreachable"; exit "$VERSION" ;;
+  *project\ show*) [ "$PROJECT" = 0 ] || echo "Error: Project not found" >&2; exit "$PROJECT" ;;
+  *) echo secret-name; [ "$LIST" = 0 ] || echo "Error: connection refused" >&2; exit "$LIST" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "lxc"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	both := config.BackendConfig{Name: "b1", Remote: "pi1", Project: "ci"}
+	for _, tt := range []struct {
+		name                   string
+		cfg                    config.BackendConfig
+		list, project, version string // Exit codes
+		calls                  string
+		want                   string // In the error
+	}{
+		{"works", both, "0", "0", "0", "--project ci list pi1: --format csv -c n\n--project ci project show pi1:ci\n--project ci version pi1:\n", ""},
+		{"works without both", config.BackendConfig{Name: "b1"}, "0", "1", "0", "list --format csv -c n\nversion\n", ""},
+		{"local project", config.BackendConfig{Name: "b1", Project: "ci"}, "0", "0", "0", "--project ci list --format csv -c n\n--project ci project show ci\n--project ci version\n", ""},
+		{"no version", config.BackendConfig{Name: "b1", Remote: "pi1"}, "0", "0", "1", "list pi1: --format csv -c n\nversion pi1:\n", ""},
+		{"unreachable", both, "1", "0", "0", "--project ci list pi1: --format csv -c n\n", "Error: connection refused"},
+		{"no such project", both, "0", "1", "0", "--project ci list pi1: --format csv -c n\n--project ci project show pi1:ci\n", "Error: Project not found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for key, value := range map[string]string{"LIST": tt.list, "PROJECT": tt.project, "VERSION": tt.version} {
+				t.Setenv(key, value)
+			}
+			if err := os.WriteFile(calls, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			b, err := New(tt.cfg, logging.NewWithOutput("debug", &log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = b.Initialize(t.Context())
+			if (err != nil) != (tt.want != "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("Expected an error with %q, got %v", tt.want, err)
+			}
+			if got, err := os.ReadFile(calls); err != nil || string(got) != tt.calls {
+				t.Errorf("Expected %q, got %q, %v", tt.calls, got, err)
+			}
+			if strings.Contains(log.String(), "secret-name") || strings.Contains(fmt.Sprint(err), "secret-name") {
+				t.Errorf("Expected the names of instances to stay out of the log and the error, got %s, %v", log.String(), err)
+			}
+		})
+	}
 }

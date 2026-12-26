@@ -94,6 +94,8 @@ func (r recordingBackends) Initialize(ctx context.Context) error {
 	return r.initializeErr
 }
 
+func (r recordingBackends) Retry(context.Context, func(ctx context.Context, name string)) {}
+
 func (r recordingBackends) Maintain(ctx context.Context) {
 	r.maintained.Add(1)
 	<-ctx.Done()
@@ -113,6 +115,8 @@ func (r recordingRunners) RemoveMoved(context.Context) {
 		r.movedRemoved.Add(1)
 	}
 }
+
+func (r recordingRunners) CleanUpBackend(context.Context, string) {}
 
 // Stop waits like the runner manager does for runners that are being set up.
 func (r recordingRunners) Stop() {

@@ -193,6 +193,39 @@ To listen on another address, set the mode to `required` and either enable [TLS]
 
 `github_runner_id` holds the ID of the runner's provider, whichever it is. It keeps its name so that existing scripts work.
 
+## Pool fields
+
+`/api/v1/pools` returns a list of pools, and `/api/v1/pools/{name}/status` the status of one. Example pool and status:
+
+```json
+{
+  "name": "linux-runners",
+  "backend": "pi1",
+  "labels": ["self-hosted", "linux"],
+  "max_runners": 4,
+  "enabled": true,
+  "available": true
+}
+```
+
+```json
+{
+  "name": "linux-runners",
+  "enabled": true,
+  "available": true,
+  "total_runners": 3,
+  "idle_runners": 1,
+  "busy_runners": 2,
+  "pending_runners": 0
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `enabled` | Whether new runners are allowed in the pool. |
+| `available` | `false` if the pool's backend did not work when arvm started, and [has not worked since](multiple-hosts.md#hosts-that-are-down). The pool gets no runners then. |
+| `pending_runners` | Runners that are being set up. |
+
 ## Job fields
 
 `/api/v1/jobs` returns a list of jobs, newest first. It is `[]` if there are none. Example job:

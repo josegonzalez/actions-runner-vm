@@ -42,6 +42,8 @@ type fakeCloner struct {
 	machines map[string]types.InstanceSpec
 	calls    []string
 	keyFile  string // Also part of the key, like user data
+	// unavailable are the names under which the backend does not work
+	unavailable map[string]bool
 
 	onList   func(ctx context.Context) error
 	onCreate func(ctx context.Context, name string) error
@@ -55,7 +57,16 @@ type fakeCloner struct {
 	onDelete   func(ctx context.Context, name string) error
 }
 
-func (b *fakeCloner) Get(name string) (types.Backend, error) { return fakeClonerView{f: b}, nil }
+func (b *fakeCloner) Get(name string) (types.Backend, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.unavailable[name] {
+		return nil, fmt.Errorf("backend %s is %w", name, types.ErrBackendUnavailable)
+	}
+	return fakeClonerView{f: b}, nil
+}
+
+func (b *fakeCloner) Configured(string) (types.Backend, error) { return fakeClonerView{f: b}, nil }
 
 // fakeClonerView is the backend, whose Get differs from that of the lookup.
 type fakeClonerView struct {

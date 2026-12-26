@@ -73,6 +73,7 @@ type overviewRow struct {
 	Name       string
 	InConfig   bool
 	Enabled    bool
+	Available  bool
 	MaxRunners int
 	Counts     []stateCount
 }
@@ -120,7 +121,7 @@ func (d *Dashboard) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if sum.Runners != nil {
 		for _, name := range names {
 			p, inConfig := pools[name]
-			row := overviewRow{Name: name, InConfig: inConfig, Enabled: p.Enabled, MaxRunners: p.MaxRunners}
+			row := overviewRow{Name: name, InConfig: inConfig, Enabled: p.Enabled, Available: p.Available, MaxRunners: p.MaxRunners}
 			for _, s := range page.States {
 				row.Counts = append(row.Counts, stateCount{State: string(s), Count: sum.Runners[store.RunnerGroup{PoolID: name, State: string(s)}]})
 			}

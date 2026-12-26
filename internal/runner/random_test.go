@@ -52,6 +52,8 @@ type worldView struct {
 
 func (w *world) Get(string) (types.Backend, error) { return worldView{w: w}, nil }
 
+func (w *world) Configured(name string) (types.Backend, error) { return w.Get(name) }
+
 func (w *world) pause() { time.Sleep(time.Duration(rand.IntN(4)) * time.Millisecond) }
 
 // chance is true in one of n cases, but never in a calm world.

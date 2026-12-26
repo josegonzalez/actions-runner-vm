@@ -63,8 +63,11 @@ type Runner struct {
 // Backends looks up backends by name.
 type Backends interface {
 	// Get returns an error that wraps types.ErrBackendNotFound if the backend is
-	// not in the configuration.
+	// not in the configuration, or types.ErrBackendUnavailable if it does not work.
 	Get(name string) (types.Backend, error)
+	// Configured is like Get, but also returns a backend that does not work. It must
+	// only be used for what does not ask the backend's host.
+	Configured(name string) (types.Backend, error)
 }
 
 // Options configures a Manager.
@@ -286,6 +289,14 @@ func (m *Manager) Start(ctx context.Context) error {
 
 	m.log.Info().Msg("Runner manager started")
 	return nil
+}
+
+// CleanUpBackend deletes the unneeded bases of a backend that did not work when the
+// manager was started. It must have returned before the backend gets new runners.
+func (m *Manager) CleanUpBackend(ctx context.Context, name string) {
+	if m.bases.enabled(name) {
+		m.bases.cleanupOf(ctx, name)
+	}
 }
 
 // Stop stops the runner manager.

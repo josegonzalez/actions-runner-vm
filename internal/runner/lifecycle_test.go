@@ -3,11 +3,13 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,14 +44,23 @@ type fakeBackend struct {
 	onDocker  func() (*types.ExecResult, error)              // Answers docker info
 	onLogs    func(ctx context.Context)                      // Like onConsole, with the context
 	typ       types.BackendType
-	calls     *callLog
+	// unavailable makes the lookup fail
+	unavailable atomic.Bool
+	calls       *callLog
 	// results has the answers of setup commands, by script
 	results map[string]*types.ExecResult
 	// instance answers reads of logs and deletions
 	instance backendtest.Fake
 }
 
-func (b *fakeBackend) Get(name string) (types.Backend, error) { return b.asBackend(), nil }
+func (b *fakeBackend) Get(name string) (types.Backend, error) {
+	if b.unavailable.Load() {
+		return nil, fmt.Errorf("backend %s is %w", name, types.ErrBackendUnavailable)
+	}
+	return b.asBackend(), nil
+}
+
+func (b *fakeBackend) Configured(string) (types.Backend, error) { return b.asBackend(), nil }
 
 // backendView exposes a fakeBackend as a types.Backend, whose Get differs.
 type backendView struct {

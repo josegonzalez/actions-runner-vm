@@ -6,7 +6,7 @@ The server can serve a web dashboard on the same address as the [HTTP API](http-
 |------|--------------|
 | Overview | The queue size, the active jobs, and each pool's runners by state. These are the numbers of the [state metrics](http-api.md#state). |
 | Runners | List runners, filtered by pool and state. A runner's page shows its current job, why it failed, and its logs, which it can follow live. Delete runners. |
-| Pools | List pools with their runner counts. Enable and disable them. |
+| Pools | List pools with their runner counts. Enable and disable them. `backend unavailable` means that the backend of a pool [did not work](multiple-hosts.md#hosts-that-are-down) when arvm started. The overview shows it too. |
 | Jobs | List jobs, filtered by pool and by `since`, a duration such as `24h`, the default, `7d` or `1d12h`. A job's name links to its [run on GitHub](#jobs). |
 | Tokens | List, create and revoke [tokens](http-api.md#authentication). A new token is shown once, with its end if it [expires](http-api.md#use-a-token). |
 | Configuration check | Paste a configuration in YAML, TOML or JSON to list its mistakes, like [`arvmctl config validate`](command-reference.md#configuration-files). It is not saved, and files that it names are not read. One configuration is checked at a time. Up to 4 others wait, for at most 10 seconds. More fail at once. |
