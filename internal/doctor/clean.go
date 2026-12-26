@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -75,13 +76,22 @@ func (d *doctor) isPath(value string) bool {
 }
 
 var (
-	addressPattern = regexp.MustCompile(`^$|^[A-Za-z0-9_.:%\[\]-]{0,255}:[A-Za-z0-9_-]{0,20}$`)
-	namePattern    = regexp.MustCompile(`^[A-Za-z0-9_./-]{0,100}$`)
+	hostPattern = regexp.MustCompile(`^[A-Za-z0-9_.:%-]{0,255}$`)
+	namePattern = regexp.MustCompile(`^[A-Za-z0-9_./-]{0,100}$`)
 )
 
-// isAddress and isName are like isPath, for addresses with a port and for names.
-func isAddress(value string) bool { return addressPattern.MatchString(value) }
-func isName(value string) bool    { return namePattern.MatchString(value) }
+// isAddress is like isPath, for addresses with a port that is a number or known.
+func isAddress(value string) bool {
+	host, port, err := net.SplitHostPort(value)
+	if err != nil || !hostPattern.MatchString(host) {
+		return value == ""
+	}
+	_, err = net.LookupPort("tcp", port)
+	return err == nil
+}
+
+// isName is like isPath, for names.
+func isName(value string) bool { return namePattern.MatchString(value) }
 
 // holdsKey reports whether a path is a key that was given instead of its path.
 func holdsKey(path string) bool {

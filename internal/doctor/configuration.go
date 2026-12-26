@@ -92,7 +92,7 @@ func (d *doctor) listen(ctx context.Context, cfg config.APIConfig) error {
 	case err == nil:
 		return nil
 	case !isAddress(cfg.Listen):
-		return errors.New("api.listen is not an address with a port")
+		return errors.New("api.listen is not an address with a known port")
 	case !d.isPath(cfg.TLS.CertFile):
 		return errors.New("api.tls.cert_file is not the path of a file that can be read")
 	case !d.isPath(cfg.TLS.KeyFile):

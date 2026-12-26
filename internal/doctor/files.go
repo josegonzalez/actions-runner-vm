@@ -133,8 +133,8 @@ func (d *doctor) firecrackerFiles(dir, setting string) Result {
 func (d *doctor) canUse(dir, setting string) *Result {
 	info, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		if isLink(dir) {
-			return brokenLink(dir)
+		if link := brokenPart(dir); link != "" {
+			return brokenLink(link)
 		}
 		return refuse(dir+" does not exist", d.create(dir, setting))
 	}
@@ -157,6 +157,24 @@ func (d *doctor) canUse(dir, setting string) *Result {
 	return nil
 }
 
+// brokenPart returns the first missing part of a path from its end that is a link
+// to something that does not exist, or an empty string if there is none.
+func brokenPart(path string) string {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) || path == filepath.Dir(path) {
+			return ""
+		}
+		if isLink(path) {
+			return path
+		}
+		path = filepath.Dir(path)
+	}
+}
+
 func brokenLink(dir string) *Result {
 	return refuse(dir+" is a link to something that does not exist", "Create the target of the link, or remove the link")
 }
@@ -164,8 +182,8 @@ func brokenLink(dir string) *Result {
 // canCreate returns what keeps this user from creating the missing directory of a
 // setting with its parents.
 func (d *doctor) canCreate(dir, setting string) *Result {
-	if isLink(dir) {
-		return brokenLink(dir)
+	if link := brokenPart(dir); link != "" {
+		return brokenLink(link)
 	}
 	parent, info, err := nearest(dir)
 	if err != nil {
@@ -209,7 +227,7 @@ func (d *doctor) create(dir, setting string) string {
 // this user can create it, it needs none. Otherwise there is no command.
 func (d *doctor) install(dir string) string {
 	parent, info, err := nearest(dir)
-	if err != nil || filepath.Clean(dir) != dir || isLink(dir) || !info.IsDir() {
+	if err != nil || filepath.Clean(dir) != dir || brokenPart(dir) != "" || !info.IsDir() {
 		return ""
 	}
 	if d.onlyBy(parent, 0) == nil {
@@ -273,11 +291,8 @@ func (d *doctor) deniedDir(dir, setting string, info fs.FileInfo, err error) *Re
 	}
 	uid, me := uidOf(info), who(d.Euid())
 	if uid != d.Euid() {
-		fix := d.ownDir(setting)
-		if command := d.asUser(uid, d.path); command != "" {
-			fix = fmt.Sprintf("If the server runs as %s, use: %s. Otherwise: %s", who(uid), command, fix)
-		}
-		return refuse(fmt.Sprintf("%s may not write to %s, which belongs to %s", me, dir, who(uid)), fix)
+		return refuse(fmt.Sprintf("%s may not write to %s, which belongs to %s", me, dir, who(uid)),
+			d.ifServer(uid)+". Otherwise: "+d.ownDir(setting))
 	}
 	if isLink(dir) {
 		return refuse(fmt.Sprintf("%s may not write to %s, which is a link: %v", me, dir, err),
@@ -290,6 +305,14 @@ func (d *doctor) deniedDir(dir, setting string, info fs.FileInfo, err error) *Re
 	return refuse(fmt.Sprintf("%s may not write to %s: %v", me, dir, err), "Run: "+command)
 }
 
+// ifServer returns what to do if the server runs as another user.
+func (d *doctor) ifServer(uid int) string {
+	if command := d.asUser(uid, d.path); command != "" {
+		return fmt.Sprintf("If the server runs as %s, use: %s", who(uid), command)
+	}
+	return fmt.Sprintf("If the server runs as %s, run this command as that user", who(uid))
+}
+
 // deniedFiles explains that this user may not read or write files that have the
 // same owner and are in the same directory. info is of the first one.
 func (d *doctor) deniedFiles(info fs.FileInfo, plain bool, err error, paths ...string) *Result {
@@ -297,26 +320,28 @@ func (d *doctor) deniedFiles(info fs.FileInfo, plain bool, err error, paths ...s
 		return refuse(paths[0]+" is on a file system that is read-only", readOnlyFix)
 	}
 	uid, me := uidOf(info), who(d.Euid())
-	plain = plain && !isLink(dirOf(paths[0]))
+	look := ""
+	switch {
+	case isLink(dirOf(paths[0])):
+		look = "The directory of the file is a link, so first find out where it leads. "
+	case !plain:
+		look = "The file has more than one name (hard links), so first find out why. "
+	}
 	if uid == d.Euid() {
-		fix := "Let " + d.me() + " read and write the file"
-		if command := d.shell(append([]string{"chmod", "u+rw"}, paths...)...); plain && command != "" {
+		fix := look + "Let " + d.me() + " read and write the file"
+		if command := d.shell(append([]string{"chmod", "u+rw"}, paths...)...); look == "" && command != "" {
 			fix = "Run: " + command
 		}
 		return refuse(fmt.Sprintf("%s may not read and write %s: %v", me, paths[0], err), fix)
 	}
 
-	var fixes []string
-	if command := d.asUser(uid, d.path); command != "" {
-		fixes = append(fixes, fmt.Sprintf("If the server runs as %s, use: %s", who(uid), command))
-	}
 	// A command with sudo could change another file, since this user can replace these
 	names := make([]string, len(paths))
 	for i, path := range paths {
 		names[i] = d.clean(path)
 	}
-	fixes = append(fixes, fmt.Sprintf("If it runs as %s, stop arvm and change the owner to %s for: %s", me, me, strings.Join(names, ", ")))
-	return refuse(fmt.Sprintf("%s may not read and write %s, which belongs to %s", me, paths[0], who(uid)), strings.Join(fixes, ". "))
+	return refuse(fmt.Sprintf("%s may not read and write %s, which belongs to %s", me, paths[0], who(uid)),
+		fmt.Sprintf("%s%s. If it runs as %s, stop arvm and change the owner to %s for: %s", look, d.ifServer(uid), me, me, strings.Join(names, ", ")))
 }
 
 const databaseSetting = "database.path"

@@ -88,8 +88,8 @@ func TestConfiguration_Problems(t *testing.T) {
 		}, nil},
 		{"port in use", func(s *setup) { s.rest = "api: {listen: '" + inUse.Addr().String() + "'}\n" }, nil},
 		{"every address", func(s *setup) { s.rest = "api: {listen: ':0'}\n" }, nil},
-		{"no port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1'}\n" }, []string{"api.listen is not an address with a port"}},
-		{"unknown port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1:no-such-port'}\n" }, []string{"no-such-port", "api.listen"}},
+		{"no port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1'}\n" }, []string{"api.listen is not an address with a known port"}},
+		{"unknown port", func(s *setup) { s.rest = "api: {listen: '127.0.0.1:no-such-port'}\n" }, []string{"api.listen is not an address with a known port"}},
 		{"address of another machine", func(s *setup) { s.rest = "api: {listen: '192.0.2.1:8443'}\n" }, []string{"cannot listen on 192.0.2.1:8443: "}},
 		{"wrong API address", func(s *setup) { s.github.URL = "github.example.com" }, []string{"github.api_url"}},
 	} {
@@ -176,13 +176,15 @@ func TestConfiguration_ValuesAreNotPrinted(t *testing.T) {
 	}
 }
 
-// A value without a colon can be a password that was set by mistake.
-func TestConfiguration_ListenWithoutPort(t *testing.T) {
-	s := newSetup(t)
-	s.rest = "api: {listen: hunter2}\n"
-	o := s.run()
-	o.expect(Problem, "configuration", "api.listen is not an address with a port")
-	if strings.Contains(o.text, "hunter2") {
-		t.Errorf("Expected no value in:\n%s", o.text)
+// Such a value can be a password that was set by mistake.
+func TestConfiguration_ListenIsNoAddress(t *testing.T) {
+	for _, value := range []string{"hunter2", "admin:hunter2", "a:hunter2:80", "hunter2:99999", "'[hunter2:80'"} {
+		s := newSetup(t)
+		s.rest = "api: {listen: " + value + "}\n"
+		o := s.run()
+		o.expect(Problem, "configuration", "api.listen is not an address with a known port")
+		if strings.Contains(o.text, "hunter2") {
+			t.Errorf("Expected no value in:\n%s", o.text)
+		}
 	}
 }

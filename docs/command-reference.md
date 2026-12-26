@@ -70,6 +70,7 @@ Run it as the user that runs the server and with the same `PATH`, since the chec
 - A `problem` keeps arvm from starting or from getting jobs. A `warning` is a risk. A `skipped` check needs another one that failed, or something that could not be found out.
 - The output can have the names of users, accounts, repositories, backends and scale sets, paths, the IDs of the app and its installation, and the addresses of servers. arvm hides keys and tokens, but check the output before you post it publicly.
 - As root, it does not open a database that another user can change. The line then says which user to run it as.
+- It does not look at access control lists. If you use them, check who can change the paths in a command before you run it with `sudo`.
 - Each check takes at most 10 seconds, and is a problem after that.
 - A port for the API that is in use is not reported, since that is normal while the server runs. Neither is a database that a running server has locked.
 

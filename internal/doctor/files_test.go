@@ -520,7 +520,7 @@ func TestFiles_LinkedDirectory(t *testing.T) {
 	s.run().only()
 
 	s.write(filepath.Join(target, "state.db"), "", 0o400)
-	if fix := s.check().expect(Problem, "database").fix; strings.Contains(fix, "chmod") {
+	if fix := s.check().expect(Problem, "database", "The directory of the file is a link").fix; strings.Contains(fix, "chmod") {
 		t.Errorf("Expected no command through a link, got %s", fix)
 	}
 	s.chmod(target, 0o500)
@@ -911,6 +911,56 @@ func TestDatabase_OptionsAreNotPrinted(t *testing.T) {
 		o.expect(Problem, "database", "database.path")
 		if strings.Contains(o.text, "hunter2") {
 			t.Errorf("Expected no value of %s in:\n%s", path, o.text)
+		}
+	}
+}
+
+// arvm cannot create a directory below a link to nothing, and sudo must not.
+func TestFiles_BrokenLinkInPath(t *testing.T) {
+	s := newSetup(t)
+	link := filepath.Join(s.home, "link")
+	if err := os.Symlink("missing", link); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(link, "a", "arvm")
+	d := &doctor{Options: s.opts}
+	d.Owner = func(string, fs.FileInfo) (int, fs.FileMode) { return 0, 0o755 }
+	d.setDefaults()
+	if got := d.install(dir); got != "" {
+		t.Errorf("Expected no command below a broken link, got %s", got)
+	}
+	want := link + " is a link to something that does not exist"
+	if got := d.canCreate(dir, "x"); got == nil || got.Text != want {
+		t.Errorf("Expected %s, got %+v", want, got)
+	}
+	s.global = "global: {data_dir: " + dir + "}\n"
+	s.run().expect(Problem, "data directory", want)
+}
+
+func TestDenied_Hints(t *testing.T) {
+	s := newSetup(t)
+	d := &doctor{Options: s.opts}
+	d.Euid = func() int { return 54321 }
+	d.setDefaults()
+	info, err := os.Stat("/etc/hosts") // Belongs to root
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := s.write(filepath.Join(s.home, "state.db"), "", 0o600)
+	for _, open := range []bool{false, true} {
+		mode, want := fs.FileMode(0o755), "If the server runs as root, use: sudo -H -u root /opt/arvm doctor. "
+		if open {
+			mode, want = 0o777, "If the server runs as root, run this command as that user. "
+		}
+		d.Owner = func(string, fs.FileInfo) (int, fs.FileMode) { return 0, mode }
+		if fix := d.deniedDir("/etc", "global.data_dir", info, os.ErrPermission).Fix; !strings.HasPrefix(fix, want+"Otherwise: Create a directory") {
+			t.Errorf("Expected %q first, got %s", want, fix)
+		}
+		if fix := d.deniedFiles(info, true, os.ErrPermission, file).Fix; !strings.HasPrefix(fix, want) {
+			t.Errorf("Expected %q first, got %s", want, fix)
+		}
+		if fix := d.deniedFiles(info, false, os.ErrPermission, file).Fix; !strings.HasPrefix(fix, "The file has more than one name (hard links), so first find out why. "+want) {
+			t.Errorf("Expected a hint about the names, got %s", fix)
 		}
 	}
 }
