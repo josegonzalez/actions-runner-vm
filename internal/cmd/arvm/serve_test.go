@@ -148,3 +148,28 @@ func TestSetAuthMode_NoCommand(t *testing.T) {
 		}
 	}
 }
+
+// The same applies to the directory of the server, which the command needs if the
+// database has a relative path.
+func TestSetAuthMode_Directory(t *testing.T) {
+	path := filepath.Join(isolate(t), "config.yaml")
+	parent := t.TempDir()
+	for name, works := range map[string]bool{"with space": true, "it's": false, `back\slash`: false} {
+		dir := filepath.Join(parent, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		dir, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		command, message := loggedCommand(t, writeServeConfig(t, path, "", "global: {data_dir: data}\n"), path)
+		if works != strings.HasPrefix(command, "cd '"+dir+"' && ") || !works && command != "" {
+			t.Errorf("Expected a command in %q: %t, got %q", dir, works, command)
+		}
+		if works == strings.Contains(message, "arvm token create") {
+			t.Errorf("Expected the name of the command in the message for %q: %t, got %s", dir, !works, message)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
@@ -33,8 +34,9 @@ func (d *doctor) configuration(ctx context.Context) Result {
 		}
 		return problem(err.Error(), "Correct this, or give the right file with --config. See "+docs+"configuration.md")
 	}
+	var addr net.Addr
 	learned := func() {
-		d.cfg, d.path = cfg, path
+		d.cfg, d.path, d.addr = cfg, path, addr
 		d.addConfigSecrets(cfg)
 	}
 
@@ -55,7 +57,7 @@ func (d *doctor) configuration(ctx context.Context) Result {
 		{apiURL, "Correct github.api_url, or remove it for github.com"},
 		{func() error { return server.CheckFiles(cfg.Pools) }, "Correct the path or the file, or let the user that runs the server read it"},
 		{coordinator, "Correct the backend in " + file + ". See " + docs + "backends.md"},
-		{func() error { return d.listen(ctx, cfg.API) }, "Correct api.listen or api.tls, or let the user that runs the server use the port or read the files. See " + docs + "configuration.md#api"},
+		{func() (err error) { addr, err = d.listen(ctx, cfg.API); return err }, "Correct api.listen or api.tls, or let the user that runs the server use the port or read the files. See " + docs + "configuration.md#api"},
 	} {
 		if err := step.check(); err != nil {
 			r := problem(err.Error(), step.fix)
@@ -69,10 +71,10 @@ func (d *doctor) configuration(ctx context.Context) Result {
 }
 
 // listen is api.CheckListen, but does not print a value that is not an address.
-func (d *doctor) listen(ctx context.Context, cfg config.APIConfig) error {
-	err := api.CheckListen(ctx, cfg)
+func (d *doctor) listen(ctx context.Context, cfg config.APIConfig) (net.Addr, error) {
+	addr, err := api.CheckListen(ctx, cfg)
 	if err != nil && !isAddress(cfg.Listen) {
-		return errors.New("api.listen is not an address with a known port")
+		return nil, errors.New("api.listen is not an address with a known port")
 	}
-	return err
+	return addr, err
 }

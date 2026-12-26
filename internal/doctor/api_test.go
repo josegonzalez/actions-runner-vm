@@ -38,6 +38,38 @@ func TestAPIAccess(t *testing.T) {
 	}
 }
 
+func TestAPIAccess_Network(t *testing.T) {
+	const network = "others on the network may be able to use the API at "
+	for _, tt := range []struct {
+		goos, listen, mode string
+		warns              bool
+	}{
+		{"linux", "127.0.0.1:0", "optional", false},
+		{"linux", "localhost:0", "none", false},
+		{"linux", ":0", "", true},
+		{"linux", "0.0.0.0:0", "optional", true},
+		{"linux", "0.0.0.0:0", "none", true},
+		{"linux", "0.0.0.0:0", "required", false},
+		{"darwin", "0.0.0.0:0", "", false}, // The default is required
+		{"darwin", "0.0.0.0:0", "optional", true},
+	} {
+		s := newSetup(t)
+		s.opts.GOOS = tt.goos
+		s.rest = "api: {listen: '" + tt.listen + "', auth: {mode: '" + tt.mode + "'}}\n"
+		o := s.run()
+		if got := strings.Contains(o.text, network+tt.listen+" without a token, since api.auth.mode is "); got != tt.warns {
+			t.Errorf("Expected a warning for %+v: %t, got:\n%s", tt, tt.warns, o.text)
+		}
+		if o.problems != 0 {
+			t.Errorf("Expected no problem for %+v, got:\n%s", tt, o.text)
+		}
+		// The warning about jobs on a Mac does not replace it
+		if tt.goos == "darwin" && tt.warns && len(o.find("API access")) != 2 {
+			t.Errorf("Expected two lines, got:\n%s", o.text)
+		}
+	}
+}
+
 // The command creates a token for the database of the server.
 func TestAPIAccess_Command(t *testing.T) {
 	s := newSetup(t)

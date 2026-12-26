@@ -20,7 +20,23 @@ func (s *Server) Listen() (net.Listener, error) {
 		}
 		s.server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
 	}
-	return net.Listen("tcp", s.cfg.Listen)
+	l, err := net.Listen("tcp", s.cfg.Listen)
+	if err != nil {
+		return nil, err
+	}
+	if OpenToNetwork(l.Addr(), s.cfg.Auth.Mode) {
+		s.log.Warn().Str("listen", s.cfg.Listen).Str("mode", s.cfg.Auth.Mode).
+			Msg("Others on the network may be able to use the API without a token, set api.auth.mode: required to prevent that")
+	}
+	return l, nil
+}
+
+// OpenToNetwork reports whether others on the network may be able to use an API that
+// listens on addr without a token. All addresses of the machine count as reachable,
+// also if it has no other than loopback ones at the moment.
+func OpenToNetwork(addr net.Addr, mode string) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && !tcp.IP.IsLoopback() && (mode == "none" || mode == "optional")
 }
 
 func loadCertificate(cfg config.TLSConfig) (tls.Certificate, error) {
