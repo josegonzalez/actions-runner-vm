@@ -132,7 +132,12 @@ func TestDiskUse(t *testing.T) {
 	if _, err := o.b.DiskUse(t.Context(), "m1"); err != nil {
 		t.Fatal(err)
 	}
-	o.want("info m1 -f json")
+	// Only what is on the disk counts
+	o.want("run -m m1 -u root sync -f /", "info m1 -f json")
+	o.write("fail", "run")
+	if _, err := o.b.DiskUse(t.Context(), "m1"); err == nil || !strings.Contains(err.Error(), "cannot run") {
+		t.Errorf("Expected an error if the machine cannot write to the disk, got %v", err)
+	}
 }
 
 // orbTest is a backend that uses the fake orb command.
