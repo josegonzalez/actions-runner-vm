@@ -57,6 +57,13 @@ func TestWatchRateLimits(t *testing.T) {
 	none := metricstest.Series{}
 	failed, missing := answer{status: 500, body: `{}`}, answer{status: 404, body: `{}`}
 	used := answer{status: 403, body: `{}`, header: map[string]string{"X-RateLimit-Remaining": "0"}}
+	reset := func(at string) answer {
+		end, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer{status: 403, body: `{}`, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": strconv.FormatInt(end.Unix(), 10)}}
+	}
 	wait := answer{status: 403, body: `{}`, header: map[string]string{"Retry-After": "3600"}}
 	date := answer{status: 429, body: `{}`, header: map[string]string{"Retry-After": "Fri, 25 Dec 2026 14:00:00 GMT"}}
 	for _, tt := range []struct {
@@ -72,6 +79,10 @@ func TestWatchRateLimits(t *testing.T) {
 		{"long outage", []answer{failed}, []int{0, 2, 6, 14, 30, 62, 122, 182}, slices.Repeat([]metricstest.Series{none}, 8), []string{"warn"}},
 		{"no limits", []answer{missing}, []int{0, 2, 6}, []metricstest.Series{none, none, none}, []string{"info"}},
 		{"only used up", []answer{used, used, all}, []int{0, 1, 2}, []metricstest.Series{none, none, both}, []string{"warn"}},
+		{"used up until a time", []answer{reset("2026-12-25T12:30:00Z"), all}, []int{0, 30, 31}, []metricstest.Series{none, both, both}, []string{"warn"}},
+		{"used up for long", []answer{reset("2026-12-25T18:00:00Z"), all}, []int{0, 60, 61}, []metricstest.Series{none, both, both}, []string{"warn"}},
+		{"used up until now", []answer{reset("2026-12-25T11:59:00Z"), all}, []int{0, 1, 2}, []metricstest.Series{none, both, both}, []string{"warn"}},
+		{"used up after an outage", []answer{failed, failed, used, used, all}, []int{0, 2, 6, 7, 8}, []metricstest.Series{none, none, none, none, both}, []string{"warn"}},
 		{"asked to wait", []answer{wait, all}, []int{0, 60, 61}, []metricstest.Series{none, both, both}, []string{"warn"}},
 		{"asked to wait until a date", []answer{date, all}, []int{0, 120, 121}, []metricstest.Series{none, both, both}, []string{"warn"}},
 		{"no resources", []answer{{status: 200, body: `{}`}}, []int{0}, []metricstest.Series{none}, []string{"warn"}},
@@ -143,7 +154,7 @@ func TestWatchRateLimits_WarnsOncePerHour(t *testing.T) {
 // An order to wait counts for this request too if another one got it.
 func TestWatchRateLimits_OtherRequestHasToWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, _, _ := versionClient(t, testOrg, limitsAnswer(coreLimit),
+		c, _, logs := versionClient(t, testOrg, limitsAnswer(coreLimit),
 			answer{status: 429, body: `{}`, header: map[string]string{"Retry-After": "1800"}}, limitsAnswer(coreLimit))
 		watchLimits(t, c)
 		time.Sleep(30 * time.Second)
@@ -161,7 +172,59 @@ func TestWatchRateLimits_OtherRequestHasToWait(t *testing.T) {
 		if got := metricstest.Gather(t, c.metrics)[`arvm_github_rate_limit{resource="core",scope="o"}`]; got != 5000 {
 			t.Errorf("Expected the metrics to be back, got %v", got)
 		}
+		if got := logs.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, `"level":"info"`) || !strings.Contains(got, "GitHub asked arvm to wait") {
+			t.Errorf("Expected one line about the wait, got %s", got)
+		}
 	})
+}
+
+// A short wait is not worth a line, and a longer one gets one line even if GitHub asks
+// for more time during it. The next wait gets its own.
+func TestWatchRateLimits_LogsLongWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _, logs := versionClient(t, testOrg, limitsAnswer(coreLimit))
+		watchLimits(t, c)
+		ask := func(seconds string) {
+			c.waits.note(&http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {seconds}}})
+		}
+		for _, tt := range []struct {
+			seconds string
+			pass    time.Duration
+			want    int
+		}{{"90", 2 * time.Minute, 0}, {"600", 5 * time.Minute, 1}, {"600", 12 * time.Minute, 1}, {"600", 12 * time.Minute, 2}} {
+			time.Sleep(time.Second)
+			ask(tt.seconds)
+			time.Sleep(tt.pass)
+			synctest.Wait()
+			if got := strings.Count(logs.String(), "\n"); got != tt.want {
+				t.Errorf("Expected %d lines, got %s", tt.want, logs)
+			}
+		}
+	})
+}
+
+// A strange number must not keep the REST client from sending requests for years.
+func TestRetryAfter_OutOfRange(t *testing.T) {
+	for value, wait := range map[string]time.Duration{
+		"-10000000000": 0, "-99999999999999999999": 0, "10000000000": 24 * time.Hour, "99999999999999999999": 24 * time.Hour, "99999999": 24 * time.Hour,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			online := answer{status: 200, body: `{"id":42,"name":"r1","status":"online","busy":false}`}
+			refused := answer{status: 403, body: `{"documentation_url":"https://docs.github.com/#secondary-rate-limits"}`, header: map[string]string{"Retry-After": value}}
+			c, _, _ := versionClient(t, testOrg, refused, online)
+			if _, err := c.RunnerConnection(t.Context(), "r1", 42); err == nil {
+				t.Error("Expected an error")
+			}
+			if left := max(0, c.waits.left()); left != wait {
+				t.Errorf("%s: expected to wait for %s, got %s", value, wait, left)
+			}
+			time.Sleep(wait + time.Second)
+			if got, err := c.RunnerConnection(t.Context(), "r1", 42); got != types.ConnectionOnline || err != nil {
+				t.Errorf("%s: expected an answer after %s, got %s, %v", value, wait, got, err)
+			}
+			time.Sleep(restTimeout) // The HTTP client keeps a timer after an error
+		})
+	}
 }
 
 // The scale set client's requests go to GitHub too.
@@ -213,7 +276,9 @@ func TestAskedWait(t *testing.T) {
 			{403, "-60", 0}, {403, "", 0}, {403, "soon", 0}, {200, "60", 0},
 		} {
 			w := &askedWait{}
-			w.note(&http.Response{StatusCode: tt.status, Header: http.Header{"Retry-After": {tt.value}}})
+			resp := &http.Response{StatusCode: tt.status, Header: http.Header{"Retry-After": {tt.value}}}
+			limitRetryAfter(resp.Header)
+			w.note(resp)
 			if got := max(0, w.left()); got != tt.want {
 				t.Errorf("%d, %q: expected %s, got %s", tt.status, tt.value, tt.want, got)
 			}

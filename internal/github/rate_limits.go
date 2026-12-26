@@ -32,7 +32,18 @@ type askedWait struct {
 	until time.Time
 }
 
-// note keeps the time of an answer that refuses a request.
+// limitRetryAfter changes a number of seconds in an answer that is negative or larger
+// than maxAskedWait. The REST client would multiply it without a check, and could then
+// send no request for years.
+func limitRetryAfter(header http.Header) {
+	seconds, err := strconv.Atoi(header.Get("Retry-After"))
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return // No number
+	}
+	header.Set("Retry-After", strconv.Itoa(min(max(seconds, 0), int(maxAskedWait/time.Second))))
+}
+
+// note keeps the time of an answer that refuses a request. limitRetryAfter comes first.
 func (w *askedWait) note(resp *http.Response) {
 	if w == nil || resp.StatusCode < 400 {
 		return
@@ -40,7 +51,7 @@ func (w *askedWait) note(resp *http.Response) {
 	value, now := resp.Header.Get("Retry-After"), time.Now()
 	var wait time.Duration
 	if seconds, err := strconv.Atoi(value); err == nil {
-		wait = time.Duration(min(seconds, int(maxAskedWait/time.Second))) * time.Second
+		wait = time.Duration(seconds) * time.Second
 	} else if date, err := http.ParseTime(value); err == nil {
 		wait = min(date.Sub(now), maxAskedWait)
 	}
@@ -63,15 +74,22 @@ func (w *askedWait) left() time.Duration {
 var errNoLimits = errors.New("GitHub has no rate limits")
 
 // WatchRateLimits keeps the metrics of the rate limits up to date, now and once a
-// minute. It waits longer after failures, and while GitHub asked for that in the answer
-// to any request. There are no metrics then. It returns when ctx is done.
+// minute. It waits longer after failures, until the limit is reset if this request is
+// refused because of it, and while GitHub asked for that in the answer to any request.
+// There are no metrics then. It returns when ctx is done.
 func (c *Client) WatchRateLimits(ctx context.Context) {
 	wait := limitsInterval
 	none, warned := false, false
+	explained := false // The log says why there are no metrics
 	var lastWarning time.Time
 	for {
 		if left := c.waits.left(); left > 0 {
 			c.setRateLimits(nil)
+			if !explained && left > limitsInterval {
+				c.log.Info().Dur("retry_in", left).
+					Msg("GitHub asked arvm to wait, so there are no metrics for its rate limits until then")
+				explained = true
+			}
 			if !sleep(ctx, left) {
 				return
 			}
@@ -83,12 +101,14 @@ func (c *Client) WatchRateLimits(ctx context.Context) {
 			return
 		}
 		c.setRateLimits(limits)
+		explained = err != nil // Below, or by an earlier warning
 		var used *github.RateLimitError
 		switch {
 		case err == nil:
 			wait, warned = limitsInterval, false
 		case errors.As(err, &used):
-			wait = limitsInterval // It says that the limit is reached, not that this fails
+			// It says that the limit is reached, not that this fails
+			wait = min(max(time.Until(used.Rate.Reset.Time), limitsInterval), maxLimitsInterval)
 		default:
 			wait = min(wait*2, maxLimitsInterval)
 		}

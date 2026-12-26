@@ -22,6 +22,7 @@ func (t *instrumentedTransport) RoundTrip(r *http.Request) (*http.Response, erro
 	code := 0
 	if resp != nil {
 		code = resp.StatusCode
+		limitRetryAfter(resp.Header)
 		t.waits.note(resp)
 	}
 	t.metrics.GitHubRequest(endpoint, method, code, err)
