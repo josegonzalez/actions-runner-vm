@@ -56,7 +56,7 @@ func (d *doctor) configuration(ctx context.Context) []Result {
 	}{
 		{cfg.Validate, "Correct the setting in " + file + ". See " + docs + "configuration.md"},
 		{apiURL, "Correct github.api_url, or remove it for github.com"},
-		{func() error { return server.CheckFiles(cfg.Pools) }, "Correct the path or the file, or let the user that runs the server read it"},
+		{func() error { return server.CheckFiles(cfg.Backends, cfg.Pools) }, "Correct the path or the file, or let the user that runs the server read it"},
 		{coordinator, "Correct the backend in " + file + ". See " + docs + "backends.md"},
 		{func() (err error) { addr, err = d.listen(ctx, cfg.API); return err }, "Correct api.listen or api.tls, or let the user that runs the server use the port or read the files. See " + docs + "configuration.md#api"},
 	} {

@@ -22,7 +22,7 @@ var (
 // checkHost returns what the program prints as its version, or an error if the
 // program, KVM or the kernel is missing.
 func (b *Backend) checkHost(ctx context.Context) (version []byte, err error) {
-	version, err = cli.Output(ctx, exec.CommandContext(ctx, b.binary, "--version"))
+	version, err = cli.Output(ctx, exec.CommandContext(ctx, b.binary, "--version"), cli.ShortAnswer)
 	if err != nil {
 		return nil, fmt.Errorf("firecracker not available: %w", err)
 	}

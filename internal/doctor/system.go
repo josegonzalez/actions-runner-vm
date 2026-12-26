@@ -158,7 +158,7 @@ var (
 // sleep checks whether this Mac stays awake. What else prevents sleep at the
 // moment does not count, since it can end at any time.
 func (d *doctor) sleep(ctx context.Context) Result {
-	settings, err := cli.Output(ctx, exec.CommandContext(ctx, "pmset", "-g"))
+	settings, err := cli.Output(ctx, exec.CommandContext(ctx, "pmset", "-g"), cli.ShortAnswer)
 	if err != nil {
 		return skipped("the settings cannot be read: %v", err)
 	}
@@ -176,7 +176,7 @@ func (d *doctor) sleep(ctx context.Context) Result {
 	if minutes == 0 {
 		return ok("this Mac does not sleep")
 	}
-	assertions, err := cli.Output(ctx, exec.CommandContext(ctx, "pmset", "-g", "assertions"))
+	assertions, err := cli.Output(ctx, exec.CommandContext(ctx, "pmset", "-g", "assertions"), cli.ShortAnswer)
 	if err == nil && keepsAwake(string(assertions)) {
 		return ok("caffeinate keeps this Mac awake for arvm")
 	}

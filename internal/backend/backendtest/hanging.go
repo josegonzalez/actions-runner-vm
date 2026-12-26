@@ -82,3 +82,22 @@ func CheckStops(t *testing.T, commands []string, calls map[string]func(ctx conte
 		}
 	}
 }
+
+// CheckLimit checks that a call stops a command with an endless output at a limit. It puts
+// a stand-in for the command into the PATH, which prints nothing unless its first argument
+// is the given one.
+func CheckLimit(t *testing.T, command, argument string, mebibytes int, call func(ctx context.Context) error) {
+	t.Helper()
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\n[ \"$1\" != '%s' ] || exec cat /dev/zero\n", argument)
+	if err := os.WriteFile(filepath.Join(bin, command), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	want := fmt.Sprintf("%s was stopped, since it printed more than %d MiB", command, mebibytes)
+	if err := call(ctx); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("%s %s: expected %q, got %v", command, argument, want, err)
+	}
+}

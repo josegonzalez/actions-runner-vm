@@ -18,12 +18,22 @@ const (
 	// MaxOutput limits how much of each output stream is kept. Jobs control
 	// what runs in an instance, so its output can have any size.
 	MaxOutput = 1 << 20
-	// maxAnswer limits the output of a command that callers parse, so it is not
-	// cut. A few thousand instances with all their settings need a part of it.
-	maxAnswer = 64 << 20
 	// waitDelay is how long to wait for the output to end once the command has
 	// exited or was canceled. A child that keeps it open would block forever.
 	waitDelay = 5 * time.Second
+)
+
+// Limit is the most bytes that a command may print whose output callers parse, so that it
+// is not cut. Several such commands can run at once, so each gets no more than it needs.
+type Limit int
+
+const (
+	// ShortAnswer is for a few lines, such as a version.
+	ShortAnswer Limit = 1 << 20
+	// InstanceAnswer is for an instance with all its settings, which can have its user data.
+	InstanceAnswer Limit = 16 << 20
+	// ListAnswer is for a few thousand instances.
+	ListAnswer Limit = 64 << 20
 )
 
 // Run runs cmd, which must have been created with ctx. A non-zero exit code is
@@ -64,22 +74,36 @@ func Logs(ctx context.Context, cmd *exec.Cmd) (io.ReadCloser, error) {
 
 // Output runs cmd, which must have been created with ctx, and returns its standard
 // output. If the command fails, the error is an exec.ExitError with the end of its
-// standard error. A command that prints more than maxAnswer is stopped.
-func Output(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
-	stdout := answerBuffer{cmd: cmd}
+// standard error. A command that prints more than limit is stopped.
+func Output(ctx context.Context, cmd *exec.Cmd, limit Limit) ([]byte, error) {
+	stdout := answerBuffer{cmd: cmd, limit: limit}
+	err := stdout.run(ctx)
+	return stdout.data.Bytes(), err
+}
+
+// Discard is like Output for a command whose standard output is not needed. It keeps none
+// of it in memory.
+func Discard(ctx context.Context, cmd *exec.Cmd, limit Limit) error {
+	stdout := answerBuffer{cmd: cmd, limit: limit, discard: true}
+	return stdout.run(ctx)
+}
+
+// run runs the command, and leaves nothing in the buffer if it printed too much.
+func (b *answerBuffer) run(ctx context.Context) error {
 	var stderr TailBuffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := run(ctx, cmd)
-	if stdout.exceeded {
+	b.cmd.Stdout = b
+	b.cmd.Stderr = &stderr
+	err := run(ctx, b.cmd)
+	if b.exceeded {
+		b.data.Reset()
 		// Not the error of the command, which says that it was killed
-		return nil, fmt.Errorf("%s was stopped, since it printed more than %d MiB", filepath.Base(cmd.Path), maxAnswer>>20)
+		return fmt.Errorf("%s was stopped, since it printed more than %d MiB", filepath.Base(b.cmd.Path), b.limit>>20)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		exitErr.Stderr = stderr.Bytes()
 	}
-	return stdout.data.Bytes(), err
+	return err
 }
 
 // CombinedOutput runs cmd, which must have been created with ctx, and returns the
@@ -122,19 +146,27 @@ func run(ctx context.Context, cmd *exec.Cmd) error {
 	return Wait(ctx, cmd)
 }
 
-// answerBuffer keeps up to maxAnswer bytes, and stops cmd if it prints more.
+// answerBuffer keeps up to limit bytes, unless it discards them, and stops cmd if it prints
+// more.
 type answerBuffer struct {
 	cmd      *exec.Cmd
+	limit    Limit
+	discard  bool
+	size     int
 	data     bytes.Buffer
 	exceeded bool
 }
 
 func (b *answerBuffer) Write(p []byte) (int, error) {
-	if b.data.Len()+len(p) > maxAnswer {
+	b.size += len(p)
+	if b.size > int(b.limit) {
 		b.exceeded = true
 		// The error only closes the pipe, which a command can ignore
 		_ = b.cmd.Process.Kill()
 		return 0, errors.New("too much output")
+	}
+	if b.discard {
+		return len(p), nil
 	}
 	return b.data.Write(p)
 }

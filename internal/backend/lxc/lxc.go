@@ -121,6 +121,9 @@ func RootDiskArgs(spec types.InstanceSpec) []string {
 	return []string{"-d", fmt.Sprintf("root,size=%dGiB", spec.DiskGB)}
 }
 
+// answerRoom is what the answer about an instance can have besides its user data.
+const answerRoom = 1 << 20
+
 // LaunchConfig returns the instance config that launch reads from stdin, or nil
 // if there is none. It has the user data, which can be too large for an
 // argument and which other users of the host could read there. Both CLIs let
@@ -143,6 +146,10 @@ func LaunchConfig(spec types.InstanceSpec) (io.Reader, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode user_data: %w", err)
+	}
+	// Both servers answer with the config of the instance twice, encoded like this
+	if 2*len(launchConfig)+answerRoom > int(cli.InstanceAnswer) {
+		return nil, fmt.Errorf("user_data is too large for Incus and LXD: %s", spec.UserData)
 	}
 	return bytes.NewReader(launchConfig), nil
 }
@@ -220,11 +227,11 @@ func CheckAccess(ctx context.Context, command func(ctx context.Context, args ...
 	return nil
 }
 
-// check runs a command without its output, which can have the names of instances. The
+// check runs a command without its output, which can have a line for each instance. The
 // error has the end of what the command printed to stderr, without characters that could
 // control a terminal, since it can come from the server.
 func check(ctx context.Context, cmd *exec.Cmd) error {
-	_, err := cli.Output(ctx, cmd)
+	err := cli.Discard(ctx, cmd, cli.ListAnswer)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return fmt.Errorf("%w: %s", err, printable(exitErr.Stderr))

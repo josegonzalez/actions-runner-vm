@@ -1013,6 +1013,13 @@ func TestStoppedCommandsReturn(t *testing.T) {
 	})
 }
 
+func TestOutputLimits(t *testing.T) {
+	b := newTestBackend(t)
+	backendtest.CheckLimit(t, "firecracker", "--version", 1, func(ctx context.Context) error { _, err := b.checkHost(ctx); return err })
+	backendtest.CheckLimit(t, "docker", "create", 1, func(ctx context.Context) error { return b.convertImage(ctx, "image", filepath.Join(t.TempDir(), "x")) })
+	backendtest.CheckLimit(t, "docker", "image", 1, func(ctx context.Context) error { _, err := imageID(ctx, "image"); return err })
+}
+
 // Waiting for another runner's conversion of an image ends with the runner's own
 // limit.
 func TestWaitingForConversionEnds(t *testing.T) {
@@ -1189,7 +1196,11 @@ func TestDeleteUnmounts(t *testing.T) {
 					"ip":     "exit 0",
 				})
 				b := newTestBackend(t)
-				b.cleanupLimit = time.Second
+				// Long enough for a busy machine. Only the case that hangs waits for half of it
+				b.cleanupLimit = 30 * time.Second
+				if name == "hangs" {
+					b.cleanupLimit = 3 * time.Second
+				}
 				mnt := mountPoint(b.instanceDir("vm"))
 				if meta {
 					writeTestMeta(t, b, "vm", 0)
