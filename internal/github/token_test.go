@@ -96,6 +96,23 @@ func TestInstallationToken_Refused(t *testing.T) {
 	}
 }
 
+// GitHub does not know the installation, for example since its ID is wrong.
+func TestInstallationToken_NotFound(t *testing.T) {
+	c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			resp := textAnswer(r, 404, `{"message":"Not Found"}`)
+			resp.Status = "404 Not Found" // As the real client sets it
+			return resp, nil
+		}
+		t.Errorf("Expected only a request for a token, got %s", r.URL)
+		return textAnswer(r, 200, `{}`), nil
+	})
+	_, err := c.GetRunner(t.Context(), 42)
+	if err == nil || !strings.Contains(err.Error(), "404") || errors.Is(err, errInvalidAnswer) {
+		t.Errorf("Expected the status in the error, got %v", err)
+	}
+}
+
 func TestInstallationToken_Kept(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := &tokenAPI{body: strings.Replace(tokenAnswer(`"good"`, time.Hour), "{", `{"permissions":5,`, 1)}

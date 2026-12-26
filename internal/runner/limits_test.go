@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -89,31 +90,35 @@ func TestSetupLimits(t *testing.T) {
 		}, "failed to start runner: took longer than 50ms"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tt := newTracked(t)
-			tt.m.limits = short
-			tc.setup(tt)
-			id := tt.start()
-			tt.m.wg.Wait()
-			tt.want(id, StateFailed, false)
-			tt.wantMessage(id, tc.want)
-			tt.wantFailures(1) // Also checks that the pool backs off
-			tt.wantCalls("delete", 1)
+			testConnection(t, func(t *testing.T, tt *connectionTest) {
+				tt.m.limits = short
+				tc.setup(tt.tracked)
+				id := tt.start()
+				tt.m.wg.Wait()
+				tt.want(id, StateFailed, false)
+				tt.wantMessage(id, tc.want)
+				tt.wantFailures(1) // Also checks that the pool backs off
+				tt.wantCalls("delete", 1)
+			})
 		})
 	}
 
 	t.Run("register", func(t *testing.T) {
-		tt := newTracked(t)
-		tt.m.limits.install = limit
-		id, err := tt.m.CreateRunner(context.Background(), "test-pool", func(ctx context.Context, _ string) (*types.JITConfig, error) {
-			return nil, hang(ctx)
+		testConnection(t, func(t *testing.T, tt *connectionTest) {
+			tt.m.limits.install = limit
+			// Without it, the limits of the installation and the request end at the same time
+			tt.b.onExec = func(context.Context, string) error { time.Sleep(time.Millisecond); return nil }
+			id, err := tt.m.CreateRunner(context.Background(), "test-pool", func(ctx context.Context, _ string) (*types.JITConfig, error) {
+				return nil, hang(ctx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.m.wg.Wait()
+			tt.want(id, StateFailed, false)
+			tt.wantMessage(id, "failed to register runner: took longer than 50ms")
+			tt.wantFailures(1)
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		tt.m.wg.Wait()
-		tt.want(id, StateFailed, false)
-		tt.wantMessage(id, "failed to register runner: took longer than 50ms")
-		tt.wantFailures(1)
 	})
 }
 
@@ -203,35 +208,37 @@ func TestWaitingForPlaceDoesNotCount(t *testing.T) {
 // A runner that was started when the limit was reached may have a job.
 func TestLimitAfterRegistration(t *testing.T) {
 	t.Run("job started", func(t *testing.T) {
-		tt := newTracked(t)
-		tt.m.limits.install = 50 * time.Millisecond
-		tt.b.onStart = func() {
-			runners, _ := tt.s.ListRunners("", "")
-			tt.jobStarted(runners[0].ID)
-		}
-		tt.hangIn(startScript)
-		id := tt.start()
-		tt.m.wg.Wait()
-		tt.want(id, StateBusy, true)
-		tt.wantCalls("delete", 0)
-		tt.wantFailures(0)
+		testConnection(t, func(t *testing.T, tt *connectionTest) {
+			tt.m.limits.install = 50 * time.Millisecond
+			tt.b.onStart = func() {
+				runners, _ := tt.s.ListRunners("", "")
+				tt.jobStarted(runners[0].ID)
+			}
+			tt.hangIn(startScript)
+			id := tt.start()
+			tt.m.wg.Wait()
+			tt.want(id, StateBusy, true)
+			tt.wantCalls("delete", 0)
+			tt.wantFailures(0)
+		})
 	})
 	for _, a := range answers {
 		t.Run(a.name, func(t *testing.T) {
-			tt := newTracked(t)
-			tt.m.limits.install = 50 * time.Millisecond
-			tt.hangIn(startScript)
-			tt.gh.onRemove = func(ctx context.Context, _ string) (types.Removal, error) {
-				if ctx.Err() != nil {
-					t.Error("Expected GitHub to be asked without the limit that was reached")
+			testConnection(t, func(t *testing.T, tt *connectionTest) {
+				tt.m.limits.install = 50 * time.Millisecond
+				tt.hangIn(startScript)
+				tt.gh.onRemove = func(ctx context.Context, _ string) (types.Removal, error) {
+					if ctx.Err() != nil {
+						t.Error("Expected GitHub to be asked without the limit that was reached")
+					}
+					tt.wantCalls("delete", 0)
+					return a.answer, a.err
 				}
-				tt.wantCalls("delete", 0)
-				return a.answer, a.err
-			}
-			id := tt.start()
-			tt.m.wg.Wait()
-			tt.want(id, a.state, a.instance)
-			tt.wantFailures(a.failures)
+				id := tt.start()
+				tt.m.wg.Wait()
+				tt.want(id, a.state, a.instance)
+				tt.wantFailures(a.failures)
+			})
 		})
 	}
 }
@@ -502,23 +509,26 @@ func TestSkippedRunnersAreOnlyWarnedAboutWhenDue(t *testing.T) {
 
 // A clone that was stopped at its limit is not forgotten either.
 func TestCloneAppearsAfterLimit(t *testing.T) {
-	bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{clonePool("p1", "b1")}})
-	bt.b.add(bt.base(0))
-	bt.m.bases.limits.clone = 200 * time.Millisecond
-	var clone string
-	bt.b.onClone = func(ctx context.Context, _, name string) error { clone = name; return hang(ctx) }
-	r := bt.run("p1")
-	bt.wantState(r.ID, StateFailed, "failed to clone")
-	if got := bt.m.Get(r.ID); got.InstanceID != clone {
-		t.Errorf("Expected the instance to be tracked, got %+v", got)
-	}
-	bt.b.add(clone)
-	later(bt.m, 6*time.Minute)
-	bt.m.check(context.Background())
-	bt.m.wg.Wait()
-	if bt.b.has(clone) {
-		t.Error("Expected the late clone to be deleted")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		bt := newBaseTest(t, baseOptions{pools: []config.PoolConfig{clonePool("p1", "b1")}})
+		bt.s.DB().SetMaxOpenConns(1) // See testConnection
+		bt.b.add(bt.base(0))
+		bt.m.bases.limits.clone = 200 * time.Millisecond
+		var clone string
+		bt.b.onClone = func(ctx context.Context, _, name string) error { clone = name; return hang(ctx) }
+		r := bt.run("p1")
+		bt.wantState(r.ID, StateFailed, "failed to clone")
+		if got := bt.m.Get(r.ID); got.InstanceID != clone {
+			t.Errorf("Expected the instance to be tracked, got %+v", got)
+		}
+		bt.b.add(clone)
+		later(bt.m, 6*time.Minute)
+		bt.m.check(context.Background())
+		bt.m.wg.Wait()
+		if bt.b.has(clone) {
+			t.Error("Expected the late clone to be deleted")
+		}
+	})
 }
 
 // The usual case: the instance runs some time after its runner was deleted.
@@ -644,19 +654,20 @@ func TestRegistrationIgnoresContext(t *testing.T) {
 
 // The log says what hung, without secrets.
 func TestLimitKeepsErrorInLog(t *testing.T) {
-	tt := newTracked(t)
-	tt.m.limits.install = 50 * time.Millisecond
-	tt.answer(types.RemovalDone, nil)
-	tt.b.onExec = func(ctx context.Context, script string) error {
-		if script == startScript {
-			return fmt.Errorf("output: secret: %w", hang(ctx))
+	testConnection(t, func(t *testing.T, tt *connectionTest) {
+		tt.m.limits.install = 50 * time.Millisecond
+		tt.answer(types.RemovalDone, nil)
+		tt.b.onExec = func(ctx context.Context, script string) error {
+			if script == startScript {
+				return fmt.Errorf("output: secret: %w", hang(ctx))
+			}
+			return nil
 		}
-		return nil
-	}
-	id := tt.start()
-	tt.m.wg.Wait()
-	tt.wantMessage(id, "failed to start runner: took longer than 50ms")
-	if log := tt.log.String(); !strings.Contains(log, "start script failed: output: ******: signal: killed") || strings.Contains(log, "secret") {
-		t.Errorf("Expected the masked error in the log, got %s", log)
-	}
+		id := tt.start()
+		tt.m.wg.Wait()
+		tt.wantMessage(id, "failed to start runner: took longer than 50ms")
+		if log := tt.log.String(); !strings.Contains(log, "start script failed: output: ******: signal: killed") || strings.Contains(log, "secret") {
+			t.Errorf("Expected the masked error in the log, got %s", log)
+		}
+	})
 }
