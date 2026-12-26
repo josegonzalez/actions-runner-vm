@@ -78,6 +78,9 @@ type Options struct {
 	RunnerVersion string
 	// GiteaRunnerVersion is the gitea-runner version to install.
 	GiteaRunnerVersion string
+	// RunnerChecksums returns the checksums of the builds of an Actions runner version,
+	// see github.Client. If it is nil, downloads are not checked.
+	RunnerChecksums func(ctx context.Context, version string) (map[string]string, error)
 	// JobLogDetails shows a runner's pool and image in the log of its job on GitHub.
 	JobLogDetails bool
 	// LastOldJob is the ID in the database of the last job of an earlier GitHub
@@ -124,6 +127,8 @@ type Manager struct {
 	log                *logging.Logger
 	runnerVersion      string
 	giteaRunnerVersion string
+	lookUpChecksums    func(ctx context.Context, version string) (map[string]string, error) // Can be nil
+	checksums          checksums
 	lastOldJob         int64
 	jobLogDetails      bool
 	provisionSem       chan struct{}
@@ -224,6 +229,7 @@ func NewManager(
 		log:                log,
 		runnerVersion:      opts.RunnerVersion,
 		giteaRunnerVersion: opts.GiteaRunnerVersion,
+		lookUpChecksums:    opts.RunnerChecksums,
 		lastOldJob:         opts.LastOldJob,
 		jobLogDetails:      opts.JobLogDetails,
 		provisionSem:       make(chan struct{}, max(1, opts.ProvisionConcurrency)),
@@ -875,14 +881,19 @@ sh "$INSTALLER"
 rm -f "$INSTALLER"
 `
 
+// uncheckedLine is what installScript prints if it installs a download without a check.
+const uncheckedLine = "The download of the Actions runner was not checked, since its checksum is not known"
+
 // installScript downloads the runner build matching the instance architecture.
 // Its first argument is the runner version. It uses a runner that the image or base
 // already has if it is complete and has exactly that version, and replaces any
 // other one. If its second argument is "strict", it fails when the packages that
 // the runner needs cannot be installed. Otherwise the image may have them, so only
 // a runner that does not start is an error. Its third argument is the user that runs the
-// jobs, in whose home the runner is. Without one, that is root. Errors begin with their reason, and only
-// the output that belongs to it is on stderr.
+// jobs, in whose home the runner is. Without one, that is root. Its fourth argument has the
+// checksum of each build as "x64:<checksum> arm64:<checksum>", and an empty one for a build
+// whose checksum is not known. Without the argument, none is. Errors begin with their
+// reason, and only the output that belongs to it is on stderr.
 const installScript = `#!/bin/bash
 set -e
 ` + findUserScript + `RUNNER_VERSION="$1"
@@ -914,9 +925,37 @@ if [ -e bin/Runner.Listener ]; then
     exit 0
   fi
 fi
-curl -fsSL -o "${RUNNER_TARBALL}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
+WANT_SHA256=
+if [ -n "$4" ]; then
+  case " $4 " in
+    *" $RUNNER_ARCH:"*) ;;
+    *) echo "GitHub has no build of Actions runner ${RUNNER_VERSION} for $(uname -m)" >&2; exit 1 ;;
+  esac
+  WANT_SHA256=" $4 "
+  WANT_SHA256="${WANT_SHA256#*" $RUNNER_ARCH:"}"
+  WANT_SHA256="${WANT_SHA256%% *}"
+fi
+if [ -n "$WANT_SHA256" ] && ! command -v sha256sum >/dev/null; then
+  echo "sha256sum is missing in this image, and arvm checks the download of the Actions runner with it" >&2
+  exit 1
+fi
+RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
+trap 'rm -f "$RUNNER_TARBALL"' EXIT
+rm -f "$RUNNER_TARBALL"
+curl -fsSL -o "${RUNNER_TARBALL}" "$RUNNER_URL" --proto "=https"
+if [ -n "$WANT_SHA256" ]; then
+  GOT_SHA256="$(sha256sum <"$RUNNER_TARBALL")"
+  GOT_SHA256="${GOT_SHA256%% *}"
+  if [ "$GOT_SHA256" != "$WANT_SHA256" ]; then
+    echo "the download of the Actions runner has a wrong checksum: expected $WANT_SHA256, got $GOT_SHA256 for $RUNNER_URL" >&2
+    exit 1
+  fi
+else
+  echo "` + uncheckedLine + `"
+fi
 rm -rf bin externals
 tar xzf "./${RUNNER_TARBALL}" --no-same-owner
+rm -f "$RUNNER_TARBALL"
 PACKAGES=installed
 PACKAGES_OUTPUT="$(./bin/installdependencies.sh 2>&1)" || PACKAGES=missing
 if [ "$PACKAGES" = missing ] && [ "$2" = strict ]; then
@@ -962,6 +1001,18 @@ func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID
 		mode = "strict"
 	}
 	cmd := append([]string{"bash", "-c", sw.install, "install", sw.version}, withUser(mode, user)...)
+	if sw.checked {
+		sums, err := m.runnerChecksums(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to look up the checksum of the runner: %w", err)
+		}
+		if sums != "" {
+			if user == config.RootUser {
+				cmd = append(cmd[:5], mode, "")
+			}
+			cmd = append(cmd, sums)
+		}
+	}
 	return m.runSetup(ctx, b, instanceID, "install script", cmd, logOutput)
 }
 

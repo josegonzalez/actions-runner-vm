@@ -30,6 +30,7 @@ const restTimeout = time.Minute
 // Client wraps the GitHub API client.
 type Client struct {
 	client         *github.Client // Use rest for requests
+	releases       *http.Client   // For requests without a token
 	limits         *github.Client // Only for the rate limits, since client would remember them
 	waits          *askedWait     // Of all requests
 	scaleSets      scaleSetCalls
@@ -137,7 +138,12 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 	}
 
 	return &Client{
-		client:         ghClient,
+		client: ghClient,
+		releases: &http.Client{Timeout: rest.Timeout, Transport: &redirectTransport{next: &limitedTransport{
+			// Without waits, since these requests have a limit of their own
+			next:    &instrumentedTransport{next: rest.Transport, metrics: m},
+			applies: func(*http.Request) bool { return true },
+		}}},
 		limits:         limits,
 		waits:          waits,
 		scaleSets:      scaleSetCalls{scaleSets},

@@ -36,8 +36,9 @@ RUNNER_URL="https://dl.gitea.com/gitea-runner/${RUNNER_VERSION}/gitea-runner-${R
 fi
 cd gitea-runner
 if [ "$(./gitea-runner --version 2>/dev/null)" = "gitea-runner version v$RUNNER_VERSION" ]; then exit 0; fi
-curl -fsSL -o download "$RUNNER_URL"
-curl -fsSL -o download.sha256 "$RUNNER_URL.sha256"
+trap 'rm -f download download.sha256' EXIT
+curl -fsSL -o download "$RUNNER_URL" --proto "=https"
+curl -fsSL -o download.sha256 "$RUNNER_URL.sha256" --proto "=https"
 read -r WANT_SHA256 _ <download.sha256 || true
 read -r GOT_SHA256 _ <<<"$(sha256sum <download)"
 if [ -z "$WANT_SHA256" ] || [ "$GOT_SHA256" != "$WANT_SHA256" ]; then
@@ -46,7 +47,6 @@ if [ -z "$WANT_SHA256" ] || [ "$GOT_SHA256" != "$WANT_SHA256" ]; then
 fi
 chmod 0755 download
 mv -f download gitea-runner
-rm -f download.sha256
 `
 
 // giteaStartScript starts gitea-runner in the background. It reads the .runner file

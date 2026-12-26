@@ -194,7 +194,7 @@ A pool can have a limit of its own, [`max_job_time`](configuration.md#job-time-l
 The [image requirements](backends.md#image-requirements) apply, with these differences for Gitea:
 
 - **Tools:** `bash`, `curl`, `sha256sum` and `git` 2.34.1 or later. Many minimal images have no `git`. Install it in the image, or with [cloud-init](backends.md#installing-packages-with-cloud-init). `tar` is not needed to install the runner.
-- **Runner:** arvm downloads [gitea-runner](https://gitea.com/gitea/runner) from `dl.gitea.com` into each instance and checks its checksum. Set [`gitea.runner_version`](configuration.md#gitea) to use another version than the one that arvm ships with. It exists for amd64, arm64, armv7 and armv6.
+- **Runner:** arvm downloads [gitea-runner](https://gitea.com/gitea/runner) from `dl.gitea.com` into each instance and checks its checksum, which comes from the same server. Set [`gitea.runner_version`](configuration.md#gitea) to use another version than the one that arvm ships with. It exists for amd64, arm64, armv7 and armv6.
 - **Runner in the image:** arvm downloads nothing if `/home/runner/gitea-runner/gitea-runner` already has the wanted version. The directory is in the home of the [user that runs jobs](backends.md#the-user-that-runs-jobs). With `instance.user: root`, it is in `/root` if there is no `/home/runner`.
 - **Node.js:** actions written in JavaScript need it. gitea-runner downloads it from `nodejs.org` by default, and uses the `node` on the `PATH` if that fails.
 - **Actions:** jobs download the actions that they use from where Gitea's `[actions] DEFAULT_ACTIONS_URL` points, which is GitHub by default.

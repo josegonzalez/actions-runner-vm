@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	runnerversion "github.com/josegonzalez/actions-runner-vm/internal/runner/version"
 )
 
@@ -149,5 +151,15 @@ func TestRun_Watches(t *testing.T) {
 	}
 	if got := ended.Load(); got != 2 {
 		t.Errorf("Expected both to end first, got %d", got)
+	}
+}
+
+// Without the lookup, downloads would silently not be checked.
+func TestRunnerOptions_Checksums(t *testing.T) {
+	if runnerOptions(&config.Config{}, &github.Client{}).RunnerChecksums == nil {
+		t.Error("Expected the checksums to come from GitHub")
+	}
+	if runnerOptions(&config.Config{}, nil).RunnerChecksums != nil {
+		t.Error("Expected no lookup without GitHub")
 	}
 }

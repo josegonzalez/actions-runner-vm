@@ -111,6 +111,21 @@ func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	return srv, nil
 }
 
+// runnerOptions returns what the runner manager takes from the configuration and from
+// GitHub. The client is nil without a github section.
+func runnerOptions(cfg *config.Config, ghClient *github.Client) runner.Options {
+	options := runner.Options{
+		RunnerVersion:        cfg.Global.RunnerVersion,
+		GiteaRunnerVersion:   cfg.Gitea.RunnerVersion,
+		JobLogDetails:        cfg.Global.JobLogDetails,
+		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
+	}
+	if ghClient != nil {
+		options.RunnerChecksums = ghClient.RunnerChecksums
+	}
+	return options
+}
+
 // newWithStore creates the parts of a server that uses s.
 func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Server, error) {
 	if err := checkGitHubServer(cfg.GitHub, s); err != nil {
@@ -176,15 +191,9 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	}
 
 	// Initialize runner manager
-	runnerMgr := runner.NewManager(s, coord, providers, poolMgr, runner.Options{
-		RunnerVersion:        cfg.Global.RunnerVersion,
-		GiteaRunnerVersion:   cfg.Gitea.RunnerVersion,
-		JobLogDetails:        cfg.Global.JobLogDetails,
-		LastOldJob:           lastOld,
-		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
-		BaseMaxAges:          baseMaxAges,
-		Metrics:              m,
-	}, log.WithComponent("runner"))
+	options := runnerOptions(cfg, ghClient)
+	options.LastOldJob, options.BaseMaxAges, options.Metrics = lastOld, baseMaxAges, m
+	runnerMgr := runner.NewManager(s, coord, providers, poolMgr, options, log.WithComponent("runner"))
 
 	// Initialize job dispatcher
 	disp := dispatcher.New(

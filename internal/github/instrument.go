@@ -54,6 +54,7 @@ func endpointName(r *http.Request) string {
 		}
 	}
 	for _, e := range []struct{ part, name string }{
+		{"/releases/tags/", "releases"},
 		{"/actions/runners", "runners"},
 		{"/pools/0/agents", "runners"},
 		{"/messages", "messages"},
