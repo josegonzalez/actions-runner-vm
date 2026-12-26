@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -47,6 +48,24 @@ case "$1" in
 esac
 `
 
+func TestEnvironment(t *testing.T) {
+	allowed := []string{
+		"PATH=/bin", "HOME=/h", "USER=u", "LOGNAME=u", "TMPDIR=/t", "TERM=xterm", "COLORTERM=truecolor", "LANG=C", "LC_ALL=C", "LC_CTYPE=",
+	}
+	other := []string{
+		"HTTPS_PROXY=x", "http_proxy=x", "ORBENV=PATH", "WSLENV=PATH", "MY_PATH=x", "PATH_=x", "TERM_PROGRAM=x", "LC_=x", "path=x", "X=PATH=x", "PATH", "",
+	}
+	if got := Environment(slices.Concat(other, allowed, other)); !slices.Equal(got, allowed) {
+		t.Errorf("Expected %q, got %q", allowed, got)
+	}
+	// A command with nil gets the whole environment of arvm
+	for _, environment := range [][]string{other, nil} {
+		if got := Environment(environment); got == nil || len(got) != 0 {
+			t.Errorf("Expected an empty list that is not nil, got %#v", got)
+		}
+	}
+}
+
 // orb would pass them on to the machine, where every job can read them.
 func TestOrbVariables(t *testing.T) {
 	o := newOrbTest(t)
@@ -55,6 +74,8 @@ func TestOrbVariables(t *testing.T) {
 		t.Setenv(name, "from-arvm")
 	}
 	t.Setenv("LC_ALL", "C")
+	// The values can be secrets of whoever runs the test
+	names := regexp.MustCompile(`(?m)^\w+=`)
 	for name, call := range map[string]func(ctx context.Context) error{
 		"create": func(ctx context.Context) error {
 			_, err := o.b.Create(ctx, types.InstanceSpec{Name: "m1", Image: "ubuntu"})
@@ -80,7 +101,7 @@ func TestOrbVariables(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := string(variables); strings.Contains(got, "from-arvm") || !strings.Contains(got, "LC_ALL=C\n") || !strings.Contains(got, "HOME=") {
-			t.Errorf("%s: expected only the short list of variables, got %s", name, got)
+			t.Errorf("%s: expected only the short list of variables, got %q", name, names.FindAllString(got, -1))
 		}
 	}
 }

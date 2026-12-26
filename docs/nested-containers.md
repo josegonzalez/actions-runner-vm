@@ -17,6 +17,8 @@ Jobs run as a [normal user](backends.md#the-user-that-runs-jobs), which arvm add
 
 To have the container images of your jobs ready as well, pull them in a [setup script](backends.md#preparing-images-and-tools).
 
+On the `docker` backend, Docker passes the `proxies` in the `config.json` of its client on to every container, with every runtime. This is the file of the user that runs arvm. Every job can read these addresses, also a password in them.
+
 ## Incus containers
 
 Set `nested: true` on the pool. Docker cannot work in a default Incus container, so arvm also enables `security.nesting` and lets Incus handle the `mknod` and `setxattr` system calls.

@@ -378,8 +378,8 @@ func TestCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := strings.Join(got, " ")
-		if !strings.HasPrefix(text, "ssh -F /dev/null -o IdentitiesOnly=yes ") || slices.Contains(got, "-t") != terminal ||
-			!strings.Contains(text, " -i "+b.keyPath()+" ") || !strings.Contains(text, " -o UserKnownHostsFile=/dev/null ") ||
+		if got[0] != "ssh" || !strings.Contains(text, " -F /dev/null -o IdentitiesOnly=yes ") || slices.Contains(got, "-t") != terminal ||
+			!strings.Contains(text, " -i "+b.keyPath()+" ") || !strings.Contains(text, " -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null ") ||
 			!strings.HasSuffix(text, ` root@172.16.0.2 -- 'echo' 'it'\''s a'`) {
 			t.Errorf("Unexpected command with terminal %t: %q", terminal, got)
 		}
@@ -392,8 +392,9 @@ func TestSSHArgs(t *testing.T) {
 	if !strings.HasSuffix(got, want) {
 		t.Errorf("Expected args to end with %q, got %q", want, got)
 	}
-	if !strings.HasPrefix(got, "-i /k ") {
-		t.Errorf("Expected args to start with the key, got %q", got)
+	// Without the configuration of the host, nothing is forwarded
+	if !strings.HasPrefix(got, "-F /dev/null -o IdentitiesOnly=yes -i /k ") {
+		t.Errorf("Expected args to start with an empty configuration and the only key, got %q", got)
 	}
 }
 
