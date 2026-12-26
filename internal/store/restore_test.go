@@ -740,19 +740,19 @@ func TestBackup_Unknown(t *testing.T) {
 		"trigger":                   {"CREATE TRIGGER jobs AFTER INSERT ON jobs BEGIN DELETE FROM events; END", `its trigger "jobs"`, `DROP TRIGGER "jobs";`},
 		"view":                      {"CREATE VIEW v AS SELECT * FROM jobs", `its view "v"`, `DROP VIEW "v";`},
 		"virtual table":             {"CREATE VIRTUAL TABLE a_search USING rtree(id, a, b)", `its virtual table "a_search"`, `DROP TABLE "a_search";`},
-		"token ID":                  {insertToken("'admin'"), `the ID "admin" of one of its API tokens is not a UUID`, `DELETE FROM api_tokens WHERE id IS CAST(X'61646D696E' AS TEXT);`},
-		"token ID that is not text": {insertToken("X'61'"), `the ID X'61' of`, `DELETE FROM api_tokens WHERE id IS X'61';`},
+		"token ID":                  {insertToken("'admin'"), `the ID "admin" of one of its API tokens is not a UUID`, `DELETE FROM api_tokens WHERE id COLLATE BINARY IS CAST(X'61646D696E' AS TEXT);`},
+		"token ID that is not text": {insertToken("X'61'"), `the ID X'61' of`, `DELETE FROM api_tokens WHERE id COLLATE BINARY IS X'61';`},
 		"token ID that starts with that of another token": {
 			insertToken("'"+tokenID+"'") + ";" + strings.Replace(insertToken("'"+tokenID+"' || char(0) || 'x'"), "'hash'", "'other'", 1),
 			`the ID "` + tokenID + `\x00x" of one of its API tokens is not a UUID`,
-			"DELETE FROM api_tokens WHERE id IS CAST(X'" + fmt.Sprintf("%X", tokenID+"\x00x") + "' AS TEXT);",
+			"DELETE FROM api_tokens WHERE id COLLATE BINARY IS CAST(X'" + fmt.Sprintf("%X", tokenID+"\x00x") + "' AS TEXT);",
 		},
-		"token ID with quotes": {insertToken("'it''s'"), `the ID "it's" of`, `DELETE FROM api_tokens WHERE id IS CAST(X'69742773' AS TEXT);`},
+		"token ID with quotes": {insertToken("'it''s'"), `the ID "it's" of`, `DELETE FROM api_tokens WHERE id COLLATE BINARY IS CAST(X'69742773' AS TEXT);`},
 		"column with the name of a computed one": {
 			"ALTER TABLE api_tokens ADD COLUMN \"expires_at (generated)\" TEXT", `the column "expires_at (generated)" of its table "api_tokens"`, "",
 		},
 		"name with quotes": {"CREATE INDEX \"a\"\"; b\" ON jobs(repository)", `the index "a\"; b"`, ""},
-		"no token ID":      {insertToken("NULL"), `the ID NULL`, `DELETE FROM api_tokens WHERE id IS NULL;`},
+		"no token ID":      {insertToken("NULL"), `the ID NULL`, `DELETE FROM api_tokens WHERE id COLLATE BINARY IS NULL;`},
 		"hidden name":      {"CREATE TABLE \"a\x1b\" (text TEXT)", `its table "a\x1b"`, ""},
 		"unique columns":   {"DROP TABLE pools; CREATE TABLE pools (name TEXT PRIMARY KEY, enabled INTEGER UNIQUE)", `the index "sqlite_autoindex_pools_2"`, ""},
 	} {
@@ -809,6 +809,37 @@ func contentsOf(t *testing.T, path string) (entries []string) {
 		t.Fatal(err)
 	}
 	return entries
+}
+
+// The statement for a token does not remove one that only the rules of the column
+// treat as equal, if someone created the table again with other rules.
+func TestBackup_StatementComparesExactly(t *testing.T) {
+	for collation, id := range map[string]string{"NOCASE": strings.ToUpper(tokenID), "RTRIM": tokenID + " "} {
+		t.Run(collation, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.db")
+			newDatabase(t, path, "restored")
+			execDatabase(t, path,
+				"DROP TABLE api_tokens",
+				"CREATE TABLE api_tokens (id TEXT COLLATE "+collation+", name TEXT, token_hash TEXT NOT NULL, scopes TEXT, created_at DATETIME, last_used_at DATETIME, expires_at DATETIME, revoked INTEGER DEFAULT 0, PRIMARY KEY (id COLLATE BINARY), UNIQUE (token_hash))",
+				insertToken("'"+tokenID+"'"),
+				strings.Replace(insertToken("'"+id+"'"), "'hash'", "'other'", 1),
+			)
+			before := contentsOf(t, path)
+			_, _, err := Backup(t.Context(), path, path+".backup")
+			if err == nil || !strings.Contains(err.Error(), strconv.Quote(id)) {
+				t.Fatalf("Expected an error about %q, got %v", id, err)
+			}
+			_, statement, _ := strings.Cut(err.Error(), "and enter this at its prompt: ")
+			execDatabase(t, path, statement)
+			want := slices.DeleteFunc(before, func(entry string) bool { return entry == "token '"+id+"'" })
+			if got := contentsOf(t, path); !slices.Equal(got, want) {
+				t.Errorf("Expected only the token %q to be removed, got %q", id, got)
+			}
+			if _, _, err := Backup(t.Context(), path, path+".backup"); err != nil {
+				t.Errorf("Expected a backup to work then, got %v", err)
+			}
+		})
+	}
 }
 
 // The statements work at the prompt of the sqlite3 program. As an argument in a
