@@ -293,6 +293,7 @@ Before, all jobs ran as root. These things can break, unless you set `user: root
 - `sudo` clears most variables. Use `sudo NAME="$NAME" command` for those that a command needs.
 - Files in `/root` that an image, `user_data` or a setup script prepared, such as `.docker/config.json`, `.ssh`, `.npmrc` or caches. Jobs look in `/home/runner`.
 - Paths such as `/root/actions-runner/_work` in workflows.
+- Links in place of `/home/runner`, the runner's directory in it, or `/opt/hostedtoolcache`. arvm does not follow links when it changes owners, since they can point to anything. If the user cannot write to the target, runners fail. Give the target to the user in the image or with `user_data`.
 - A runner in `/root/actions-runner` of an image is no longer used, so arvm downloads one for each instance. Move it to `/home/runner/actions-runner`.
 - A tool cache of root in another directory than `/opt/hostedtoolcache`. Jobs can read it, but not add to it.
 - Files that a `container:` job or `sudo` creates in the workspace belong to root, so later steps need `sudo` to change them.
@@ -302,6 +303,7 @@ Runners now fail with these images:
 - Images without `sudo` or `setpriv` where arvm cannot install them, since there is neither `apt-get` nor `dnf`, or no internet.
 - Images whose user `runner` has an ID below 1000, as `useradd --system` creates it, or a home that is not directly below `/home`.
 - Images with Docker but without a group `docker`, with `nested: true`.
+- Images in which the home of the user, the runner's directory in it or `/opt/hostedtoolcache` belongs to another normal user, so that the user cannot write there.
 
 ## Orbstack
 

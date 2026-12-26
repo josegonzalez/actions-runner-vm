@@ -52,6 +52,10 @@ const userScript = `#!/bin/bash
 set -e
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 ` + findUserScript + `
+if [ "$(id -u)" != 0 ]; then
+  echo "commands in the instance run as $(id -un) and not as root. Remove the USER line of its image" >&2
+  exit 1
+fi
 if ! find_user "$1"; then
   NEXT=1001
   while getent passwd "$NEXT" >/dev/null; do NEXT=$((NEXT + 1)); done
@@ -112,19 +116,19 @@ elif [ "$2" = nested ] && command -v docker >/dev/null 2>&1; then
 fi
 `
 
-// ownerScript gives the user that is its argument the files that it needs, after
+// ownerScript gives the user that is its first argument the files that it needs, after
 // everything else that prepares the instance. It neither follows links nor leaves the
 // file system, and does not touch files that have the right owner, since that would copy
-// them. Files of root in the home are from an image or a setup script.
+// them. Files of root in the home are from an image or a setup script. The second argument
+// is the runner's directory in the home. A link in place of a directory can point to
+// anything, so its target must already be the user's.
 const ownerScript = `#!/bin/bash
 set -e
 ` + findUserScript + `
 find_user "$1"
 # The setup script can have installed Docker
 if getent group docker >/dev/null; then usermod -aG docker "$1"; fi
-for DIR in "$ARVM_HOME/actions-runner" "$ARVM_HOME/gitea-runner"; do
-  [ ! -d "$DIR" ] || find "$DIR" -xdev ! -uid "$ARVM_UID" -exec chown -h "$ARVM_OWNER" {} +
-done
+find "$ARVM_HOME/$2" -xdev ! -uid "$ARVM_UID" -exec chown -h "$ARVM_OWNER" {} +
 for DIR in "$ARVM_HOME" /opt/hostedtoolcache; do
   [ ! -d "$DIR" ] || find "$DIR" -xdev -uid 0 -exec chown -h "$ARVM_OWNER" {} +
 done
@@ -132,6 +136,13 @@ if ! OUTPUT="$("${ARVM_RUN[@]}" sudo -n true 2>&1 </dev/null)"; then
   echo "sudo does not work without a password for $1: $OUTPUT" >&2
   exit 1
 fi
+for DIR in "$ARVM_HOME" "$ARVM_HOME/$2" /opt/hostedtoolcache; do
+  if [ ! -d "$DIR" ] || "${ARVM_RUN[@]}" test -w "$DIR" -a -x "$DIR"; then continue; fi
+  LINK=
+  if [ -L "$DIR" ]; then LINK=", a link to $(readlink -f "$DIR")"; fi
+  echo "$1 cannot write to $DIR$LINK, which belongs to $(stat -L -c '%U (ID %u)' "$DIR"). Give it to $1 in the image, or set instance.user to root" >&2
+  exit 1
+done
 `
 
 // withUser returns the arguments of a script for its first optional one and the user that
@@ -148,11 +159,11 @@ func withUser(arg, user string) []string {
 
 // giveToUser gives a user the files that it needs to run jobs. It must follow
 // everything that can create some, and precede the registration of a runner.
-func (m *Manager) giveToUser(ctx context.Context, b types.Backend, instanceID, user string, logOutput func(output string)) error {
+func (m *Manager) giveToUser(ctx context.Context, b types.Backend, instanceID, user string, sw software, logOutput func(output string)) error {
 	if user == config.RootUser {
 		return nil
 	}
-	if err := m.runSetup(ctx, b, instanceID, "owner script", []string{"bash", "-c", ownerScript, "owner", user}, logOutput); err != nil {
+	if err := m.runSetup(ctx, b, instanceID, "owner script", []string{"bash", "-c", ownerScript, "owner", user, sw.dir}, logOutput); err != nil {
 		return fmt.Errorf("failed to prepare the user %s: %w", user, err)
 	}
 	return nil

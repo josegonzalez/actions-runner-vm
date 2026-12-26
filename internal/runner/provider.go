@@ -80,6 +80,7 @@ func (m *Manager) provider(name string) provider {
 // software is what runs the jobs of a provider in an instance.
 type software struct {
 	version string
+	dir     string // In the home of the user that runs the jobs
 	// install is a script like installScript, with the same arguments
 	install string
 	// start is a script like startScript. It reads the JIT config from its input
@@ -88,7 +89,7 @@ type software struct {
 
 func (m *Manager) software(provider string) software {
 	if provider == config.ProviderGitea {
-		return software{version: m.giteaRunnerVersion, install: giteaInstallScript, start: giteaStartScript}
+		return software{version: m.giteaRunnerVersion, dir: "gitea-runner", install: giteaInstallScript, start: giteaStartScript}
 	}
-	return software{version: m.runnerVersion, install: installScript, start: startScript}
+	return software{version: m.runnerVersion, dir: "actions-runner", install: installScript, start: startScript}
 }

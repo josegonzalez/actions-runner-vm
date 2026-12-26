@@ -773,7 +773,7 @@ func (m *Manager) prepareInstance(ctx context.Context, b types.Backend, instance
 			return limit(err)
 		}
 	}
-	return limit(m.giveToUser(ctx, b, instanceID, cfg.User, logOutput))
+	return limit(m.giveToUser(ctx, b, instanceID, cfg.User, sw, logOutput))
 }
 
 // saveRegistration saves the ID that a new runner has at its provider. It returns

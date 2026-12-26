@@ -33,13 +33,14 @@ const (
 type itContainer struct {
 	types.Backend
 	name string
+	exec []string // Options
 }
 
 func (c itContainer) Type() types.BackendType { return types.BackendDocker }
 
 func (c itContainer) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
 	var stdout, stderr strings.Builder
-	command := exec.CommandContext(ctx, "docker", append([]string{"exec", "-i", id}, cmd...)...)
+	command := exec.CommandContext(ctx, "docker", append(append([]string{"exec", "-i"}, c.exec...), append([]string{id}, cmd...)...)...)
 	command.Stdin, command.Stdout, command.Stderr = stdin, &stdout, &stderr
 	err := command.Run()
 	var exit *exec.ExitError
@@ -52,6 +53,7 @@ func (c itContainer) Exec(ctx context.Context, id string, cmd []string, stdin io
 // sh runs a script as root and returns its output.
 func (c itContainer) sh(t *testing.T, script string) string {
 	t.Helper()
+	c.exec = []string{"--user", "0"}
 	result, err := c.Exec(t.Context(), c.name, []string{"bash", "-c", script}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +134,7 @@ func TestIntegration_User(t *testing.T) {
 	}
 	const (
 		cannot  = "the ID must be at least 1000 and the home directly below /home. Change the user in the image, or set instance.user to root"
+		give    = "Give it to runner in the image, or set instance.user to root"
 		noSudo  = "could not install sudo and util-linux. Add them to the image, or set instance.user to root"
 		noGroup = "Docker is installed, but the group docker is missing. Add it to the image, or set instance.user to root"
 		docker  = "printf '#!/bin/sh\\n' >/usr/local/bin/docker; chmod 0755 /usr/local/bin/docker\n"
@@ -140,19 +143,20 @@ func TestIntegration_User(t *testing.T) {
 	)
 	works := itReport("runner", "/home/runner", "runner", "")
 	for _, tc := range []struct {
-		name     string
-		image    string // The one with sudo if empty
-		network  string
-		user     string // runner if empty
-		provider string
-		nested   bool
-		env      []string // Of the instance
-		before   string   // Changes the image, as root
-		setup    string   // The setup script
-		fails    string
-		report   string // Of the runner, works if empty
-		check    string // A script that runs afterwards
-		want     string // Its output
+		name      string
+		image     string // The one with sudo if empty
+		network   string
+		user      string // runner if empty
+		provider  string
+		nested    bool
+		env       []string // Of the instance
+		container []string // More options for the container
+		before    string   // Changes the image, as root
+		setup     string   // The setup script
+		fails     string
+		report    string // Of the runner, works if empty
+		check     string // A script that runs afterwards
+		want      string // Its output
 	}{
 		{name: "new user", check: "id -u runner; cat /etc/sudoers.d/arvm; stat -c '%a %U' /etc/sudoers.d/arvm; wc -l </srv/downloads; cat /var/log/arvm-runner.log; stat -c %U /var/log/arvm-runner.log; cd /home/runner/actions-runner; cat .setup_info; stat -c %U .setup_info",
 			want: "1001\nrunner ALL=(ALL) NOPASSWD:ALL\n440 root\n1\na line\nroot\ndetails\nrunner"},
@@ -200,6 +204,15 @@ chmod 0755 /usr/local/bin/apt-get
 		},
 		{name: "tool cache deleted after the preparation", setup: "#!/bin/bash\nrm -rf /opt/hostedtoolcache\n", check: "stat -c %U /opt/hostedtoolcache", want: "runner"},
 		{name: "variables", before: "printf 'HOME=/x\\nUSER=x\\nLOGNAME=x\\nSHELL=/x\\nX=1\\n' >/etc/environment", report: itReport("runner", "/home/runner", "runner", "1")},
+		{name: "home of another ID", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0755 /home/runner; chown 1234 /home/runner", fails: "runner cannot write to /home/runner, which belongs to UNKNOWN (ID 1234). " + give},
+		{name: "closed home of another ID", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0750 /home/runner; chown 1234 /home/runner", fails: "runner cannot write to /home/runner, which belongs to UNKNOWN (ID 1234). " + give},
+		{name: "link instead of the home", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner", fails: "runner cannot write to /home/runner, a link to /srv/target, which belongs to root (ID 0). " + give},
+		{name: "link instead of the home, to a directory of the user", before: "useradd -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner; chown runner:runner /srv/target", check: "ls -d /srv/target/actions-runner", want: "/srv/target/actions-runner"},
+		{name: "link instead of the runner directory", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner/actions-runner", fails: "runner cannot write to /home/runner/actions-runner, a link to /srv/target, which belongs to root (ID 0). " + give},
+		{name: "link instead of the runner directory, to a directory of the user", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /home/runner/actions-runner; chown runner:runner /srv/target", check: "ls -d /srv/target/run.sh", want: "/srv/target/run.sh"},
+		{name: "link instead of the tool cache", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /opt/hostedtoolcache", fails: "runner cannot write to /opt/hostedtoolcache, a link to /srv/target, which belongs to root (ID 0). " + give},
+		{name: "link instead of the tool cache, to a directory of the user", before: "useradd -m -s /bin/bash -u 1001 runner; mkdir -m 0755 /srv/target; ln -s /srv/target /opt/hostedtoolcache; chown runner:runner /srv/target", check: "ls -d /srv/target/tool", want: "/srv/target/tool"},
+		{name: "image with a USER line", container: []string{"--user", "ubuntu"}, fails: "commands in the instance run as ubuntu and not as root. Remove the USER line of its image"},
 		{name: "credentials in an open home", before: itOpenHome + "touch .credentials_rsaparams; chmod 0644 .credentials_rsaparams", check: itReadKey, want: "600 runner\nhas access\nkey\n0"},
 		{name: "link instead of the credentials", before: itOpenHome + "ln -s /srv/target .credentials_rsaparams", check: itReadKey, want: "600 runner\nhas access\nkey\n0"},
 		// As before there was a choice, also with a user that others could not use
@@ -226,6 +239,7 @@ chmod 0755 /usr/local/bin/apt-get
 			for _, variable := range tc.env {
 				args = append(args, "-e", variable)
 			}
+			args = append(args, tc.container...)
 			from := tc.image
 			if from == "" {
 				from = image
@@ -253,7 +267,7 @@ chmod 0755 /usr/local/bin/apt-get
 				if err == nil || !strings.Contains(err.Error(), tc.fails) {
 					t.Fatalf("Expected the error %q, got %v", tc.fails, err)
 				}
-				if tc.image == "" && !strings.HasPrefix(tc.fails, "sudo does") && tc.fails != noGroup && c.sh(t, owned) != before {
+				if strings.HasPrefix(tc.fails, "cannot run jobs") && c.sh(t, owned) != before {
 					t.Error("Expected no file to have another owner")
 				}
 				return

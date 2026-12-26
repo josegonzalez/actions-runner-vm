@@ -365,7 +365,7 @@ func (s *bases) build(ctx context.Context, b types.Backend, hash string, spec ba
 			return err
 		}
 	}
-	if err := s.m.giveToUser(buildCtx, b, instance.ID, spec.User, logOutput); err != nil {
+	if err := s.m.giveToUser(buildCtx, b, instance.ID, spec.User, s.m.software(spec.provider), logOutput); err != nil {
 		return err
 	}
 	if err := cloner.SealBase(buildCtx, spec.Name, types.BasePrefix+suffix); err != nil {

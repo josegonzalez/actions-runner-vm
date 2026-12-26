@@ -32,7 +32,7 @@ func TestUser_PreparedInBase(t *testing.T) {
 			}
 			calls = append(calls, "install "+build+" strict", "setup "+build+" "+testSetup)
 			if want.owner {
-				calls = append(calls, "owner "+build+" "+user)
+				calls = append(calls, "owner "+build+" "+user+" actions-runner")
 			}
 			calls = append(calls, "seal "+build+" "+base, "register "+first.Name, "register "+second.Name)
 			bt.want([]string{"docker install", "user", "install", "setup", "owner", "seal", "register"}, calls...)
@@ -92,6 +92,7 @@ func commandsOf(t *testing.T, user, provider string, nested bool, setup string, 
 
 func TestUser_WithoutCloning(t *testing.T) {
 	for _, provider := range providers {
+		dir := map[string]string{config.ProviderGitHub: "actions-runner", config.ProviderGitea: "gitea-runner"}[provider]
 		for _, tc := range []struct {
 			name, user string
 			nested     bool
@@ -100,8 +101,8 @@ func TestUser_WithoutCloning(t *testing.T) {
 		}{
 			// The same as before there was a choice
 			{"root", config.RootUser, true, testSetup, []string{"docker", "install,9.9.9", "setup", "start"}},
-			{"runner", "runner", true, testSetup, []string{"docker", "user,runner,nested", "install,9.9.9,,runner", "setup", "owner,runner", "start,,runner"}},
-			{"neither Docker nor a script", "ubuntu", false, "", []string{"user,ubuntu", "install,9.9.9,,ubuntu", "owner,ubuntu", "start,,ubuntu"}},
+			{"runner", "runner", true, testSetup, []string{"docker", "user,runner,nested", "install,9.9.9,,runner", "setup", "owner,runner," + dir, "start,,runner"}},
+			{"neither Docker nor a script", "ubuntu", false, "", []string{"user,ubuntu", "install,9.9.9,,ubuntu", "owner,ubuntu," + dir, "start,,ubuntu"}},
 		} {
 			t.Run(provider+" "+tc.name, func(t *testing.T) {
 				tt, id, commands := commandsOf(t, tc.user, provider, tc.nested, tc.setup, nil)
