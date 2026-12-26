@@ -34,9 +34,15 @@ var errNotApplied = errors.New("cloud-init did not apply instance.user_data, the
 type Exec func(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error)
 
 // statusScript waits for cloud-init to finish. It exits with 127 without
-// cloud-init, as a shell does for a missing command.
+// cloud-init, as a shell does for a missing command. While it waits, cloud-init reads the
+// errors before it looks whether the last stage has ended, so it can miss those of that
+// stage. They are written before the stage ends, so a second look has all of them.
 const statusScript = `command -v cloud-init >/dev/null || exit 127
-exec cloud-init status --wait --long`
+output=$(cloud-init status --wait --long)
+code=$?
+case $code in 0 | 2) exec cloud-init status --long ;; esac
+printf '%s\n' "$output"
+exit $code`
 
 // Wait waits for cloud-init to finish in an instance that accepts commands,
 // and returns an error with its output if it failed.
