@@ -60,6 +60,22 @@ func (d *Dashboard) can(r *http.Request, scope string) bool {
 	return decide(d.deps.Mode(), tokenFrom(r), scope) == allow
 }
 
+// refusesHost returns why a request must sign in or use another name for the
+// server, or an empty text. Browsers only send the session to the name that it
+// was created for.
+func (d *Dashboard) refusesHost(r *http.Request) string {
+	if tokenFrom(r) != nil {
+		return ""
+	}
+	return d.deps.CheckHost(r)
+}
+
+// canRead reports whether the layout, which is also on pages that anyone gets,
+// may show the request what needs the read scope.
+func (d *Dashboard) canRead(r *http.Request) bool {
+	return d.can(r, store.ScopeRead) && d.refusesHost(r) == ""
+}
+
 // Authorize checks a request to a dashboard route that needs scope, and
 // passes it to next if it is allowed. assets are served without reading the
 // session.
@@ -98,9 +114,8 @@ func (d *Dashboard) Authorize(w http.ResponseWriter, r *http.Request, scope stri
 		}
 		d.renderError(w, r, http.StatusForbidden, "Not allowed", message)
 	default:
-		// Browsers only send the session to the name that it was created for
-		if token == nil && scope != ScopePublic {
-			if message := d.deps.CheckHost(r); message != "" {
+		if scope != ScopePublic {
+			if message := d.refusesHost(r); message != "" {
 				d.hostError(w, r, message)
 				return
 			}
