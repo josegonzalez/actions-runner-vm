@@ -510,9 +510,7 @@ func TestSecretsHidden(t *testing.T) {
 	}
 
 	t.Run("closed port", func(t *testing.T) {
-		srv := httptest.NewServer(http.NotFoundHandler())
-		srv.Close()
-		c := testClient(t, srv.URL)
+		c := testClient(t, "http://127.0.0.1:1")
 		_, err := c.ListJobs(t.Context(), JobQueued)
 		check(t, err)
 		_, err = c.Register(t.Context(), "r", []string{"linux"})

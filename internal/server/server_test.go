@@ -192,8 +192,6 @@ func newTestServer(t *testing.T, listen string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unreachable := httptest.NewServer(nil)
-	unreachable.Close()
 
 	srv, err := New(&config.Config{
 		Global: config.GlobalConfig{MaxConcurrentRunners: 10},
@@ -201,7 +199,7 @@ func newTestServer(t *testing.T, listen string) *Server {
 			AppID:          1,
 			InstallationID: 2,
 			PrivateKey:     string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
-			APIURL:         unreachable.URL,
+			APIURL:         "http://127.0.0.1:1", // Nothing listens there
 			Scope:          config.ScopeConfig{Type: "organization", Name: "o"},
 		},
 		Backends: []config.BackendConfig{{Name: "d1", Type: "docker"}},

@@ -146,15 +146,16 @@ func TestCreateToken_Timeout(t *testing.T) {
 }
 
 func TestCreateToken_NeverReached(t *testing.T) {
-	closed := httptest.NewServer(nil)
-	closed.Close()
-	redirect := httptest.NewServer(http.RedirectHandler(closed.URL+"/api/v1/tokens", http.StatusTemporaryRedirect))
+	// Nothing listens on port 1. A server that starts later could get the port of a
+	// closed one
+	const closed = "http://127.0.0.1:1"
+	redirect := httptest.NewServer(http.RedirectHandler(closed+"/api/v1/tokens", http.StatusTemporaryRedirect))
 	defer redirect.Close()
 	plain := httptest.NewServer(http.NotFoundHandler())
 	defer plain.Close()
 
 	t.Run("connection refused", func(t *testing.T) {
-		err := createTokenAt(closed.URL)
+		err := createTokenAt(closed)
 		checkTokenError(t, err, false)
 		if !errors.Is(err, syscall.ECONNREFUSED) {
 			t.Errorf("Expected the cause to be kept, got %v", err)

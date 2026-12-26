@@ -9,8 +9,12 @@ import (
 	"testing"
 )
 
-// Use answers the lookups of the test with these addresses. For a name that is not in
-// addresses, there is never an answer. Tests that use it cannot run in parallel.
+// Silent is a name whose lookup never gets an answer.
+const Silent = "silent.test"
+
+// Use answers the lookups of the test with these addresses. Names that are not in
+// addresses do not exist, also those that the resolver makes with the search domains of
+// the machine. Tests that use it cannot run in parallel.
 func Use(t *testing.T, addresses map[string][]string) {
 	t.Helper()
 	server, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -40,7 +44,7 @@ func Use(t *testing.T, addresses map[string][]string) {
 	}()
 }
 
-// answer returns the reply to a query with one question, or nil for an unknown name.
+// answer returns the reply to a query with one question, or nil for Silent.
 func answer(query []byte, addresses map[string][]string) []byte {
 	const header = 12
 	var labels []string
@@ -52,9 +56,14 @@ func answer(query []byte, addresses map[string][]string) []byte {
 	}
 	kind := binary.BigEndian.Uint16(query[end+1:])
 	end += 5 // The end of the name, the type and the class
-	known, ok := addresses[strings.Join(labels, ".")]
-	if !ok {
+	name := strings.Join(labels, ".")
+	if name == Silent {
 		return nil
+	}
+	known, ok := addresses[name]
+	status := byte(0x80) // No error
+	if !ok {
+		status = 0x83 // No such name
 	}
 
 	var records []byte
@@ -75,7 +84,7 @@ func answer(query []byte, addresses map[string][]string) []byte {
 		records = append(records, ip...)
 	}
 	reply := append([]byte{}, query[:2]...)
-	reply = append(reply, 0x81, 0x80, 0, 1) // An answer without an error, and one question
+	reply = append(reply, 0x81, status, 0, 1) // An answer with one question
 	reply = binary.BigEndian.AppendUint16(reply, count)
 	reply = append(reply, 0, 0, 0, 0)
 	reply = append(reply, query[header:end]...)

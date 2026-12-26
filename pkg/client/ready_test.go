@@ -24,10 +24,11 @@ func TestReady(t *testing.T) {
 			}
 			w.WriteHeader(tt.status)
 		}))
+		url := srv.URL
 		if tt.status == 0 {
-			srv.Close()
+			url = "http://127.0.0.1:1" // Nothing listens there
 		}
-		got, err := New(srv.URL, "").Ready(context.Background())
+		got, err := New(url, "").Ready(context.Background())
 		srv.Close()
 		if got != tt.want || (err != nil) != tt.fails {
 			t.Errorf("%d: expected %t and an error: %t, got %t and %v", tt.status, tt.want, tt.fails, got, err)
