@@ -363,6 +363,7 @@ Each line starts with where it comes from:
 | `console` | Console log of the instance. Only stored when provisioning fails, and empty on Orbstack. |
 | `runner` | Output of the Actions runner or gitea-runner. It has its own times. |
 | `instance` | How many processes in the instance were [killed for lack of memory](backends.md#processes-killed-for-lack-of-memory), or how a Docker container stopped before arvm deleted it. |
+| `limit` | Says that arvm stopped the job, since it ran longer than the pool's [`max_job_time`](configuration.md#job-time-limit). |
 | `diag` | The end of the Actions runner's own logs, `Runner_*.log` and `Worker_*.log` in its `_diag` directory. Only for [lost runners](#lost-runners) on GitHub. |
 
 - **Job output:** the output of a job's steps is not in these logs. Read it on GitHub.
@@ -408,6 +409,8 @@ Look at the lines that start with `[instance]` and `[diag]` in its logs. For exa
 ```
 
 Nothing inside a stopped container can be read, so there are no `[diag]` lines then.
+
+A runner whose job arvm stopped because of [`max_job_time`](configuration.md#job-time-limit) is not lost.
 
 If the job succeeded after all, for example while arvm was stopped, arvm deletes the `[diag]` lines when GitHub reports that.
 

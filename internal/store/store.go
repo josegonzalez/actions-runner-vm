@@ -724,13 +724,24 @@ func (s *Store) AddRunnerLog(runnerID, level, message string, skipped int64) err
 	return err
 }
 
-// AddRunnerLogOnce adds a log entry for a runner, unless it has one of that level.
-func (s *Store) AddRunnerLogOnce(runnerID, level, message string) error {
-	_, err := s.db.Exec(`
+// AddRunnerLogOnce adds a log entry for a runner, unless it has one of that level. It
+// reports whether it added one.
+func (s *Store) AddRunnerLogOnce(runnerID, level, message string) (added bool, err error) {
+	result, err := s.db.Exec(`
 		INSERT INTO runner_logs (runner_id, level, message)
 		SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM runner_logs WHERE runner_id = ? AND level = ?)
 	`, runnerID, level, message, runnerID, level)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+// HasRunnerLog reports whether a runner has a log entry of a level.
+func (s *Store) HasRunnerLog(runnerID, level string) (found bool, err error) {
+	err = s.db.QueryRow("SELECT EXISTS (SELECT 1 FROM runner_logs WHERE runner_id = ? AND level = ?)", runnerID, level).Scan(&found)
+	return found, err
 }
 
 // DeleteRunnerLogs deletes the log entries of a level of the runners whose ID starts

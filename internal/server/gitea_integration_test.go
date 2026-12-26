@@ -379,6 +379,7 @@ pools:
     labels: [it-linux]
     max_runners: 1
     ephemeral: true
+    max_job_time: 1h
     instance: {image: %q, cpus: 1, memory_mb: 1024}
 api:
   listen: 127.0.0.1:0
@@ -414,6 +415,7 @@ database:
 		{"disabled-runner", testGiteaDisabledRunner},
 		{"restart", testGiteaRestart},
 		{"finished-while-stopped", testGiteaFinishedWhileStopped},
+		{"job-time", testGiteaJobTime},
 	} {
 		if !t.Run(tt.name, func(t *testing.T) {
 			g.T = t
@@ -629,4 +631,26 @@ func testGiteaFinishedWhileStopped(g *giteaIT) {
 	g.waitForRun(repo, run, "success")
 	g.start()
 	g.waitForResults(repo, "succeeded")
+}
+
+// The real runner ends its job at the signal, also if the step ignores signals, and arvm
+// gets the result before it would delete the instance with the job.
+func testGiteaJobTime(g *giteaIT) {
+	repo, run := g.push("job-time", job("test", "it-linux", "trap '' INT TERM; "+waitingJob))
+	instance := g.waitForInstance()
+	if _, err := g.srv.store.DB().Exec("UPDATE runners SET busy_at = ? WHERE name = ?", time.Now().Add(-2*time.Hour), instance); err != nil {
+		g.Fatal(err)
+	}
+	g.waitForRun(repo, run, "cancelled")
+	jobs := g.waitForResults(repo, "canceled")
+	g.checkNothingLeft()
+
+	w := httptest.NewRecorder()
+	g.srv.apiServer.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/runners/"+jobs[0].RunnerID.String+"/logs", nil))
+	if !strings.Contains(w.Body.String(), "[limit] The job ran longer than max_job_time (1h), stopping it") {
+		g.Errorf("Expected the reason in the logs of the runner, got %s", w.Body)
+	}
+	if strings.Contains(g.log.String(), "whose job did not stop in time") {
+		g.Error("Expected that the runner stops by itself")
+	}
 }

@@ -126,6 +126,7 @@ pools:
       disk_gb: 50
     max_runners: 20
     min_runners: 0
+    # max_job_time: 8h  # stop jobs that run longer, no limit by default
     ephemeral: true
     # enabled: false  # create no runners here until arvmctl pool enable
 

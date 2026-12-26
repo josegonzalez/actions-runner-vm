@@ -173,7 +173,7 @@ func TestFollowRunnerLogs_Shutdown(t *testing.T) {
 func TestGetRunnerLogs_DiagNeedsToken(t *testing.T) {
 	for mode, want := range map[string]int{"required": http.StatusUnauthorized, "optional": http.StatusOK} {
 		srv, s, _ := setupLogsWith(t, func(cfg *config.APIConfig) { cfg.Auth.Mode = mode })
-		if err := s.AddRunnerLogOnce("r1", "diag", "job message\n"); err != nil {
+		if _, err := s.AddRunnerLogOnce("r1", "diag", "job message\n"); err != nil {
 			t.Fatal(err)
 		}
 		w := httptest.NewRecorder()

@@ -849,6 +849,13 @@
               "null"
             ]
           },
+          "max_job_time": {
+            "description": "How long a job may run, such as 8h or 1d12h, at least 1m. arvm then stops the job and deletes its runner. There is no limit if it is not set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "description": "Whether arvm creates runners in the pool. arvmctl pool enable and disable change that until arvm restarts.",
             "default": true,

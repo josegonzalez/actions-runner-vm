@@ -157,9 +157,27 @@ type PoolConfig struct {
 	// Has no effect other than a warning at startup unless it is true. Runners
 	// are always deleted after one job
 	Ephemeral bool `yaml:"ephemeral" toml:"ephemeral" json:"ephemeral" jsonschema:"default=false"`
+	// How long a job may run, such as 8h or 1d12h, at least 1m. arvm then stops the
+	// job and deletes its runner. There is no limit if it is not set
+	MaxJobTime string `yaml:"max_job_time" toml:"max_job_time" json:"max_job_time"`
 	// Whether arvm creates runners in the pool. arvmctl pool enable and disable
 	// change that until arvm restarts
 	Enabled *bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=true"`
+}
+
+// JobTimeLimit returns how long a job in the pool may run, or 0 if there is no limit.
+func (p PoolConfig) JobTimeLimit() (time.Duration, error) {
+	if p.MaxJobTime == "" {
+		return 0, nil
+	}
+	limit, err := duration.Parse(p.MaxJobTime)
+	if err != nil {
+		return 0, err
+	}
+	if limit < time.Minute {
+		return 0, fmt.Errorf("invalid duration %q: must be at least 1m", p.MaxJobTime)
+	}
+	return limit, nil
 }
 
 // IsEnabled reports whether the pool is enabled when arvm starts. A pool
@@ -458,6 +476,9 @@ func (c *Config) Validate() error {
 		}
 		if p.MinRunners < 0 || p.MinRunners > p.MaxRunners {
 			return fmt.Errorf("pool %q min_runners must be between 0 and max_runners", p.Name)
+		}
+		if _, err := p.JobTimeLimit(); err != nil {
+			return fmt.Errorf("pool %q has an invalid max_job_time: %w", p.Name, err)
 		}
 	}
 

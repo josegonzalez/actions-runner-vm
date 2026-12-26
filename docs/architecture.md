@@ -129,6 +129,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 - Unfinished [bases](#bases), those that no pool uses, and all but the newest of each kind are deleted at startup, before arvm creates runners. This only happens if a backend has cloning enabled. After a build, the older bases that it replaces are deleted too.
 - Idle and busy runners that their provider no longer knows are deleted. A runner unregisters after its job, so these are done.
 - Idle runners that are [not connected](#runners-that-do-not-connect), for example since their host was restarted, are replaced.
+- The job of a busy runner is stopped if it runs longer than the pool's [`max_job_time`](configuration.md#job-time-limit). This also works while GitHub or Gitea cannot be reached, and during a pause.
 - Runners without a job are removed if their pool is [disabled](command-reference.md#pools) or arvm is [paused](command-reference.md#pause). This also happens right after the command. During a pause, it includes runners of pools that are no longer in the configuration. arvm removes a registered runner from its provider first, and keeps it if it [has a job](#runners-that-may-have-a-job).
 - The instance of a `failed` runner is deleted at once, after its output and console log are saved. The runner stays listed for five minutes.
 - If a backend cannot delete an instance, for example because its host is down, the runner stays `terminating` or `failed` and keeps counting towards the limits. arvm tries again every five minutes, also after a restart.
@@ -138,6 +139,16 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. Each attempt may take 5 minutes, and counts as failed after that. An instance that is still being created is deleted as soon as it runs, or once its creation has ended.
 
 If creating an instance is stopped at its time limit, the backend may still go on with it, for example with the download of an image. If the instance does not exist by then, arvm keeps looking for it for 30 minutes, or until arvm is restarted. Until then, its runner stays listed and counts towards the limits. This does not apply to Firecracker, which creates its VMs without a server.
+
+### Jobs that run too long
+
+Pools can limit how long a job may run with [`max_job_time`](configuration.md#job-time-limit). arvm looks for longer jobs every minute, for the first time one minute after it has started, since jobs can end while arvm is stopped.
+
+1. arvm sends `SIGTERM` to the runner's process in the instance, `Runner.Listener` or `gitea-runner`. The runner then cancels the job and reports its end, so that it is not shown as running until GitHub notices that the runner is gone.
+2. When arvm hears of that, it deletes the runner as after any other job.
+3. If it does not hear of it within two minutes, also because the runner could not be asked, arvm deletes the instance with the job. It is the only case in which arvm does so by itself.
+
+If arvm restarts in between, it starts again with the first step. It logs a warning with the pool and the job, adds an entry to the [logs of the runner](http-api.md#runner-logs), and stores the event `job_time_limit` in its database, each only once.
 
 ### Jobs without an end
 

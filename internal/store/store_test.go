@@ -772,8 +772,15 @@ func TestAddRunnerLogOnce(t *testing.T) {
 	for _, add := range []struct{ runner, level, message string }{
 		{"r", "instance", "first"}, {"r", "instance", "second"}, {"r", "diag", "other level"}, {"r2", "instance", "other runner"},
 	} {
-		if err := s.AddRunnerLogOnce(add.runner, add.level, add.message); err != nil {
+		before, err := s.HasRunnerLog(add.runner, add.level)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if before != (add.message == "second") {
+			t.Errorf("Unexpected answer %t whether there is an entry before %q", before, add.message)
+		}
+		if added, err := s.AddRunnerLogOnce(add.runner, add.level, add.message); err != nil || added == before {
+			t.Errorf("Expected %q to be added unless there is one, got %t, %v", add.message, added, err)
 		}
 	}
 	for runner, want := range map[string][]string{"r": {"first", "other level"}, "r2": {"other runner"}} {
