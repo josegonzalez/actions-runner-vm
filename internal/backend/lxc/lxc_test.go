@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -211,6 +212,29 @@ func TestLaunchConfig(t *testing.T) {
 	}
 }
 
+func TestLaunchConfig_Size(t *testing.T) {
+	most := (int(cli.InstanceAnswer)-answerRoom)/2 - len(`{"config":{"cloud-init.user-data":""}}`)
+	file := filepath.Join(t.TempDir(), "user-data.yaml")
+	for name, tc := range map[string]struct {
+		content string
+		fits    bool
+	}{
+		"largest":              {strings.Repeat("a", most), true},
+		"one more":             {strings.Repeat("a", most+1), false},
+		"line breaks":          {strings.Repeat("\n", most/2), true},
+		"too many line breaks": {strings.Repeat("\n", most/2+1), false},
+		"too many brackets":    {strings.Repeat("<", most/6+1), false},
+	} {
+		if err := os.WriteFile(file, []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LaunchConfig(types.InstanceSpec{UserData: file})
+		if tc.fits && err != nil || !tc.fits && (err == nil || err.Error() != "user_data is too large for Incus and LXD: "+file) {
+			t.Errorf("%s: expected fits=%v, got %v", name, tc.fits, err)
+		}
+	}
+}
+
 func TestWaitForUserData(t *testing.T) {
 	exitCode := 0
 	calls := 0
@@ -249,5 +273,5 @@ func TestCheckAccess_OutputLimits(t *testing.T) {
 		return CheckAccess(ctx, func(ctx context.Context, args ...string) *exec.Cmd { return exec.CommandContext(ctx, "incus", args...) }, "", "arvm")
 	}
 	backendtest.CheckLimit(t, "incus", "list", 64, check)
-	backendtest.CheckLimit(t, "incus", "project", 1, check)
+	backendtest.CheckLimit(t, "incus", "project", 64, check)
 }

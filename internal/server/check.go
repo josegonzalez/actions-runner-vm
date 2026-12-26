@@ -10,8 +10,8 @@ import (
 
 // CheckFiles returns an error if the user data file or the setup script of a pool
 // cannot be used.
-func CheckFiles(pools []config.PoolConfig) error {
-	return checkFiles(pools)
+func CheckFiles(backends []config.BackendConfig, pools []config.PoolConfig) error {
+	return checkFiles(backends, pools)
 }
 
 // ChangedServerError means that the runners in the database belong to another

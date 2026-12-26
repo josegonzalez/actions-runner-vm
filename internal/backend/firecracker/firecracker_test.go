@@ -1195,7 +1195,11 @@ func TestDeleteUnmounts(t *testing.T) {
 					"ip":     "exit 0",
 				})
 				b := newTestBackend(t)
-				b.cleanupLimit = time.Second
+				// Long enough for a busy machine. Only the case that hangs waits for half of it
+				b.cleanupLimit = 30 * time.Second
+				if name == "hangs" {
+					b.cleanupLimit = 3 * time.Second
+				}
 				mnt := mountPoint(b.instanceDir("vm"))
 				if meta {
 					writeTestMeta(t, b, "vm", 0)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/lxc"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
@@ -26,6 +28,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	runnerversion "github.com/josegonzalez/actions-runner-vm/internal/runner/version"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
 // cleanupInterval is how often data older than its retention is deleted.
@@ -110,7 +113,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	if err := checkGitHubServer(cfg.GitHub, s); err != nil {
 		return nil, err
 	}
-	if err := checkFiles(cfg.Pools); err != nil {
+	if err := checkFiles(cfg.Backends, cfg.Pools); err != nil {
 		return nil, err
 	}
 
@@ -323,9 +326,13 @@ func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 
 // checkFiles returns an error if the user data file or the setup script of a pool
 // cannot be used. Otherwise every runner of the pool would fail.
-func checkFiles(pools []config.PoolConfig) error {
+func checkFiles(backends []config.BackendConfig, pools []config.PoolConfig) error {
 	for _, p := range pools {
-		if err := runner.CheckUserData(p.Instance.UserData); err != nil {
+		err := runner.CheckUserData(p.Instance.UserData)
+		if err == nil && usesLXC(backends, p.Backend) {
+			_, err = lxc.LaunchConfig(types.InstanceSpec{UserData: p.Instance.UserData})
+		}
+		if err != nil {
 			return hide.FileError("instance.user_data of pool "+p.Name, p.Instance.UserData, err)
 		}
 		if _, err := runner.ReadSetupScript(p.Instance.SetupScript); err != nil {
@@ -333,6 +340,18 @@ func checkFiles(pools []config.PoolConfig) error {
 		}
 	}
 	return nil
+}
+
+// usesLXC reports whether a backend is Incus or LXD, which limit the user data.
+func usesLXC(backends []config.BackendConfig, name string) bool {
+	return slices.ContainsFunc(backends, func(b config.BackendConfig) bool {
+		switch types.BackendType(b.Type) {
+		case types.BackendIncusVM, types.BackendIncusContainer, types.BackendLXD:
+			return b.Name == name
+		case types.BackendDocker, types.BackendFirecracker, types.BackendOrbstack:
+		}
+		return false
+	})
 }
 
 // Run starts the server and blocks until context is cancelled. When it returns,

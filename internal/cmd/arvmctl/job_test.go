@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -97,8 +100,11 @@ func TestListJobsError(t *testing.T) {
 	if err := listJobsError(tooLarge); err.Error() != want || !errors.Is(err, client.ErrAnswerTooLarge) {
 		t.Errorf("Expected %q, got %v", want, err)
 	}
-	if err := listJobsError(io.ErrUnexpectedEOF); err.Error() != "failed to list jobs: unexpected EOF" {
-		t.Errorf("Expected no advice, got %v", err)
+	refused := &url.Error{Op: "Get", URL: "http://localhost:8080", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
+	for _, other := range []error{io.ErrUnexpectedEOF, refused} {
+		if err := listJobsError(other); err.Error() != "failed to list jobs: "+other.Error() {
+			t.Errorf("Expected no advice, got %v", err)
+		}
 	}
 }
 

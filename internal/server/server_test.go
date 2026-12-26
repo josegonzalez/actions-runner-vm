@@ -28,6 +28,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
 func TestNewServer(t *testing.T) {
@@ -365,6 +366,25 @@ func TestCleanup_StopsWithContext(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("Expected the cleanup to stop")
+	}
+}
+
+// Only Incus and LXD limit the user data.
+func TestCheckFiles_LargeUserData(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "large.yaml")
+	if err := os.WriteFile(file, []byte(strings.Repeat("a", 8<<20)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pools := []config.PoolConfig{{Name: "p1", Backend: "other"}, {Name: "p2", Backend: "b", Instance: config.InstanceConfig{UserData: file}}}
+	for typ, refused := range map[types.BackendType]bool{
+		types.BackendIncusVM: true, types.BackendIncusContainer: true, types.BackendLXD: true,
+		types.BackendFirecracker: false, types.BackendOrbstack: false, types.BackendDocker: false,
+	} {
+		other := config.BackendConfig{Name: "other", Type: string(types.BackendIncusVM)}
+		err := CheckFiles([]config.BackendConfig{other, {Name: "b", Type: string(typ)}}, pools)
+		if !refused && err != nil || refused && (err == nil || !strings.Contains(err.Error(), "instance.user_data of pool p2: user_data is too large for Incus and LXD: "+file)) {
+			t.Errorf("%s: expected refused=%v, got %v", typ, refused, err)
+		}
 	}
 }
 

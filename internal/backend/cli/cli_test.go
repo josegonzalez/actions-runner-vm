@@ -148,6 +148,26 @@ func TestOutput(t *testing.T) {
 	}
 }
 
+// Without the output, everything else is the same.
+func TestDiscard(t *testing.T) {
+	ctx := t.Context()
+	if err := Discard(ctx, sh(ctx, "head -c "+strconv.Itoa(int(ShortAnswer))+" /dev/zero"), ShortAnswer); err != nil {
+		t.Errorf("Expected the limit itself to be allowed, got %v", err)
+	}
+	err := Discard(ctx, sh(ctx, "head -c "+strconv.Itoa(int(ShortAnswer)+1)+" /dev/zero"), ShortAnswer)
+	if err == nil || err.Error() != "sh was stopped, since it printed more than 1 MiB" {
+		t.Errorf("Expected the limit, got %v", err)
+	}
+	var exitErr *exec.ExitError
+	if err := Discard(ctx, sh(ctx, "echo out; echo oops >&2; exit 3"), ShortAnswer); !errors.As(err, &exitErr) || string(exitErr.Stderr) != "oops\n" {
+		t.Errorf("Expected the exit code with stderr, got %v", err)
+	}
+	buffer := answerBuffer{limit: ShortAnswer, discard: true}
+	if n, err := buffer.Write([]byte("text")); err != nil || n != 4 || buffer.data.Len() != 0 {
+		t.Errorf("Expected to keep nothing, got %d bytes, %v", buffer.data.Len(), err)
+	}
+}
+
 // A broken server can make a command print without end.
 func TestOutput_TooLarge(t *testing.T) {
 	for name, script := range map[string]string{

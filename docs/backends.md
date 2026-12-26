@@ -173,6 +173,7 @@ packages:
 - Keep `#cloud-config` as the first line. Without it, cloud-init ignores the file, and arvm does not detect that.
 - Only root and the user that runs arvm should be able to write to the file and its directory, since cloud-init runs its commands as root in the instances.
 - arvm refuses to start if it cannot read the file or if it is not a regular file, and reads it again for each runner. With cloning, a changed file leads to a new base.
+- Incus and LXD refuse files that are too large, at about 7 MB, or less if the file has many line breaks, quotes, or the characters `<`, `>` and `&`. arvm then does not start either.
 
 The image must contain cloud-init. Otherwise runners fail with an error that says so:
 

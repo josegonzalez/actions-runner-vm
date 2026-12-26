@@ -77,19 +77,33 @@ func Logs(ctx context.Context, cmd *exec.Cmd) (io.ReadCloser, error) {
 // standard error. A command that prints more than limit is stopped.
 func Output(ctx context.Context, cmd *exec.Cmd, limit Limit) ([]byte, error) {
 	stdout := answerBuffer{cmd: cmd, limit: limit}
+	err := stdout.run(ctx)
+	return stdout.data.Bytes(), err
+}
+
+// Discard is like Output for a command whose standard output is not needed. It keeps none
+// of it in memory.
+func Discard(ctx context.Context, cmd *exec.Cmd, limit Limit) error {
+	stdout := answerBuffer{cmd: cmd, limit: limit, discard: true}
+	return stdout.run(ctx)
+}
+
+// run runs the command, and leaves nothing in the buffer if it printed too much.
+func (b *answerBuffer) run(ctx context.Context) error {
 	var stderr TailBuffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := run(ctx, cmd)
-	if stdout.exceeded {
+	b.cmd.Stdout = b
+	b.cmd.Stderr = &stderr
+	err := run(ctx, b.cmd)
+	if b.exceeded {
+		b.data.Reset()
 		// Not the error of the command, which says that it was killed
-		return nil, fmt.Errorf("%s was stopped, since it printed more than %d MiB", filepath.Base(cmd.Path), limit>>20)
+		return fmt.Errorf("%s was stopped, since it printed more than %d MiB", filepath.Base(b.cmd.Path), b.limit>>20)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		exitErr.Stderr = stderr.Bytes()
 	}
-	return stdout.data.Bytes(), err
+	return err
 }
 
 // CombinedOutput runs cmd, which must have been created with ctx, and returns the
@@ -132,20 +146,27 @@ func run(ctx context.Context, cmd *exec.Cmd) error {
 	return Wait(ctx, cmd)
 }
 
-// answerBuffer keeps up to limit bytes, and stops cmd if it prints more.
+// answerBuffer keeps up to limit bytes, unless it discards them, and stops cmd if it prints
+// more.
 type answerBuffer struct {
 	cmd      *exec.Cmd
 	limit    Limit
+	discard  bool
+	size     int
 	data     bytes.Buffer
 	exceeded bool
 }
 
 func (b *answerBuffer) Write(p []byte) (int, error) {
-	if b.data.Len()+len(p) > int(b.limit) {
+	b.size += len(p)
+	if b.size > int(b.limit) {
 		b.exceeded = true
 		// The error only closes the pipe, which a command can ignore
 		_ = b.cmd.Process.Kill()
 		return 0, errors.New("too much output")
+	}
+	if b.discard {
+		return len(p), nil
 	}
 	return b.data.Write(p)
 }
