@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -77,10 +78,18 @@ func (m *Manager) provider(name string) provider {
 	return nil
 }
 
+// These have the version, and the architecture in one of its places.
+const (
+	runnerURL      = "https://github.com/actions/runner/releases/download/v%s/actions-runner-linux-%s-%s.tar.gz"
+	giteaRunnerURL = "https://dl.gitea.com/gitea-runner/%s/gitea-runner-%s-linux-%s"
+)
+
 // software is what runs the jobs of a provider in an instance.
 type software struct {
 	version string
-	dir     string // In the home of the user that runs the jobs
+	url     func(arch string) string // Where a build is. The install script knows it too
+	archs   []string                 // That have a build, by their names in the URL
+	dir     string                   // In the home of the user that runs the jobs
 	// install is a script like installScript, with the same arguments
 	install string
 	// checked says that arvm gives the script the checksums. The other one gets them itself
@@ -91,7 +100,17 @@ type software struct {
 
 func (m *Manager) software(provider string) software {
 	if provider == config.ProviderGitea {
-		return software{version: m.giteaRunnerVersion, dir: "gitea-runner", install: giteaInstallScript, start: giteaStartScript}
+		v := m.giteaRunnerVersion
+		return software{
+			version: v, dir: "gitea-runner", install: giteaInstallScript, start: giteaStartScript,
+			url:   func(arch string) string { return fmt.Sprintf(giteaRunnerURL, v, v, arch) },
+			archs: []string{"amd64", "arm64", "arm-7", "arm-6"},
+		}
 	}
-	return software{version: m.runnerVersion, dir: "actions-runner", install: installScript, checked: true, start: startScript}
+	v := m.runnerVersion
+	return software{
+		version: v, dir: "actions-runner", install: installScript, checked: true, start: startScript,
+		url:   func(arch string) string { return fmt.Sprintf(runnerURL, v, arch, v) },
+		archs: []string{"x64", "arm64", "arm"},
+	}
 }

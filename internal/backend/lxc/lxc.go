@@ -203,6 +203,19 @@ func SettingsArgs(settings map[string]string) []string {
 	return args
 }
 
+// IsLocal reports whether a remote is the server of this host, which both CLIs call
+// local. Without a remote, it asks the CLI for its default one.
+func IsLocal(ctx context.Context, command func(ctx context.Context, args ...string) *exec.Cmd, remote string) bool {
+	if remote == "" {
+		output, err := cli.Output(ctx, command(ctx, "remote", "get-default"), cli.ShortAnswer)
+		if err != nil {
+			return false
+		}
+		remote = strings.TrimSpace(string(output))
+	}
+	return remote == "local"
+}
+
 // CheckAccess returns an error unless the server of a remote answers, trusts the client
 // and has the project. Both can be empty. command returns a command of the backend's
 // tool for the project. The version that the tools print is no such check, since they

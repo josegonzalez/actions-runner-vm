@@ -16,12 +16,12 @@ import (
 )
 
 // giteaInstallScript downloads the gitea-runner build matching the instance
-// architecture and checks it. Its first argument is the version, and its third one is
-// as for installScript. It does nothing if that version is installed. Every failure is
-// fatal, also for a single runner.
+// architecture and checks it. Its arguments are those of installScript, but it only has a
+// checksum for the runner that it reads from its input. It does nothing if that version
+// is installed. Every failure is fatal, also for a single runner.
 const giteaInstallScript = `#!/bin/bash
 set -e
-` + findUserScript + `RUNNER_VERSION="$1"
+` + keepInputScript + findUserScript + `RUNNER_VERSION="$1"
 case "$(uname -m)" in
   x86_64) RUNNER_ARCH=amd64 ;;
   aarch64|arm64) RUNNER_ARCH=arm64 ;;
@@ -36,13 +36,20 @@ RUNNER_URL="https://dl.gitea.com/gitea-runner/${RUNNER_VERSION}/gitea-runner-${R
 fi
 cd gitea-runner
 if [ "$(./gitea-runner --version 2>/dev/null)" = "gitea-runner version v$RUNNER_VERSION" ]; then exit 0; fi
+if [ "$5" = ask ]; then echo "download $RUNNER_ARCH"; exit 0; fi
 trap 'rm -f download download.sha256' EXIT
-curl -fsSL -o download "$RUNNER_URL" --proto "=https"
-curl -fsSL -o download.sha256 "$RUNNER_URL.sha256" --proto "=https"
-read -r WANT_SHA256 _ <download.sha256 || true
+if [ "$5" = input ]; then
+  cat <&3 >download || exit 74
+  WANT_SHA256="${4#"$RUNNER_ARCH:"}"
+else
+  curl -fsSL -o download "$RUNNER_URL" --proto "=https"
+  curl -fsSL -o download.sha256 "$RUNNER_URL.sha256" --proto "=https"
+  read -r WANT_SHA256 _ <download.sha256 || true
+fi
 read -r GOT_SHA256 _ <<<"$(sha256sum <download)"
 if [ -z "$WANT_SHA256" ] || [ "$GOT_SHA256" != "$WANT_SHA256" ]; then
   echo "wrong checksum of $RUNNER_URL: expected $WANT_SHA256, got $GOT_SHA256" >&2
+  [ "$5" != input ] || exit 75
   exit 1
 fi
 chmod 0755 download

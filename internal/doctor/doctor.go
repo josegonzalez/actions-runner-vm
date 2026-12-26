@@ -20,6 +20,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/diskspace"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/shell"
@@ -358,7 +359,7 @@ func (d *doctor) setDefaults() {
 		d.Euid = os.Geteuid
 	}
 	if d.Free == nil {
-		d.Free = freeSpace
+		d.Free = diskspace.Free
 	}
 	if d.Lookup == nil {
 		d.Lookup = user.Lookup

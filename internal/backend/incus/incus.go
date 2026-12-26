@@ -87,6 +87,9 @@ func (b *Backend) instanceName(name string) string {
 	return name
 }
 
+// OnThisHost reports whether the instances are on the server of this host.
+func (b *Backend) OnThisHost(ctx context.Context) bool { return lxc.IsLocal(ctx, b.incusCmd, b.remote) }
+
 func (b *Backend) Initialize(ctx context.Context) error {
 	if err := lxc.CheckAccess(ctx, b.incusCmd, b.remote, b.project); err != nil {
 		return fmt.Errorf("incus not available: %w", err)

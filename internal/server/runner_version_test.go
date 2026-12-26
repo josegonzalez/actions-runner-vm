@@ -154,10 +154,13 @@ func TestRun_Watches(t *testing.T) {
 	}
 }
 
-// Without the lookup, downloads would silently not be checked.
-func TestRunnerOptions_Checksums(t *testing.T) {
+// Without these, downloads would silently not be checked or not be kept.
+func TestRunnerOptions(t *testing.T) {
 	if runnerOptions(&config.Config{}, &github.Client{}).RunnerChecksums == nil {
 		t.Error("Expected the checksums to come from GitHub")
+	}
+	if got := runnerOptions(&config.Config{Global: config.GlobalConfig{DataDir: "/data"}}, nil).DataDir; got != "/data" {
+		t.Errorf("Expected downloads to be kept in the data directory, got %q", got)
 	}
 	if runnerOptions(&config.Config{}, nil).RunnerChecksums != nil {
 		t.Error("Expected no lookup without GitHub")

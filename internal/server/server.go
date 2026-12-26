@@ -136,6 +136,7 @@ func runnerOptions(cfg *config.Config, ghClient *github.Client) runner.Options {
 	options := runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
 		GiteaRunnerVersion:   cfg.Gitea.RunnerVersion,
+		DataDir:              cfg.Global.DataDir,
 		JobLogDetails:        cfg.Global.JobLogDetails,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
 	}

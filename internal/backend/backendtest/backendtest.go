@@ -5,6 +5,9 @@ package backendtest
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -233,6 +236,34 @@ func checkCommand(t *testing.T, b types.Backend, name string) {
 	}
 }
 
+// checkLargeInput sends a file that is as large as a runner.
+func checkLargeInput(t *testing.T, b types.Backend, name string) {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	hash := sha256.New()
+	if _, err := io.CopyN(io.MultiWriter(file, hash), rand.Reader, 150<<20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	start := time.Now()
+	result, err := b.Exec(ctx, name, []string{"sha256sum"}, file)
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	t.Logf("150 MiB took %s", time.Since(start))
+	if want := hex.EncodeToString(hash.Sum(nil)); result.ExitCode != 0 || !strings.HasPrefix(result.Stdout, want) {
+		t.Errorf("Expected %s, got %+v", want, result)
+	}
+}
+
 // Lifecycle creates an instance and exercises every Backend method on it,
 // deleting it at the end.
 func Lifecycle(t *testing.T, b types.Backend, opts Options) {
@@ -309,6 +340,11 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 		if result.ExitCode != 3 || result.Stdout != "hello" {
 			t.Errorf("Expected exit 3 and stdout hello, got %d and %q", result.ExitCode, result.Stdout)
 		}
+	})
+
+	t.Run("large input", func(t *testing.T) {
+		// Runners that arvm keeps on its host are sent like this
+		checkLargeInput(t, b, name)
 	})
 
 	t.Run("command for a person", func(t *testing.T) {

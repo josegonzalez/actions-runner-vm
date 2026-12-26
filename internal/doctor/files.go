@@ -550,12 +550,3 @@ func (d *doctor) disk(database string) Result {
 	}
 	return ok("%d GB free", uint64(float64(lowest)/gb))
 }
-
-// freeSpace returns how many bytes this user can still write to a file system.
-func freeSpace(dir string) (uint64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0, err
-	}
-	return st.Bavail * uint64(st.Bsize), nil
-}

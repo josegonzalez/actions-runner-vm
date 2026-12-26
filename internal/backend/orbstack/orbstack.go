@@ -116,6 +116,9 @@ func (b *Backend) InstanceSettings() []types.InstanceSetting {
 	return []types.InstanceSetting{types.SettingArch, types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
 }
 
+// OnThisHost is always true, since the backend has no remote.
+func (b *Backend) OnThisHost(context.Context) bool { return true }
+
 func (b *Backend) Initialize(ctx context.Context) error {
 	// Check if orb CLI is available
 	cmd := orbCommand(ctx, "version")
