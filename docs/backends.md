@@ -261,9 +261,11 @@ backends:
 | Setting | Default | Effect when `true` |
 |---------|---------|--------------------|
 | `isolated` | `true` | Runners cannot access files on your Mac or run commands on it. |
-| `isolate_network` | Same as `isolated` | Runners also cannot connect to servers on your Mac or to other Orbstack machines. They keep internet access. Needs `isolated`. |
+| `isolate_network` | Same as `isolated` | Runners also cannot connect to servers that run directly on your Mac, or to other Orbstack machines. They can still reach Docker containers, see below. They keep internet access. Needs `isolated`. |
 
 Backend settings are strings, so TOML and JSON configuration files need quotes around the value: `"false"`. YAML does not.
+
+**Network isolation does not cover Docker containers** in Orbstack. Runners can connect to them at the containers' own addresses, also if no port is published. So do not run containers that need no login on the same Mac, if jobs should not reach them.
 
 Docker still works inside isolated runners, with [`nested: true`](nested-containers.md).
 

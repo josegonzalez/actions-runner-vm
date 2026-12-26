@@ -7,9 +7,19 @@ arvm asks Gitea for its queued and running jobs, so Gitea never has to reach arv
 ## Requirements
 
 - **Gitea 28.5.0 or later,** with Actions turned on. Older versions are not supported.
-- **Network:** arvm and every instance must reach Gitea at `gitea.url`, so `localhost` does not work. Plain HTTP and private addresses are allowed, but over HTTP anyone on the network path can read the tokens.
-- **Orbstack:** runners cannot connect to servers on your Mac or on other Orbstack machines by default. If Gitea runs there, set [`isolate_network: "false"`](backends.md#isolated-machines) on the backend.
+- **Network:** arvm and every instance must reach Gitea at `gitea.url`, so `localhost` does not work. Plain HTTP and private addresses are allowed, but over HTTP anyone on the network path can read the tokens and the secrets of jobs, and change what jobs run.
+- **Orbstack:** by default, runners cannot connect to servers that run directly on your Mac, or to other Orbstack machines. If Gitea runs there, see [Gitea on the same Mac](#gitea-on-the-same-mac).
 - **Certificates:** if a private certificate authority signed Gitea's certificate, the host of arvm and the [images](#images) must both trust it. There is no setting to skip the check.
+
+### Gitea on the same Mac
+
+With the [`orbstack` backend](backends.md#orbstack), set [`isolate_network: "false"`](backends.md#isolated-machines) if Gitea runs on the Mac that runs arvm, or in an Orbstack machine there. `isolated` can stay on. arvm on the Mac and the runners must both reach `gitea.url`:
+
+- The Mac's address in the local network works for both.
+- For a Gitea in an Orbstack container, `http://<container>.orb.local:3000` works too.
+- `localhost` only works on the Mac, and `host.orb.internal` only in the machines.
+
+The setting applies to the whole backend, and lets its jobs connect to your Mac and to all other Orbstack machines, other runners too. Give the Gitea pools a backend of their own, so that other pools stay isolated.
 
 ## Create an access token
 
@@ -21,13 +31,40 @@ arvm signs in to Gitea with an access token. The user and the scopes of the toke
 | `organization` | The repositories of one organization | An owner of the organization | `write:organization` and `read:repository` |
 | `repository` | One repository | An administrator of the repository | `write:repository` |
 
+**The token can do far more than arvm needs.** `write:admin` controls the whole server. The other scopes apply to every organization or repository that the token's user has access to, not only the one in `gitea.scope`. So create a user for arvm that has access to nothing else, and use the smallest `scope.type` that works. If the host of arvm may have been broken into, delete the token in Gitea.
+
 Create the token in the user's settings in Gitea, or on the Gitea server with its command line, here for a user named `arvm` and the `organization` type:
 
 ```bash
 gitea admin user generate-access-token --username arvm --scopes write:organization,read:repository --raw
 ```
 
-Save the token in a file that only the user of arvm can read. arvm reads it at startup, so restart arvm after you replace it.
+Save the token in a file that only the user of arvm can read. Paste it into an editor, so that it does not end up in your shell history. For the [systemd service](systemd.md):
+
+```bash
+sudo install -m 600 -o arvm /dev/null /etc/arvm/gitea-token
+sudoedit /etc/arvm/gitea-token
+```
+
+If you run arvm as yourself, such as on a Mac, keep the file in your config directory and set `token_path` to its absolute path:
+
+```bash
+mkdir -p ~/.config/arvm
+install -m 600 /dev/null ~/.config/arvm/gitea-token
+nano ~/.config/arvm/gitea-token
+```
+
+arvm reads the file at startup, so restart arvm after you replace the token.
+
+## Who can run jobs
+
+Jobs run as root in their instance, and can reach whatever the instance can reach.
+
+- **Push access:** everyone who can push to a repository in the scope can run jobs, without approval. With `instance`, that includes everyone who can create a repository on the server. Use it only if you trust all users and nobody can register freely. Prefer the smallest scope.
+- **Pull requests from forks** run the workflow files of the pull request. Gitea asks for approval if the author cannot write to the repository's Actions, but no longer once a pull request of that author was merged there. Restricted users always need it. AGit pull requests count as ones from forks, and anyone who can read a repository can open them. Unlike GitHub, Gitea has no setting that asks for every outside contributor.
+- **`pull_request_target`** workflows need no approval and can use secrets. Never run the code of a pull request in them.
+
+For code that you do not trust, use a [backend](backends.md#choosing-a-backend) with VMs, not Orbstack, and [keep jobs out of your network](workflows.md#public-repositories).
 
 ## Configure arvm
 
@@ -124,19 +161,21 @@ pools:
     ephemeral: true
 ```
 
-Set `provider` on each pool. A pool without it belongs to GitHub if there is a `github` section, and to Gitea only if there is none. Removing the `github` section would therefore silently move such a pool.
+Set `provider` on each pool. A pool without it belongs to GitHub if there is a `github` section, and to Gitea only if there is none. Removing the `github` section would therefore silently move such a pool, and users of Gitea could then run jobs on hosts that were meant for GitHub.
 
 Pools of GitHub and Gitea never share jobs, also if they have the same labels.
 
 ### The shared limit
 
-[`global.max_concurrent_runners`](configuration.md#global) counts the runners of GitHub and Gitea pools together. Many jobs of one can therefore take the places of the other. Among the Gitea pools, a free place goes to the oldest waiting job. If the users of the pools do not trust each other, set the limit to at least the sum of all `max_runners`, so that no pool can take the places of another.
+[`global.max_concurrent_runners`](configuration.md#global) counts the runners of GitHub and Gitea pools together. Many jobs of one can therefore take the places of the other. Among the Gitea pools, a free place goes to the oldest waiting job. To keep a pool from taking the places of another, set the limit to at least the sum of all `max_runners`.
+
+Pools do not separate the users of a scope, since everyone in it can ask for the labels of any Gitea pool. For users who do not trust each other, run separate arvm servers with separate scopes.
 
 ## Labels and jobs
 
 - A pool can run a job if it has every label of the job's `runs-on`, ignoring case.
 - Labels of Gitea pools cannot contain `:` or `,`.
-- If pools with different labels can run a job, arvm creates the runner for the one with the fewest labels that has an enabled pool. Gitea can still give the job to any runner that has its labels.
+- If pools with different labels can run a job, arvm creates the runner for the one with the fewest labels that has an enabled pool whose backend works. Gitea can still give the job to any runner that has its labels.
 - A job without labels, or with labels that no pool has, stays queued in Gitea. arvm logs `No Gitea pool has the labels of a job` once for each set of labels, for up to 100 sets.
 - Gitea cancels jobs that nothing starts, after 24 hours by default (`[actions] ABANDONED_JOB_TIMEOUT`).
 
@@ -157,7 +196,7 @@ The [image requirements](backends.md#image-requirements) apply, with these diffe
 
 ## Differences from GitHub
 
-- **Service containers:** gitea-runner only starts the `services:` of a job that also has `container:`. A job that runs its steps directly on the instance gets none.
+- **Service containers:** gitea-runner only starts the `services:` of a job that also has `container:`. A job that runs its steps directly on the instance gets none, and its log does not say so.
 - **Delay:** arvm learns of a new job at its next request, so after up to [`gitea.poll_interval`](configuration.md#gitea), which is 10 seconds by default.
 - **Jobs are not reserved:** if another runner of Gitea, or a second arvm server, takes a job, or a queued job is canceled, arvm's new runner waits for the next job with the same labels. Meanwhile it counts towards the limits.
 - **Several servers:** arvm servers with the same labels in the same scope all create a runner for each job.

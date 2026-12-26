@@ -87,7 +87,7 @@ On backends with cloning, runners with the same image and setup share a base. It
 
 A [Gitea](gitea.md) server does not send its jobs, and has no scale sets. After each [`gitea.poll_interval`](configuration.md#gitea), arvm lists the queued and the running jobs of its scope:
 
-1. A queued job counts for one set of Gitea pools with the same labels: of those that have all of the job's labels, the one with the fewest labels that has an enabled pool.
+1. A queued job counts for one set of Gitea pools with the same labels: of those that have all of the job's labels, the one with the fewest labels that has an enabled pool whose backend works.
 2. The dispatcher creates missing runners as for GitHub. A free place under [`max_concurrent_runners`](configuration.md#global) goes to the set with the oldest waiting job.
 3. Once an instance is ready and gitea-runner installed, arvm registers an ephemeral runner with Gitea, and passes only that runner's credentials to the instance. Gitea's registration token is shared and can be used again, so a job must never read it.
 4. Gitea gives the job to a runner with its labels. This may not be the one created for it.
