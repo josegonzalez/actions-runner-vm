@@ -17,8 +17,8 @@ import (
 var doctorCmd = &cobra.Command{
 	Use:   "doctor",
 	Short: "Check the setup of the server",
-	Long: `Check the configuration, the data directory, the GitHub App, the backends and
-the machine for problems and risks, and print how to fix them.
+	Long: `Check the configuration, the data directory, the GitHub App, the Gitea server,
+the backends and the machine for problems and risks, and print how to fix them.
 
 It changes nothing, and can run while the server does. Only the tool of a backend
 can create its own configuration when it runs for the first time. Run it as the

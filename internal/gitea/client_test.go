@@ -598,3 +598,29 @@ func TestRequestTimeout(t *testing.T) {
 		t.Errorf("Expected a timeout, got %v", err)
 	}
 }
+
+func TestCheckAccess(t *testing.T) {
+	const path = "/api/v1/orgs/org1/actions/runners"
+	for _, tt := range []struct {
+		status int
+		body   string
+		want   string // In the error, or empty if there is none
+	}{
+		{200, `{"runners":[{"id":1`, ""},
+		{200, `{"message":"` + testToken + `"}`, "invalid response"},
+		{401, `{"message":"no ` + testToken + `"}`, "401"},
+		{404, `{"message":"x","url":"y"}`, "check gitea.scope"},
+	} {
+		f := newFakeGitea(t, map[string]http.HandlerFunc{"GET " + path: func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tt.status)
+			_, _ = w.Write([]byte(tt.body))
+		}})
+		err := testClient(t, f.URL).CheckAccess(t.Context())
+		if (err == nil) != (tt.want == "") || err != nil && (!strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), testToken)) {
+			t.Errorf("Expected %q for %s, got %v", tt.want, tt.body, err)
+		}
+		if want := []string{"GET " + path}; !slices.Equal(f.requests, want) {
+			t.Errorf("Expected %v, got %v", want, f.requests)
+		}
+	}
+}

@@ -118,7 +118,7 @@ func (i *Inspector) RepositoryInstallation(ctx context.Context) (*Installation, 
 func (i *Inspector) RepositoryIsPublic(ctx context.Context) (bool, error) {
 	owner, repo := i.client.GetRepo()
 	var r *github.Repository
-	if err := i.client.rest(func(api *github.Client) (err error) {
+	if err := i.client.get("repos/"+owner+"/"+repo, func(api *github.Client) (err error) {
 		r, _, err = api.Repositories.Get(ctx, owner, repo)
 		return err
 	}); err != nil {
@@ -140,9 +140,9 @@ func (i *Inspector) ApprovalPolicy(ctx context.Context) (string, error) {
 	var answer struct {
 		Policy string `json:"approval_policy"`
 	}
-	if err := i.client.rest(func(api *github.Client) error {
-		req, err := api.NewRequest(http.MethodGet,
-			fmt.Sprintf("repos/%s/%s/actions/permissions/fork-pr-contributor-approval", owner, repo), nil)
+	path := fmt.Sprintf("repos/%s/%s/actions/permissions/fork-pr-contributor-approval", owner, repo)
+	if err := i.client.get(path, func(api *github.Client) error {
+		req, err := api.NewRequest(http.MethodGet, path, nil)
 		if err != nil {
 			return err
 		}
@@ -167,7 +167,7 @@ func (i *Inspector) DefaultGroupIsPublic(ctx context.Context) (bool, error) {
 	for range maxGroupPages {
 		var groups *github.RunnerGroups
 		var resp *github.Response
-		if err := i.client.rest(func(api *github.Client) (err error) {
+		if err := i.client.get("orgs/"+i.client.GetOrg()+"/actions/runner-groups", func(api *github.Client) (err error) {
 			groups, resp, err = api.Actions.ListOrganizationRunnerGroups(ctx, i.client.GetOrg(), opts)
 			return err
 		}); err != nil {

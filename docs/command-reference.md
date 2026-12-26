@@ -34,7 +34,7 @@ arvm serve --config config.yaml
 
 ### Check the setup
 
-`arvm doctor` checks the configuration, the data directory, the GitHub App, the backends and the machine. Run it before the first start, or when jobs stay queued. The server can be running.
+`arvm doctor` checks the configuration, the data directory, the GitHub App, the Gitea server, the backends and the machine. Run it before the first start, or when jobs stay queued. The server can be running.
 
 ```bash
 arvm doctor --config config.yaml
@@ -71,6 +71,7 @@ Run it as the user that runs the server and with the same `PATH`, since the chec
 - The output can have the names of users, accounts, repositories, backends and scale sets, paths, the IDs of the app and its installation, and the addresses of servers. arvm hides keys and tokens, but check the output before you post it publicly.
 - As root, it does not open a database that another user can change. The line then says which user to run it as.
 - It does not look at access control lists. If you use them, check who can change the paths in a command before you run it with `sudo`.
+- With a `gitea` section, it lists the runners of `gitea.scope` with the token. It cannot tell whether the token may also create runners.
 - Each check takes at most 10 seconds, and is a problem after that.
 - A port for the API that is in use is not reported, since that is normal while the server runs. Neither is a database that a running server has locked.
 

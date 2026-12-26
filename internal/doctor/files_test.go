@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -644,7 +645,7 @@ func TestDatabase_InterruptedRestore(t *testing.T) {
 		dir := filepath.Join(s.home, ".local/share/arvm")
 		left := s.write(filepath.Join(dir, name), "", 0o600)
 		file := filepath.Join(dir, "state.db")
-		found := s.run().expect(Problem, "database", file+" is missing, but there is "+left, "arvm database restore")
+		found := s.run().expect(Problem, "database", file+" is missing, but there is "+strconv.Quote(left), "arvm database restore")
 		if found.fix != store.InterruptedRestoreAdvice || strings.Contains(found.text, found.fix) {
 			t.Errorf("Expected the advice once, got %+v", found)
 		}

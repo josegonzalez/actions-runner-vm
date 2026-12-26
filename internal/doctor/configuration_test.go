@@ -59,9 +59,6 @@ func TestConfiguration_Problems(t *testing.T) {
 		{"missing user data", func(s *setup) {
 			s.pools = "  - {name: p1, backend: local, labels: [linux], instance: {image: x, user_data: /missing.yaml}}\n"
 		}, []string{"instance.user_data of pool p1", "/missing.yaml"}},
-		{"gitea", func(s *setup) {
-			s.rest = "gitea: {url: https://gitea.example.com, token: a-secret, scope: {type: instance}}\n"
-		}, []string{"gitea section"}},
 		{"two Firecracker backends", func(s *setup) {
 			s.backends = firecracker + "  - {name: second, type: firecracker, settings: {kernel: /k}}\n"
 		}, []string{"only one firecracker backend"}},

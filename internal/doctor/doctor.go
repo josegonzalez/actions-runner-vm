@@ -250,7 +250,7 @@ func (d *doctor) checks(configured bool) []check {
 		}
 		return checks
 	}
-	return slices.Concat(d.fileChecks(), d.gitHubChecks(), d.backendChecks(), d.sleepChecks(), d.scaleSetChecks())
+	return slices.Concat(d.fileChecks(), d.gitHubChecks(), d.giteaChecks(), d.backendChecks(), d.sleepChecks(), d.scaleSetChecks())
 }
 
 func (d *doctor) setDefaults() {

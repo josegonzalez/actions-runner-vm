@@ -111,15 +111,20 @@ func (d *doctor) keyProblem(err error) Result {
 	case errors.Is(err, fs.ErrNotExist):
 		return problem("the private key "+path+" does not exist", "Correct github.private_key_path. A relative path starts at the directory that arvm is started in")
 	case errors.Is(err, fs.ErrPermission):
-		text := fmt.Sprintf("%s may not read the private key %s", who(d.Euid()), path)
-		if info, err := os.Lstat(path); err == nil && isPlain(info) && uidOf(info) == d.Euid() {
-			if command := d.shell("chmod", "u+r", absolute(path)); command != "" {
-				return problem(text, "Run: "+command)
-			}
-		}
-		return problem(text, d.otherUser(d.path))
+		return d.unreadable("private key", path)
 	}
 	return problem(err.Error(), "Correct the github section of the configuration. See "+docs+"configuration.md#github")
+}
+
+// unreadable describes a secret file that this user may not read.
+func (d *doctor) unreadable(kind, path string) Result {
+	text := fmt.Sprintf("%s may not read the %s %s", who(d.Euid()), kind, path)
+	if info, err := os.Lstat(path); err == nil && isPlain(info) && uidOf(info) == d.Euid() {
+		if command := d.shell("chmod", "u+r", absolute(path)); command != "" {
+			return problem(text, "Run: "+command)
+		}
+	}
+	return problem(text, d.otherUser(d.path))
 }
 
 // gitHubError describes an error that is not about the setup of the app.

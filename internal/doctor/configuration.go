@@ -53,7 +53,6 @@ func (d *doctor) configuration(ctx context.Context) Result {
 		fix   string
 	}{
 		{cfg.Validate, "Correct the setting in " + file + ". See " + docs + "configuration.md"},
-		{func() error { return server.CheckProviders(cfg) }, "Remove the gitea section and the pools with provider: gitea"},
 		{apiURL, "Correct github.api_url, or remove it for github.com"},
 		{func() error { return d.userData(cfg.Pools) }, "Correct the path, or let the user that runs the server read the file"},
 		{coordinator, "Correct the backend in " + file + ". See " + docs + "backends.md"},

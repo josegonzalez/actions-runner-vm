@@ -45,8 +45,8 @@ func (d *doctor) addConfigSecrets(cfg *config.Config) {
 	d.addSecret(cfg.GitHub.PrivateKey)
 	d.addSecret(cfg.Gitea.Token)
 	// What was set by mistake can be anything
-	for _, value := range []string{cfg.GitHub.PrivateKeyPath, cfg.API.TLS.CertFile, cfg.API.TLS.KeyFile} {
-		if !d.isPath(value) {
+	for _, value := range []string{cfg.GitHub.PrivateKeyPath, cfg.API.TLS.CertFile, cfg.API.TLS.KeyFile, cfg.Gitea.TokenPath} {
+		if !d.isPath(value) || isGiteaToken(value) {
 			d.addSecret(value)
 		}
 	}
@@ -92,6 +92,11 @@ func isAddress(value string) bool {
 
 // isName is like isPath, for names.
 func isName(value string) bool { return namePattern.MatchString(value) }
+
+var giteaTokenPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// isGiteaToken reports whether a path is a token that was given instead of its path.
+func isGiteaToken(path string) bool { return giteaTokenPattern.MatchString(path) }
 
 // holdsKey reports whether a path is a key that was given instead of its path.
 func holdsKey(path string) bool {

@@ -1,23 +1,12 @@
 package server
 
 import (
-	"errors"
-
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
 // The functions here are the checks of New that arvm doctor also makes. They
 // change nothing.
-
-// CheckProviders returns an error if this version of arvm cannot run the pools of
-// a configured provider.
-func CheckProviders(cfg *config.Config) error {
-	if cfg.Gitea.Configured() {
-		return errors.New("the configuration has a gitea section, but this version of arvm cannot run Gitea pools yet")
-	}
-	return nil
-}
 
 // CheckUserData returns an error if the user data file of a pool cannot be read.
 func CheckUserData(pools []config.PoolConfig) error {
