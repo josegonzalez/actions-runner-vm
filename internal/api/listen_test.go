@@ -209,3 +209,20 @@ func TestListen_MissingCertificate(t *testing.T) {
 		t.Errorf("Expected an error about the certificate, got %v", err)
 	}
 }
+
+func TestListen_WrongCertificate(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	writeCertificate(t, certFile, keyFile)
+	if err := os.WriteFile(keyFile, []byte("hunter2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, s := setupTestServerWith(t, func(cfg *config.APIConfig) {
+		cfg.TLS = config.TLSConfig{Enabled: true, CertFile: certFile, KeyFile: keyFile}
+	})
+	defer func() { _ = s.Close() }()
+	_, err := srv.Listen()
+	if err == nil || !strings.Contains(err.Error(), certFile) || !strings.Contains(err.Error(), keyFile) || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("Expected an error with both paths and no contents, got %v", err)
+	}
+}

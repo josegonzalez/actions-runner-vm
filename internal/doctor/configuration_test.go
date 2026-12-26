@@ -252,6 +252,22 @@ func TestConfiguration_UsualPathsArePrinted(t *testing.T) {
 	}
 }
 
+// Files that can be read, but have something else in them.
+func TestConfiguration_WrongCertificate(t *testing.T) {
+	good, key := certificate(t)
+	for name, contents := range map[string][2]string{"certificate": {"hunter2", key}, "key": {good, "hunter2"}} {
+		s := newSetup(t)
+		certFile := s.write(filepath.Join(s.home, "server.crt"), contents[0], 0o600)
+		keyFile := s.write(filepath.Join(s.home, "server.key"), contents[1], 0o600)
+		s.rest = "api: {tls: {enabled: true, cert_file: " + certFile + ", key_file: " + keyFile + "}}\n"
+		o := s.run()
+		o.expect(Problem, "configuration", "api.tls.cert_file ("+certFile+")", "api.tls.key_file ("+keyFile+")")
+		if strings.Contains(o.text, "hunter2") {
+			t.Errorf("%s: expected no contents, got:\n%s", name, o.text)
+		}
+	}
+}
+
 func TestConfiguration_FilesOfPools(t *testing.T) {
 	for _, setting := range []string{"user_data", "setup_script"} {
 		s := newSetup(t)

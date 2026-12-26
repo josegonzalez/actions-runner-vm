@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/hide"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -288,24 +288,11 @@ func parseRemains(stdout string, secrets []string) (remains, error) {
 	return left, nil
 }
 
-// diagSecretRes match what else can be secret in the runner's own logs, which have the
-// message about the job: GitHub's tokens, and the query of an address, which can be
-// signed. The last group is hidden.
-var diagSecretRes = []*regexp.Regexp{
-	regexp.MustCompile(`((?:gh[opusr]|github_pat)_[A-Za-z0-9._-]+)`),
-	regexp.MustCompile(`(?i)https?://[^\s"<>?]*\?([^\s"<>]+)`),
-}
-
 // cleanDiag returns the end of one of the runner's own logs, which begins at start. It
-// is safe to store and to print.
+// is safe to store and to print. Since these logs have the message about the job, it
+// also hides what looks like a secret.
 func cleanDiag(text string, start int64, secrets []string) string {
-	ranges := secretRanges(text, secrets)
-	for _, re := range diagSecretRes {
-		for _, match := range re.FindAllStringSubmatchIndex(text, -1) {
-			ranges = append(ranges, [2]int{match[2], match[3]})
-		}
-	}
-	text = cleanRanges(text, ranges)
+	text = hide.Secrets(cleanOutput(text, secrets...))
 	if start > 0 {
 		text = dropPartialLine(text)
 	}

@@ -427,13 +427,8 @@ func secretRanges(text string, secrets []string) [][2]int {
 // characters, which include escape sequences. The length and the lines stay the
 // same.
 func cleanOutput(text string, secrets ...string) string {
-	return cleanRanges(text, secretRanges(text, secrets))
-}
-
-// cleanRanges is cleanOutput for secrets of which the start and the end are known.
-func cleanRanges(text string, secrets [][2]int) string {
 	data := []byte(text)
-	for _, r := range secrets {
+	for _, r := range secretRanges(text, secrets) {
 		for i := r[0]; i < r[1]; i++ {
 			if data[i] != '\n' {
 				data[i] = '*'

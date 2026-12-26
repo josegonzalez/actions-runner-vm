@@ -88,7 +88,8 @@ func loadCertificate(cfg config.TLSConfig) (tls.Certificate, error) {
 	}
 	cert, err := tls.X509KeyPair(certificate, key)
 	if err != nil {
-		return cert, fmt.Errorf("cannot use the TLS certificate of api.tls.cert_file with the key of api.tls.key_file: %w", err)
+		return cert, fmt.Errorf("cannot use the TLS certificate of %s with the key of %s: %w",
+			hide.File("api.tls.cert_file", cfg.CertFile), hide.File("api.tls.key_file", cfg.KeyFile), err)
 	}
 	return cert, nil
 }
