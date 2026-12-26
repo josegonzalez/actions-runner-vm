@@ -63,6 +63,7 @@ func TestGitea_Token(t *testing.T) {
 	}{
 		{"file", func(s *setup) string { return s.write(filepath.Join(s.home, "token"), giteaToken+"\n", 0o600) }, nil},
 		{"missing", func(*setup) string { return "/missing" }, []string{"the file of gitea.token_path does not exist: /missing"}},
+		{"credential", func(*setup) string { return "/run/credentials/arvm.service/missing" }, []string{"does not exist", "systemd.md#run-a-command-that-needs-the-key"}},
 		{"not readable", func(s *setup) string {
 			notRoot(s.t)
 			return s.write(filepath.Join(s.home, "token"), giteaToken, 0)

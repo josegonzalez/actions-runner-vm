@@ -264,7 +264,7 @@ func TestRestore(t *testing.T) {
 			mode := os.FileMode(0o600)
 			if _, exists := rt.before[""]; exists {
 				mode = 0o640
-				if err := os.Chmod(rt.path, mode); err != nil {
+				if err := os.Chmod(rt.path, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -274,6 +274,9 @@ func TestRestore(t *testing.T) {
 			}
 			if info, err := os.Stat(rt.path); err != nil || info.Mode() != mode {
 				t.Errorf("Expected mode %o, got %v, %v", mode, info, err)
+			}
+			if len(result.Moved) > 0 {
+				wantMode(t, mode, result.Moved[0])
 			}
 			rt.wantNoTemporary()
 			rt.wantKept(c, result)

@@ -80,6 +80,9 @@ func TestConfiguration_Problems(t *testing.T) {
 		{"missing certificate", func(s *setup) {
 			s.rest = "api: {tls: {enabled: true, cert_file: /missing.crt, key_file: /missing.key}}\n"
 		}, []string{"api.tls.cert_file", "/missing.crt"}},
+		{"credential", func(s *setup) {
+			s.rest = "api: {tls: {enabled: true, cert_file: /run/credentials/arvm.service/crt, key_file: /k}}\n"
+		}, []string{"api.tls.cert_file", "systemd.md#run-a-command-that-needs-the-key"}},
 		{"key of another certificate", func(s *setup) {
 			cert, _ := certificate(t)
 			_, key := certificate(t)

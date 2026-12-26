@@ -50,7 +50,7 @@ func runTokenList(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
-	s, err := store.New(cfg.Database.Path)
+	s, err := store.NewUnlocked(cfg.Database.Path)
 	if err != nil {
 		return fmt.Errorf("failed to open %s: %w", cfg.Database.Path, err)
 	}

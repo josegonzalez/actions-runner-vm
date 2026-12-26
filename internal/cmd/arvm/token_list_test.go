@@ -38,10 +38,16 @@ func TestTokenList_WhileServerRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if err := os.Chmod(dbPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	out, err := listTokens(t, dbPath)
 	if err != nil || out != "[]\n" {
 		t.Errorf("Expected [], got %q, %v", out, err)
+	}
+	if info, err := os.Stat(dbPath); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("Expected a file that other users cannot read, got %v, %v", info, err)
 	}
 
 	// Tokens made by arvm token create and by the server are both listed.

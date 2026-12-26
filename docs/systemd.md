@@ -39,7 +39,7 @@ If it is not, or if jobs stay queued, [check the setup](command-reference.md#che
 sudo -H -u arvm /usr/local/bin/arvm doctor --config /etc/arvm/config.yaml
 ```
 
-With the [Firecracker drop-in](firecracker.md#running-under-systemd), the service runs as root, so leave out `-u arvm`. The command runs outside the service. It does not see the service's restrictions, such as `PrivateDevices`, which hides `/dev/kvm`, or another `PATH` or proxy setting.
+If the private key is [encrypted](#encrypt-the-private-key), use [this command](#run-a-command-that-needs-the-key) instead. With the [Firecracker drop-in](firecracker.md#running-under-systemd), the service runs as root, so leave out `-u arvm`. The command runs outside the service. It does not see the service's restrictions, such as `PrivateDevices`, which hides `/dev/kvm`, or another `PATH` or proxy setting.
 
 ## Give the service access to a backend
 
@@ -56,6 +56,68 @@ sudo systemctl restart arvm
 - Membership in any of these groups allows full control of the host, so treat the `arvm` user as privileged.
 - Remotes and SSH keys belong to a user. Add them as `arvm`, for example with `sudo -u arvm incus remote add pi1 https://pi1:8443`.
 - Firecracker needs root and fewer restrictions. See [its drop-in](firecracker.md#running-under-systemd).
+
+## Encrypt the private key
+
+Whoever has a copy of `/etc/arvm/github-app.pem` can act as arvm on GitHub. systemd 250 or later can keep the key encrypted and decrypt it only for the service. `systemctl --version` shows the version. Ubuntu 22.04 has 249, which cannot do this.
+
+- **It helps against copies of the file:** a backup of `/etc`, a file that was copied by mistake, or a disk that was thrown away.
+- **Without a TPM, the key that decrypts it is on the same disk,** in `/var/lib/systemd/credential.secret`. A copy of the whole disk then has everything. Full disk encryption helps there.
+- **It does not help** against root, against someone who can run programs as `arvm`, or against a job that breaks out of its instance. arvm needs the decrypted key while it runs.
+- **The encrypted file only works on this server.** Keep the original in a safe place, such as a password manager. You need it after a new installation or if the TPM is replaced. Without it, create a new key at GitHub.
+
+Encrypt the key, and open a drop-in in an editor:
+
+```bash
+sudo systemd-creds encrypt --tpm2-pcrs="" --name=github-app.pem private-key.pem /etc/arvm/github-app.cred
+sudo systemctl edit arvm
+```
+
+`--tpm2-pcrs=""` only matters on a server with a TPM. Without it, some versions of systemd bind the file to the state of Secure Boot, so that arvm would not start after a change there.
+
+Add this to the drop-in. The name before the colon must be the one from `--name`:
+
+```ini
+[Service]
+LoadCredentialEncrypted=github-app.pem:/etc/arvm/github-app.cred
+```
+
+In `/etc/arvm/config.yaml`, set the path where systemd puts the decrypted key. It has the name of the service in it:
+
+```yaml
+github:
+  private_key_path: /run/credentials/arvm.service/github-app.pem
+```
+
+Restart arvm, and check that it is running:
+
+```bash
+sudo systemctl restart arvm
+sudo systemctl status arvm
+```
+
+Then delete the plain files, `private-key.pem` and `/etc/arvm/github-app.pem`. If the key was stored there before, older backups still have it. In that case, create a new key at GitHub, encrypt that one, and delete the old key at GitHub.
+
+- **To replace the key,** encrypt the new one to the same file and restart arvm. A [reload](#restart-and-update) does not read it again.
+- **Other secrets** work the same way, each with its own `LoadCredentialEncrypted=` line: the files at `gitea.token_path` and `api.tls.key_file`. If `config.yaml` has a secret itself, it can be a credential too, with a drop-in that [starts arvm](#change-the-service) with `--config /run/credentials/arvm.service/config.yaml`. A change of the configuration then needs a restart instead of a reload.
+- **If systemd cannot decrypt a file,** arvm does not start. `systemctl status arvm` shows `243/CREDENTIALS`, and systemd tries again every 5 seconds. `journalctl -u arvm` has the reason, but not always the name of the file. `Embedded credential name ... does not match` means that it was encrypted with another `--name`, and `Decryption failed` that it was encrypted on another server or before a new installation. A message with only `Failed to set up credentials` can mean that the file is missing.
+
+### Run a command that needs the key
+
+`arvm doctor` and `arvm scale-set prune` read the key too, but systemd only decrypts it for the service. This runs a command with the same credential, also while the service is stopped:
+
+```bash
+sudo systemd-run --collect --wait --pipe --unit=arvm-command \
+  -p User=arvm -p Group=arvm \
+  -p LoadCredentialEncrypted=github-app.pem:/etc/arvm/github-app.cred \
+  -p BindReadOnlyPaths=/run/credentials/arvm-command.service:/run/credentials/arvm.service \
+  /usr/local/bin/arvm doctor --config /etc/arvm/config.yaml
+```
+
+- Add each `LoadCredentialEncrypted=` that the service has. `arvm doctor` checks nothing else if it cannot read a file for `api.tls`.
+- For a command that asks a question, such as `arvm scale-set prune`, use `--pty` instead of `--pipe`.
+- With the [Firecracker drop-in](firecracker.md#running-under-systemd), leave out `-p User=arvm -p Group=arvm`.
+- `arvmctl config validate`, `arvm token` and `arvm database` do not read the key, so they need none of this unless `config.yaml` is a credential.
 
 ## Read the logs
 

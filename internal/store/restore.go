@@ -299,11 +299,11 @@ func (r *restore) recover() error {
 }
 
 // prepareNext gives the copy of the backup its mode, so that only its name is left
-// to change.
+// to change. That is the mode of the current database, but without rights of other users.
 func (r *restore) prepareNext() error {
 	return do("prepare", func() error {
 		if r.current != nil {
-			if err := r.next.Chmod(r.current.Mode().Perm()); err != nil {
+			if err := r.next.Chmod(r.current.Mode().Perm() &^ others); err != nil {
 				return err
 			}
 		}
@@ -473,6 +473,8 @@ func (r *restore) replaceMoved(name string) (err error) {
 			return fmt.Errorf("failed to rename the current database: %w", err)
 		}
 		moved = append(moved, suffix)
+		// It has the same content as before, although SQLite cannot read it
+		removeOthers(name+suffix, hasOneName)
 	}
 
 	// Another process can have created a new database, which must stay

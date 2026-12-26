@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,9 +34,10 @@ func (d *doctor) gitea(ctx context.Context) Result {
 	case cfg.Token == "" && !d.isFile(path):
 		return problem(hide.NoFile("gitea.token_path"), saveToken)
 	case errors.Is(err, fs.ErrNotExist):
-		return problem("the file of gitea.token_path does not exist: "+path, "Correct gitea.token_path. A relative path starts at the directory that arvm is started in")
+		return problem("the file of gitea.token_path does not exist: "+path,
+			cmp.Or(credentialFix(err), "Correct gitea.token_path. A relative path starts at the directory that arvm is started in"))
 	case errors.Is(err, fs.ErrPermission):
-		return d.unreadable("gitea.token_path", path)
+		return d.unreadable("gitea.token_path", path, err)
 	default:
 		return problem(err.Error(), "Correct the gitea section of the configuration, or the file that gitea.token_path names")
 	}

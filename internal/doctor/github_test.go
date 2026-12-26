@@ -24,6 +24,9 @@ func TestGitHubApp_Key(t *testing.T) {
 		parts []string
 	}{
 		{"missing", func(s *setup) string { return "  private_key_path: /missing.pem\n" }, []string{"the file of github.private_key_path does not exist: /missing.pem"}},
+		{"credential", func(s *setup) string {
+			return "  private_key_path: /run/credentials/arvm.service/missing.pem\n"
+		}, []string{"does not exist: /run/credentials/arvm.service/missing.pem", "systemd.md#run-a-command-that-needs-the-key"}},
 		{"not readable", func(s *setup) string {
 			notRoot(t)
 			s.chmod(s.key, 0)

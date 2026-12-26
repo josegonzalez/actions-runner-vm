@@ -110,23 +110,24 @@ func (d *doctor) keyProblem(err error) Result {
 	case errors.Is(err, github.ErrPrivateKey):
 		return problem("github.private_key is not a private key", "Set it to the whole text of the key file, with its line breaks")
 	case errors.Is(err, fs.ErrNotExist):
-		return problem("the file of github.private_key_path does not exist: "+path, "Correct github.private_key_path. A relative path starts at the directory that arvm is started in")
+		return problem("the file of github.private_key_path does not exist: "+path,
+			cmp.Or(credentialFix(err), "Correct github.private_key_path. A relative path starts at the directory that arvm is started in"))
 	case errors.Is(err, fs.ErrPermission):
-		return d.unreadable("github.private_key_path", path)
+		return d.unreadable("github.private_key_path", path, err)
 	}
 	return problem(err.Error(), "Correct the github section of the configuration. See "+docs+"configuration.md#github")
 }
 
 // unreadable describes the file of a setting that this user may not read. The word token
 // right before the path would hide it.
-func (d *doctor) unreadable(setting, path string) Result {
+func (d *doctor) unreadable(setting, path string, err error) Result {
 	text := fmt.Sprintf("%s may not read the file of %s: %s", who(d.Euid()), setting, path)
 	if info, err := os.Lstat(path); err == nil && isPlain(info) && uidOf(info) == d.Euid() {
 		if command := d.shell("chmod", "u+r", absolute(path)); command != "" {
 			return problem(text, "Run: "+command)
 		}
 	}
-	return problem(text, d.otherUser(d.path))
+	return problem(text, cmp.Or(credentialFix(err), d.otherUser(d.path)))
 }
 
 // gitHubError describes an error that is not about the setup of the app.

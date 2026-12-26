@@ -48,6 +48,8 @@ sudo install -m 600 -o arvm /dev/null /etc/arvm/gitea-token
 sudoedit /etc/arvm/gitea-token
 ```
 
+systemd can also [keep the token encrypted](systemd.md#encrypt-the-private-key), like the private key of a GitHub App.
+
 If you run arvm as yourself, such as on a Mac, keep the file in your config directory and set `token_path` to its absolute path:
 
 ```bash

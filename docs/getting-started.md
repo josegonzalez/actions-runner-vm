@@ -158,7 +158,7 @@ cp config.yaml private-key.pem ~/.config/arvm/
 chmod 600 ~/.config/arvm/config.yaml ~/.config/arvm/private-key.pem
 ```
 
-The `chmod` commands keep other users of the machine from reading the key.
+The `chmod` commands keep other users of the machine from reading the key. FileVault also protects it if someone gets the disk of the Mac. See [Apple's guide to FileVault](https://support.apple.com/guide/mac-help/protect-data-on-your-mac-with-filevault-mh11785/mac).
 
 Then change two settings in `~/.config/arvm/config.yaml`:
 
