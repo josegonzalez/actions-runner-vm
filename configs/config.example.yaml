@@ -173,10 +173,10 @@ api:
   listen: 127.0.0.1:8443
   # Names besides localhost that requests without a token can use over HTTP
   # allowed_hosts: [runner-host]
-  auth:
-    # Only required protects the API, also on localhost: on a Mac with Orbstack,
-    # jobs can reach it there
-    mode: optional  # none | optional | required
+  # Only required protects the API, also on localhost, which some jobs can reach on
+  # a Mac. The default is required if they can, and optional otherwise
+  # auth:
+  #   mode: required  # none | optional | required
   tls:
     enabled: false
     # cert_file: /etc/arvm/server.crt

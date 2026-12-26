@@ -15,11 +15,11 @@ arvm asks Gitea for its queued and running jobs, so Gitea never has to reach arv
 
 With the [`orbstack` backend](backends.md#orbstack), set [`isolate_network: "false"`](backends.md#isolated-machines) if Gitea runs on the Mac that runs arvm, also in an Orbstack container or machine. `isolated` can stay on. arvm on the Mac and the runners must both reach `gitea.url`:
 
-- The Mac's address in the local network works for both.
-- For a Gitea in an Orbstack container, `http://<container>.orb.local:3000` works too.
+- The Mac's address in the local network works for both if Gitea listens on all addresses, and not only on `127.0.0.1`. For a Gitea in an Orbstack container or machine, Orbstack's setting "Expose ports to LAN" must be on too.
+- For a Gitea in an Orbstack container or machine, `http://<name>.orb.local:3000` works too.
 - `localhost` only works on the Mac, and `host.orb.internal` only in the machines.
 
-The setting applies to the whole backend, and lets its jobs connect to your Mac and to all other Orbstack machines, other runners too. This includes servers that only listen on the Mac's `localhost`, such as arvm's own API. [Set `api.auth.mode` to `required`](http-api.md#jobs-on-a-mac-with-orbstack), or every job can delete runners and stop pools.
+The setting applies to the whole backend, and lets its jobs connect to your Mac and to all other Orbstack machines, other runners too. This includes servers that only listen on the Mac's `localhost`, such as arvm's own API. The API therefore [needs a token by default](http-api.md#jobs-on-a-mac). Do not set `api.auth.mode` to `none` or `optional`, or every job can delete runners and stop pools.
 
 Give the Gitea pools a backend of their own, so that other pools stay isolated.
 
@@ -64,7 +64,7 @@ Jobs run as root in their instance, and can reach whatever the instance can reac
 
 - **Push access:** everyone who can push to a repository in the scope can run jobs, without approval. With `instance`, that includes everyone who can create a repository on the server. Use it only if you trust all users and nobody can register freely. Prefer the smallest scope.
 - **Pull requests from forks** run the workflow files of the pull request. Gitea asks for approval if the author cannot write to the repository's Actions, but no longer once a pull request of that author was merged there. Restricted users always need it. AGit pull requests count as ones from forks, and anyone who can read a repository can open them. Unlike GitHub, Gitea has no setting that asks for every outside contributor.
-- **`pull_request_target` and `workflow_run`** workflows need no approval and can use secrets. So do **`issue_comment`** workflows for comments on issues, which anyone who can comment starts. For comments on a fork's pull request, they get no secrets, and approval depends on who comments, not on who wrote the pull request. Never run the code of a pull request in any of these workflows.
+- **`pull_request_target` and `workflow_run`** workflows need no approval and can use secrets. So do **`issue_comment`** workflows for comments on issues and on pull requests from the same repository, which anyone who can comment starts. For comments on a fork's pull request, they get no secrets, and approval depends on who comments, not on who wrote the pull request. Never run the code of a pull request in any of these workflows.
 
 For code that you do not trust, use a [backend](backends.md#choosing-a-backend) with VMs, not Orbstack, and [keep jobs out of your network](workflows.md#public-repositories).
 

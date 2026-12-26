@@ -892,8 +892,7 @@
                 "",
                 null
               ],
-              "description": "When requests need a token. Only required protects the API.",
-              "default": "optional",
+              "description": "When requests need a token. Only required protects the API. Defaults to required if jobs on a Mac can reach the API, and to optional otherwise.",
               "type": [
                 "string",
                 "null"

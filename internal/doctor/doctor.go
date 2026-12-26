@@ -10,16 +10,16 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
@@ -92,6 +92,7 @@ type Options struct {
 	Euid    func() int                       // The user that runs the checks
 	Free    func(dir string) (uint64, error) // Free bytes for this user
 	Now     func() time.Time
+	Machine *backend.Machine // The system of GOOS is used
 	Lookup  func(name string) (*user.User, error)
 	Owner   func(path string, info fs.FileInfo) (uid int, mode fs.FileMode)
 	Limit   time.Duration // For each check
@@ -286,7 +287,7 @@ func (d *doctor) checks(configured bool) []check {
 		}
 		return checks
 	}
-	return slices.Concat(d.fileChecks(), d.gitHubChecks(), d.giteaChecks(), d.backendChecks(), d.sleepChecks(), d.scaleSetChecks())
+	return slices.Concat(d.fileChecks(), d.apiChecks(), d.gitHubChecks(), d.giteaChecks(), d.backendChecks(), d.sleepChecks(), d.scaleSetChecks())
 }
 
 func (d *doctor) setDefaults() {
@@ -301,6 +302,10 @@ func (d *doctor) setDefaults() {
 	}
 	if d.Free == nil {
 		d.Free = freeSpace
+	}
+	if d.Machine == nil {
+		m := backend.ThisMachine()
+		d.Machine = &m
 	}
 	if d.Lookup == nil {
 		d.Lookup = user.Lookup
@@ -392,22 +397,15 @@ func suchAs(advice, command string) string {
 	return advice + ", such as: " + command
 }
 
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,-]+$`)
-
 // shell quotes words for a shell. The result is empty if a word cannot be printed
 // as it is, since the command would then do something else.
 func (d *doctor) shell(words ...string) string {
-	quoted := make([]string, len(words))
-	for i, word := range words {
+	for _, word := range words {
 		if d.clean(word) != word {
 			return ""
 		}
-		if !plainWord.MatchString(word) {
-			word = "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
-		}
-		quoted[i] = word
 	}
-	return strings.Join(quoted, " ")
+	return shell.Join(words...)
 }
 
 // count returns a number with a noun.

@@ -382,6 +382,7 @@ pools:
     instance: {image: %q, cpus: 1, memory_mb: 1024}
 api:
   listen: 127.0.0.1:0
+  auth: {mode: optional}
 database:
   path: %s
 `, g.url, g.token, itOrg, itPool, runnerImage, filepath.Join(t.TempDir(), "arvm.db")), "yaml")

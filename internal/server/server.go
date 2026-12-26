@@ -78,7 +78,8 @@ type httpServer interface {
 }
 
 // New creates a new Server instance. It returns store.ErrLocked if another
-// server uses the same database. Run releases the database.
+// server uses the same database. Run releases the database. Without a mode from
+// backend.ResolveAuthMode in cfg, all requests to the API need a token.
 func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
 	// Initialize SQLite store, unless another server uses it
 	s, err := store.NewLocked(cfg.Database.Path, log.WithComponent("store"))
