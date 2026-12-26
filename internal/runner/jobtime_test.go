@@ -327,7 +327,7 @@ func TestJobTime_UnknownRunner(t *testing.T) {
 		defer jt.stop()
 		jt.after(61 * time.Second)
 		for _, id := range []string{"stopped", "lost"} {
-			jt.must(jt.m.deleteUnknown(id))
+			jt.m.deleteUnknown(id, true)
 		}
 		jt.after(time.Second)
 		if !slices.Equal(*lost, []string{"lost"}) || len(jt.b.deleted) != 2 {
@@ -558,9 +558,7 @@ func TestJobTime_LimitRemoved(t *testing.T) {
 			defer jt.stop()
 			lost := jt.lostRunners()
 			jt.after(tt.wait)
-			if err := jt.m.deleteUnknown("r1"); err != nil {
-				t.Fatal(err)
-			}
+			jt.m.deleteUnknown("r1", true)
 			jt.after(time.Minute)
 			jt.wantGone("r1")
 			if got := len(*lost) == 1; got != tt.lost {

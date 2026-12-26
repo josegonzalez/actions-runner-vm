@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -77,6 +78,7 @@ func TestKept_Results(t *testing.T) {
 		{"start of the job was missed", "test-pool", "failed", func(kt *keptTest) {
 			kt.exec("UPDATE runners SET state = 'idle', current_job_id = NULL")
 		}, true},
+		{"no instance", "test-pool", "failed", func(kt *keptTest) { kt.exec("UPDATE runners SET instance_id = NULL") }, false},
 		{"setup failed", "test-pool", "failed", func(kt *keptTest) { kt.exec("UPDATE runners SET state = 'failed'") }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,7 +90,9 @@ func TestKept_Results(t *testing.T) {
 				kt.end("r1", tc.result, time.Now())
 				if !tc.want {
 					kt.wantGone("r1")
-					kt.wantCalls("delete", 1)
+					if strings.Contains(kt.log.String(), "Keeping the machine") {
+						t.Errorf("Expected no message about a kept machine, got %s", kt.log)
+					}
 					return
 				}
 				kt.wantUntil("r1", time.Now().Add(30*time.Minute))
@@ -221,6 +225,9 @@ func TestKept_Changes(t *testing.T) {
 				kt.end("r1", "failed", time.Now())
 				kt.after(20 * time.Minute)
 				tc.change(kt)
+				if r := kt.m.Get("r1"); r == nil || r.KeptUntil.IsZero() == (tc.want || name == "shorter") {
+					t.Errorf("Expected a time only if the pool keeps machines, got %+v", r)
+				}
 				kt.after(20 * time.Minute)
 				kt.restart(kt.gh)
 				kt.m.drain(context.Background())
@@ -274,6 +281,9 @@ func TestKept_Registration(t *testing.T) {
 		kt.wantCalls("remove", 3)
 		if r := kt.m.Get("r1"); r == nil || r.GitHubRunnerID != 0 {
 			t.Errorf("Expected no registration, got %+v", r)
+		}
+		if r, err := kt.s.GetRunner("r1"); err != nil || !r.GitHubRunnerID.Valid {
+			t.Errorf("Expected that it was registered once, got %+v, %v", r, err)
 		}
 
 		// The first deletion fails, and the second works
@@ -403,5 +413,247 @@ func TestKept_Gitea(t *testing.T) {
 		if got := api.calls.get(); api.has(42) || !slices.Equal(got, []string{"get 42", "unregister 42"}) {
 			t.Errorf("Expected that it is only removed, got %v", got)
 		}
+	})
+}
+
+// Nothing is read from a kept machine later, also if there was no output or it could not
+// be read.
+func TestKept_OutputOnce(t *testing.T) {
+	const failed = "] [error] failed to read the runner's output from its instance: no answer\n"
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"empty":      {nil, ""},
+		"not usable": {errors.New("no answer"), failed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testKept(t, func(t *testing.T, kt *keptTest) {
+				kt.busy("r1", "test-pool", time.Minute)
+				if tc.err != nil {
+					kt.b.instance.OnRead(func(context.Context) (*types.ExecResult, error) { return nil, tc.err })
+				}
+				kt.end("r1", "failed", time.Now())
+				kt.b.instance.OnRead(nil)
+				kt.b.instance.Append("written by someone later\n")
+				kt.wantCalls("output", 1)
+				for range 2 {
+					kt.check()
+					logs, err := kt.m.GetLogs(kt.Context(), "r1")
+					if err != nil || !strings.HasSuffix(logs, tc.want) || (logs == "") != (tc.want == "") {
+						t.Errorf("Expected the logs to end with %q, got %q, %v", tc.want, logs, err)
+					}
+					var followed strings.Builder
+					if err := kt.m.FollowLogs(kt.Context(), "r1", func(text string) error { followed.WriteString(text); return nil }); err != nil || followed.String() != logs {
+						t.Errorf("Followed %q, %v", followed.String(), err)
+					}
+					kt.restart(kt.gh)
+				}
+				kt.after(31 * time.Minute)
+				kt.check()
+				kt.wantCalls("delete", 1)
+				kt.wantCalls("output", 1)
+			})
+		})
+	}
+}
+
+// Following the logs does not end before the output is saved.
+func TestKept_FollowedWhileSaving(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.busy("r1", "test-pool", time.Minute)
+		saving, reading := make(chan struct{}), false
+		kt.b.instance.OnRead(func(ctx context.Context) (*types.ExecResult, error) {
+			if !reading { // The follower itself gets no answer
+				return nil, errTest
+			}
+			reading = false
+			<-saving
+			return &types.ExecResult{Stdout: "0 4 0 0 0 0 0\nend\n"}, nil
+		})
+		var followed strings.Builder
+		done := make(chan error, 1)
+		go func() {
+			done <- kt.m.FollowLogs(kt.Context(), "r1", func(text string) error { followed.WriteString(text); return nil })
+		}()
+		synctest.Wait()
+		reading = true
+		if err := kt.m.JobCompleted(kt.Context(), types.JobEvent{RequestID: 7, RunnerName: "r1", Result: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		calls := kt.b.calls.count("output")
+		kt.m.checkKept()
+		synctest.Wait()
+		if got := kt.b.calls.count("output"); got != calls {
+			t.Errorf("Expected that the output is only saved once at a time, got %d more calls", got-calls)
+		}
+		kt.after(3 * kt.m.followEvery)
+		if len(done) > 0 {
+			t.Error("Expected that following goes on until the output is saved")
+		}
+		close(saving)
+		kt.after(kt.m.followEvery)
+		if err := <-done; err != nil || followed.String() != "[runner] end\n" {
+			t.Errorf("Followed %q, %v", followed.String(), err)
+		}
+	})
+}
+
+// If arvm stops while it saves the output, the next start does it.
+func TestKept_SavingInterrupted(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.busy("r1", "test-pool", time.Minute)
+		ctx, cancel := context.WithCancel(kt.Context())
+		kt.m.ctx = ctx
+		kt.b.instance.OnRead(func(ctx context.Context) (*types.ExecResult, error) { cancel(); <-ctx.Done(); return nil, ctx.Err() })
+		kt.end("r1", "failed", time.Now())
+		kt.b.instance.OnRead(nil)
+		kt.b.instance.Append("the job failed\n")
+		kt.restart(kt.gh)
+		kt.check()
+		if logs, err := kt.m.GetLogs(kt.Context(), "r1"); err != nil || logs != "[runner] the job failed\n" {
+			t.Errorf("Expected only the output, got %q, %v", logs, err)
+		}
+	})
+}
+
+// If the first attempt to delete a runner fails, its job goes on, and what it writes until
+// the next attempt counts too.
+func TestDeletionFails_LaterOutput(t *testing.T) {
+	for name, start := range map[string]func(kt *keptTest){
+		"by hand": func(kt *keptTest) { _ = kt.m.Delete(context.Background(), "r1") },
+		"max_job_time": func(kt *keptTest) {
+			kt.start()
+			kt.after(4 * time.Minute)
+			kt.stop()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testKept(t, func(t *testing.T, kt *keptTest) {
+				kt.usePool(config.PoolConfig{Name: "test-pool", Backend: "test-backend", MaxRunners: 10, MaxJobTime: "1h"})
+				kt.busy("r1", "test-pool", time.Hour)
+				kt.b.instance.Append("first\n")
+				kt.b.onDelete = func(context.Context, string) error { return errTest }
+				start(kt)
+				kt.want("r1", StateTerminating, true)
+				kt.b.instance.Append("last\n")
+				kt.end("r1", "failed", time.Now())
+				kt.b.onDelete = nil
+				kt.after(retryDelay + time.Second)
+				kt.check()
+				logs, err := kt.m.GetLogs(kt.Context(), "r1")
+				if err != nil || !strings.Contains(logs, "[runner] first\n[runner] last\n") {
+					t.Errorf("Expected the whole output, got %q, %v", logs, err)
+				}
+				kt.wantCalls("delete", 2)
+			})
+		})
+	}
+}
+
+// Providers forget a runner when its job ends, and the result can arrive after a check.
+func TestKept_LateResult(t *testing.T) {
+	useGitea := func(kt *keptTest) {
+		kt.exec("UPDATE runners SET provider = 'gitea'")
+		kt.exec("UPDATE jobs SET provider = 'gitea'")
+		kt.m.gitea = newGiteaProvider(newFakeGitea(&callLog{}), kt.s, kt.m.log)
+	}
+	for _, provider := range []string{"github", "gitea"} {
+		t.Run(provider, func(t *testing.T) {
+			testKept(t, func(t *testing.T, kt *keptTest) {
+				kt.busy("r1", "test-pool", time.Minute)
+				if provider == "gitea" {
+					useGitea(kt)
+				}
+				kt.after(10 * time.Minute)
+				ended := time.Now()
+				kt.after(time.Second)
+				kt.check()
+				kt.want("r1", StateBusy, true)
+				kt.after(time.Minute)
+				kt.check()
+				kt.want("r1", StateBusy, true)
+				if err := kt.m.JobCompleted(kt.Context(), types.JobEvent{Provider: provider, RequestID: 7, RunnerID: 42, RunnerName: "r1", Result: "failed", FinishedAt: ended}); err != nil {
+					t.Fatal(err)
+				}
+				kt.m.wg.Wait()
+				kt.wantUntil("r1", ended.Add(30*time.Minute))
+				kt.wantCalls("delete", 0)
+			})
+		})
+	}
+
+	// Each step is a check after some time. Without a result, the runner is lost at the end
+	type step struct {
+		after time.Duration
+		do    func(kt *keptTest)
+		want  bool // The runner is still busy
+	}
+	unreachable := func(kt *keptTest) { kt.gh.err = errUnreachable }
+	poll := func(kt *keptTest) { kt.m.JobsChecked(time.Now()) }
+	const minute = time.Minute
+	for name, steps := range map[string][]step{
+		"never":            {{0, nil, true}, {minute, nil, true}, {59 * time.Second, nil, true}, {time.Second, nil, false}},
+		"not kept":         {{0, func(kt *keptTest) { kt.keep("") }, false}},
+		"disabled pool":    {{0, func(kt *keptTest) { kt.must(kt.m.poolMgr.Disable("test-pool")) }, false}},
+		"stopped by arvm":  {{0, func(kt *keptTest) { kt.must(kt.s.SetJobStopped("r1", "1h", time.Now())) }, false}},
+		"after a restart":  {{0, nil, true}, {minute, func(kt *keptTest) { kt.restart(kt.gh) }, true}, {minute, nil, true}, {minute, nil, false}},
+		"setting removed":  {{0, nil, true}, {minute, func(kt *keptTest) { kt.keep("") }, false}},
+		"no answer":        {{0, nil, true}, {5 * minute, unreachable, true}, {24 * minute, nil, true}, {minute, nil, false}},
+		"other error":      {{0, nil, true}, {5 * minute, func(kt *keptTest) { kt.gh.err = errGitHub }, true}, {25 * minute, nil, false}},
+		"answers again":    {{0, nil, true}, {5 * minute, unreachable, true}, {minute, func(kt *keptTest) { kt.gh.err = nil }, false}},
+		"never unknown":    {{0, unreachable, true}, {time.Hour, nil, true}},
+		"known in between": {{0, nil, true}, {minute, func(kt *keptTest) { kt.gh.known["r1"] = true }, true}, {time.Hour, func(kt *keptTest) { kt.gh.known["r1"] = false }, true}, {2 * minute, nil, false}},
+		"Gitea, polls":     {{0, useGitea, true}, {minute, poll, true}, {minute, nil, false}},
+		"Gitea, long poll": {{0, func(kt *keptTest) { useGitea(kt); poll(kt) }, true}, {10 * minute, nil, true}, {minute, poll, false}},
+		"Gitea, no polls":  {{0, useGitea, true}, {29 * minute, nil, true}, {minute, nil, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testKept(t, func(t *testing.T, kt *keptTest) {
+				lost := kt.lostRunners()
+				kt.busy("r1", "test-pool", minute)
+				kt.after(10 * minute)
+				for i, s := range steps {
+					kt.after(s.after)
+					if s.do != nil {
+						s.do(kt)
+					}
+					kt.check()
+					if r := kt.m.Get("r1"); (r != nil && r.State == StateBusy) != s.want {
+						t.Fatalf("Expected busy=%v after step %d, got %+v", s.want, i+1, r)
+					}
+				}
+				last := steps[len(steps)-1]
+				if want := name != "stopped by arvm"; !last.want && slices.Equal(*lost, []string{"r1"}) != want {
+					t.Errorf("Expected lost=%v, got %v", want, *lost)
+				}
+			})
+		})
+	}
+	// The rounds end at the first runner without an answer
+	t.Run("outage", func(t *testing.T) {
+		testKept(t, func(t *testing.T, kt *keptTest) {
+			for _, id := range []string{"r1", "r2", "r3"} {
+				kt.busy(id, "test-pool", minute)
+			}
+			kt.after(10 * minute)
+			kt.check()
+			unreachable(kt)
+			kt.after(30 * minute)
+			kt.check()
+			for _, id := range []string{"r1", "r2", "r3"} {
+				if r := kt.m.Get(id); r != nil && r.State == StateBusy {
+					t.Errorf("Expected that waiting for the result of %s ends", id)
+				}
+			}
+		})
+	})
+	t.Run("idle runner", func(t *testing.T) {
+		testKept(t, func(t *testing.T, kt *keptTest) {
+			kt.add("r1", StateIdle, true, time.Hour)
+			kt.check()
+			kt.wantGone("r1")
+		})
 	})
 }

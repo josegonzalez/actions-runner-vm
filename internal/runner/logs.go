@@ -68,9 +68,10 @@ func (o output) from(position int64) (text string, cut bool) {
 
 func (o output) end() int64 { return o.start + int64(len(o.text)) }
 
-// hasOutput reports whether a runner may have been started in its instance.
+// hasOutput reports whether a runner may have been started in its instance, and its output
+// is still read from there.
 func hasOutput(r *store.Runner) bool {
-	return r != nil && r.InstanceID.String != "" && r.GitHubRunnerID.Valid
+	return r != nil && r.InstanceID.String != "" && r.GitHubRunnerID.Valid && !r.OutputFinal
 }
 
 // readOutput reads the output of the Actions runner from its instance, starting
@@ -238,7 +239,7 @@ func (m *Manager) FollowLogs(ctx context.Context, id string, emit func(text stri
 		if err != nil {
 			return err
 		}
-		final := m.hasFinalLogs(r)
+		final := hasFinalLogs(r)
 		logs, err := m.store.ListRunnerLogs(id, lastID)
 		if err != nil {
 			return err

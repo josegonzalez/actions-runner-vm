@@ -1082,12 +1082,16 @@ func TestGetRunnerByProviderID(t *testing.T) {
 		{ID: "gitea-old", Provider: "gitea", CreatedAt: now.Add(-time.Hour)},
 		{ID: "gitea-newest", Provider: "gitea", CreatedAt: now}, // Created at the same time, but added later
 		{ID: "github", CreatedAt: now.Add(-2 * time.Hour)},
+		{ID: "kept", Provider: "gitea", CreatedAt: now},
 	} {
 		r.Name = r.ID
 		if err := s.CreateRunner(r); err != nil {
 			t.Fatal(err)
 		}
 		r.GitHubRunnerID = sql.NullInt64{Int64: 42, Valid: true}
+		if r.ID == "kept" {
+			r.GitHubRunnerID.Int64 = 0
+		}
 		if err := s.UpdateRunner(r); err != nil {
 			t.Fatal(err)
 		}
@@ -1099,8 +1103,10 @@ func TestGetRunnerByProviderID(t *testing.T) {
 			t.Errorf("Expected runner %s of %q, got %+v, %v", want, provider, r, err)
 		}
 	}
-	if r, err := s.GetRunnerByProviderID("gitea", 43); r != nil || err != nil {
-		t.Errorf("Expected no runner, got %+v, %v", r, err)
+	for _, id := range []int64{43, 0} {
+		if r, err := s.GetRunnerByProviderID("gitea", id); r != nil || err != nil {
+			t.Errorf("Expected no runner with the ID %d, got %+v, %v", id, r, err)
+		}
 	}
 }
 
@@ -1485,5 +1491,31 @@ func TestJobEndedAt(t *testing.T) {
 		if got, err := s.CountActiveRunners(""); err != nil || got != 1 {
 			t.Errorf("Expected a %s runner to take a place, got %d, %v", state, got, err)
 		}
+	}
+}
+
+func TestSetOutputFinal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	createOldDatabase(t, path)
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStore(t, s)
+	before, err := s.GetRunner("r1")
+	if err != nil || before.OutputFinal {
+		t.Fatalf("Expected that the output is not final, got %+v, %v", before, err)
+	}
+	if err := s.SetOutputFinal("r1"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.GetRunner("r1"); err != nil || !r.OutputFinal || !r.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Errorf("Expected that only the output is final, got %+v, %v", r, err)
+	}
+	if err := s.UpdateRunner(before); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.GetRunner("r1"); err != nil || !r.OutputFinal {
+		t.Errorf("Expected that updates keep it, got %+v, %v", r, err)
 	}
 }

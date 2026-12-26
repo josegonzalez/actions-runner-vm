@@ -166,13 +166,16 @@ type Manager struct {
 	notConnected map[string]bool
 	// returned is when a backend that did not work was usable again. checkNow starts a
 	// round of checks then.
-	returned map[string]time.Time
-	checkNow chan struct{}
-	endings  map[string]ending // Of runners that are being deleted
-	stopping map[string]bool   // Their job is being stopped at its time limit
-	// keptOutput has the kept runners whose output is being saved, and is true once that
-	// is done.
-	keptOutput map[string]bool
+	returned   map[string]time.Time
+	checkNow   chan struct{}
+	endings    map[string]ending // Of runners that are being deleted
+	stopping   map[string]bool   // Their job is being stopped at its time limit
+	keptOutput map[string]bool   // Kept runners whose output is being saved
+	// unknownSince is when a provider first did not know a busy runner whose result can
+	// still arrive.
+	unknownSince map[string]time.Time
+	// jobsChecked is when the last poll began in which Gitea answered.
+	jobsChecked time.Time
 	// lastAsked is the runner that checkConnections asked about last.
 	lastAsked string
 	// lastFailed has the runner whose request ended the last round of checks
@@ -264,6 +267,7 @@ func NewManager(
 		endings:         make(map[string]ending),
 		stopping:        make(map[string]bool),
 		keptOutput:      make(map[string]bool),
+		unknownSince:    make(map[string]time.Time),
 	}
 	if providers.Gitea != nil {
 		m.gitea = newGiteaProvider(providers.Gitea, s, log)

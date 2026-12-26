@@ -128,7 +128,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 
 - Runners whose setup was interrupted by a restart are deleted at startup. If a runner was already registered, it may have a job, so arvm first asks its provider to remove it.
 - Unfinished [bases](#bases), those that no pool uses, and all but the newest of each kind are deleted at startup, before arvm creates runners. This only happens if a backend has cloning enabled. After a build, the older bases that it replaces are deleted too.
-- Idle and busy runners that their provider no longer knows are deleted. A runner unregisters after its job, so these are done.
+- Idle and busy runners that their provider no longer knows are deleted. A runner unregisters after its job, so these are done. If the pool keeps the machines of failed jobs, arvm [waits for the result](configuration.md#keep-the-machine-of-a-failed-job) of a busy one first.
 - Idle runners that are [not connected](#runners-that-do-not-connect), for example since their host was restarted, are replaced.
 - The job of a busy runner is stopped if it runs longer than the pool's [`max_job_time`](configuration.md#job-time-limit). This also works while GitHub or Gitea cannot be reached, and during a pause.
 - Machines of failed jobs that a pool [keeps](configuration.md#keep-the-machine-of-a-failed-job) are deleted when their time is over. This also works while GitHub or Gitea cannot be reached. After the job, arvm asks GitHub or Gitea once to remove the runner, and again every minute until there is an answer.

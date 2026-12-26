@@ -70,7 +70,7 @@ func TestDeletionSavesOutputOnce(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			m.saveRemains(ctx, r)
+			_ = m.saveRemains(ctx, r)
 			return m.Delete(ctx, "r1")
 		}},
 		{"canceled", StateIdle, func(m *Manager) error {

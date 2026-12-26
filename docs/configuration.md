@@ -391,9 +391,11 @@ pools:
     keep_failed: 30m
 ```
 
-- **Which jobs:** those with the result `failed`. The machines of jobs that were canceled, skipped, abandoned or [stopped by arvm](#job-time-limit) are deleted as usual. So is a machine if arvm missed the message about the end of its job.
+- **Which jobs:** those with the result `failed`. The machines of jobs that were canceled, skipped, abandoned or [stopped by arvm](#job-time-limit) are deleted as usual. So is a machine if arvm does not learn how its job ended.
+- **While the result is missing:** GitHub and Gitea forget a runner when its job ends, and arvm can notice that before it gets the result. If the pool has `keep_failed`, arvm then keeps the machine of a busy runner for at least 2 minutes, on Gitea also until it has asked for the jobs once more. It takes longer while they do not answer, but never longer than `keep_failed`. Without `failed` by then, it deletes the machine.
 - **One for each pool:** the first machine stays. While a pool keeps one, arvm deletes the machines of other failed jobs.
 - **How long:** the time counts from the end of the job. arvm checks every minute. The machine stays longer while arvm is stopped or cannot reach its host. If arvm is not going to run any more, delete the machine first.
+- **Removed backend:** if the backend is removed from the configuration, the machine stays on its host with what is on its disk, so delete it by hand.
 - **Find it:** the runner has the [state](architecture.md#runner-states) `kept`, and `kept_until` in the [HTTP API](http-api.md) and the [dashboard](dashboard.md) says when it is deleted. `arvmctl runner list --state kept` lists all of them. The log of arvm has the name of the instance, its backend and the command for a shell.
 - **Look into it:** [`arvm shell <id>`](command-reference.md#open-a-shell-in-a-runner) on the host of the server opens a shell as root. An open shell does not make arvm keep the machine longer. The job's files are in `_work` in the runner's directory. The runner does not start again, since GitHub or Gitea has removed it.
 - **Delete it early:** `arvmctl runner delete <id>`, or the dashboard. The next failed job is kept then.

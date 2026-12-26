@@ -118,6 +118,7 @@ type listenerTest struct {
 	events    []string
 	last      types.JobEvent
 	eventErr  error
+	checked   []time.Time // When the polls began after which JobsChecked was called
 	// onConverge may wait
 	onConverge func()
 	// create makes Converge create runners like the real dispatcher
@@ -157,6 +158,8 @@ func (lt *listenerTest) JobGivenBack(runner string, event types.JobEvent, forget
 	}
 	return lt.event(event, what)
 }
+
+func (lt *listenerTest) JobsChecked(began time.Time) { lt.checked = append(lt.checked, began) }
 
 func (lt *listenerTest) event(event types.JobEvent, what string) error {
 	lt.mu.Lock()
@@ -1115,6 +1118,45 @@ func TestListener_ManyJobs(t *testing.T) {
 	})
 }
 
+// The runner manager waits for the result of a job until a whole poll is over.
+func TestListener_JobsChecked(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	lt.runner("r1", "a", 42, "idle")
+	lt.running(7, 42, "r1", "linux")
+	now := time.Now()
+	lt.l.now = func() time.Time { return now }
+	lt.poll()
+	first := now
+	lt.completed(7, 42, "failure")
+	lt.api.onGet = func(context.Context, int64) {
+		if len(lt.checked) != 1 {
+			t.Errorf("Expected no second call before the end of the poll, got %v", lt.checked)
+		}
+		now = now.Add(time.Second)
+	}
+	now = now.Add(time.Minute)
+	second := now
+	lt.poll()
+	lt.wantEvents("7 on 42 started", "7 on 42 completed failed")
+	if !slices.Equal(lt.checked, []time.Time{first, second}) {
+		t.Errorf("Expected calls with the beginning of each poll, got %v", lt.checked)
+	}
+
+	lt.api.listErr = errServer
+	if err := lt.l.poll(t.Context(), t.Context()); err == nil || len(lt.checked) != 2 {
+		t.Errorf("Expected no call after a poll that failed, got %v, %v", lt.checked, err)
+	}
+}
+
+// A kept runner is not registered any more, so its ID is 0 like that of no runner.
+func TestListener_KeptRunner(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	lt.runner("r1", "a", 0, "kept")
+	lt.running(7, 0, "", "linux")
+	lt.poll()
+	lt.wantEvents()
+}
+
 // keepsJobs fails to record that jobs left their runners.
 type keepsJobs struct{ *listenerTest }
 
@@ -1468,6 +1510,8 @@ func (w *world) JobStarted(event types.JobEvent) error {
 	}
 	return nil
 }
+
+func (w *world) JobsChecked(time.Time) {}
 
 func (w *world) JobGivenBack(_ string, event types.JobEvent, _ bool) error {
 	if r, same := w.event(event, "return"); same {

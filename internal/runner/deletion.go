@@ -303,7 +303,7 @@ func (m *Manager) forget(id string) error {
 	delete(m.offline, id)
 	delete(m.notConnected, id)
 	delete(m.endings, id)
-	delete(m.keptOutput, id)
+	delete(m.unknownSince, id)
 	return nil
 }
 
@@ -336,7 +336,7 @@ func (m *Manager) deleteInstance(ctx context.Context, r *store.Runner, slots *de
 			if failed {
 				m.saveConsole(ctx, r)
 			}
-			m.saveRemains(ctx, r)
+			_ = m.saveRemains(ctx, r)
 			return nil
 		}); err != nil {
 			return err

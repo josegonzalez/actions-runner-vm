@@ -5,9 +5,14 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
+
+// resultGrace is how long a busy runner that its provider does not know any more is left
+// alone at least if its pool keeps failed jobs. The result usually arrives within that time.
+const resultGrace = 2 * time.Minute
 
 // jobEnd returns when a job ended, given what its provider says and when the message
 // arrived. The provider's clock can be ahead of the one here.
@@ -22,15 +27,53 @@ func jobEnd(finished, received time.Time) time.Time {
 // pool does not keep it: a pool that is disabled, not in the configuration or without
 // keep_failed keeps none.
 func (m *Manager) keptUntil(r *store.Runner) (time.Time, bool) {
-	p := m.poolMgr.Get(r.PoolID)
-	if p == nil || !p.Enabled || !r.JobEndedAt.Valid {
-		return time.Time{}, false
-	}
-	keep, err := p.Config.KeepFailedTime()
-	if err != nil || keep == 0 {
+	keep := m.keepTime(r.PoolID)
+	if keep == 0 || !r.JobEndedAt.Valid {
 		return time.Time{}, false
 	}
 	return r.JobEndedAt.Time.Add(keep), true
+}
+
+// keepTime returns for how long a pool keeps the instances of failed jobs, or 0.
+func (m *Manager) keepTime(poolID string) time.Duration {
+	p := m.poolMgr.Get(poolID)
+	if p == nil || !p.Enabled {
+		return 0
+	}
+	keep, err := p.Config.KeepFailedTime()
+	if err != nil {
+		return 0
+	}
+	return keep
+}
+
+// JobsChecked notes that arvm has asked Gitea about all jobs that it knows, and when it
+// began to do so.
+func (m *Manager) JobsChecked(began time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.jobsChecked = began
+}
+
+// awaitsResult reports whether the job of a runner that its provider does not know may
+// have failed, so that its pool would keep the instance. The provider forgets the runner
+// when the job ends, and the result can arrive later. answers is false while the provider
+// does not answer. The caller holds the mutex.
+func (m *Manager) awaitsResult(r *store.Runner, answers bool) bool {
+	keep := m.keepTime(r.PoolID)
+	if keep == 0 || r.State != string(StateBusy) || r.JobStoppedAt.Valid {
+		return false
+	}
+	since, ok := m.unknownSince[r.ID]
+	if !ok {
+		since = m.now()
+		m.unknownSince[r.ID] = since
+	}
+	waited := m.now().Sub(since)
+	if waited >= keep {
+		return false // Its time would be over
+	}
+	return !answers || waited < resultGrace || r.Provider == config.ProviderGitea && !m.jobsChecked.After(since)
 }
 
 // isKept reports whether the time of a kept runner is not over.
@@ -102,36 +145,38 @@ func (m *Manager) checkKeptRunner(id string) error {
 	return err
 }
 
-// saveKept saves the output of a kept runner in the background, once in each run of
-// arvm. Someone can change the instance after that. The caller holds the mutex, and is
-// tracked by the wait group or has checked that arvm is not stopping.
+// saveKept saves the output of a kept runner in the background, once. Someone can change
+// the instance after that. The caller holds the mutex, and is tracked by the wait group or
+// has checked that arvm is not stopping.
 func (m *Manager) saveKept(r *store.Runner) {
-	if _, started := m.keptOutput[r.ID]; started {
+	if r.OutputFinal || m.keptOutput[r.ID] {
 		return
 	}
-	m.keptOutput[r.ID] = false
+	m.keptOutput[r.ID] = true
 	ctx, runner := m.ctx, *r
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		m.saveRemains(ctx, &runner)
+		err := m.saveRemains(ctx, &runner)
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if _, ok := m.keptOutput[runner.ID]; ok {
-			m.keptOutput[runner.ID] = true
+		delete(m.keptOutput, runner.ID)
+		if err != nil && ctx.Err() != nil {
+			return // arvm stops, so the next start tries again
+		}
+		if err != nil {
+			m.addLog(runner.ID, logLevelError, "failed to read the runner's output from its instance: "+err.Error())
+		}
+		if err := m.store.SetOutputFinal(runner.ID); err != nil {
+			m.log.Error().Err(err).Str("runner", runner.ID).Msg("Failed to save that the output of a kept runner is final")
 		}
 	}()
 }
 
 // hasFinalLogs reports whether nothing is added to the logs of a runner any more, which
 // is nil if it is gone.
-func (m *Manager) hasFinalLogs(r *store.Runner) bool {
-	if r == nil {
-		return true
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return r.State == string(StateKept) && m.keptOutput[r.ID]
+func hasFinalLogs(r *store.Runner) bool {
+	return r == nil || r.State == string(StateKept) && r.OutputFinal
 }
 
 // staysRegistered reports whether a kept runner may still be registered.
