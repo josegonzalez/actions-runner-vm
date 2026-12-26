@@ -339,7 +339,7 @@ api:
 |---------|---------|-------------|
 | `listen` | `127.0.0.1:8443` | Address and port. Read about [authentication](http-api.md#authentication) before using anything but localhost, and on a Mac also about [jobs that can reach localhost](http-api.md#jobs-on-a-mac). |
 | `allowed_hosts` | None | Host names, besides `localhost`, that [requests without a token](http-api.md#requests-without-a-token) can use to reach arvm over plain HTTP. Give names without a scheme, port, path or `*`, such as `runner-host`. IP addresses always work. |
-| `auth.mode` | `optional`, or `required` on a Mac where [jobs can reach the API](http-api.md#jobs-on-a-mac) | When requests need a token: `none`, `optional` or `required`. Only `required` [protects the API](http-api.md#authentication). It needs a [token](http-api.md#create-the-first-token). |
+| `auth.mode` | `optional`. On a Mac `required`, unless all backends are [isolated Orbstack machines](http-api.md#jobs-on-a-mac) | When requests need a token: `none`, `optional` or `required`. Only `required` [protects the API](http-api.md#authentication). It needs a [token](http-api.md#create-the-first-token). |
 | `tls.enabled` | `false` | Serve HTTPS. Without it, tokens can be read on the network. |
 | `tls.cert_file`, `tls.key_file` | None | Certificate and key, needed when TLS is enabled. |
 | `dashboard.enabled` | `false` | Serve the [web dashboard](dashboard.md) at `/`. It follows `auth.mode` and token scopes like the API. |

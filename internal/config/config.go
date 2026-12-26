@@ -214,7 +214,8 @@ type DashboardConfig struct {
 // AuthConfig contains API authentication settings.
 type AuthConfig struct {
 	// When requests need a token. Only required protects the API. Defaults to
-	// required if jobs on a Mac can reach the API, and to optional otherwise
+	// required on a Mac, unless all backends are isolated Orbstack machines, and to
+	// optional otherwise
 	Mode string `yaml:"mode" toml:"mode" json:"mode" jsonschema:"enum=none,enum=optional,enum=required"`
 }
 

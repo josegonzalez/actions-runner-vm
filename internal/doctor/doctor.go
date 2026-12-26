@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -92,7 +91,6 @@ type Options struct {
 	Euid    func() int                       // The user that runs the checks
 	Free    func(dir string) (uint64, error) // Free bytes for this user
 	Now     func() time.Time
-	Machine *backend.Machine // The system of GOOS is used
 	Lookup  func(name string) (*user.User, error)
 	Owner   func(path string, info fs.FileInfo) (uid int, mode fs.FileMode)
 	Limit   time.Duration // For each check
@@ -302,10 +300,6 @@ func (d *doctor) setDefaults() {
 	}
 	if d.Free == nil {
 		d.Free = freeSpace
-	}
-	if d.Machine == nil {
-		m := backend.ThisMachine()
-		d.Machine = &m
 	}
 	if d.Lookup == nil {
 		d.Lookup = user.Lookup

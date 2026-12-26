@@ -6,14 +6,13 @@ import (
 	"strings"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 )
 
-// apiChecks has a line only if jobs can reach the API and the configuration does
-// not require a token.
+// apiChecks has a line only if jobs may be able to reach the API and the
+// configuration does not require a token.
 func (d *doctor) apiChecks() []check {
-	machine := *d.Machine
-	machine.GOOS = d.GOOS
-	auth := backend.ResolveAuthMode(d.cfg, machine)
+	auth := backend.ResolveAuthMode(d.cfg, d.GOOS)
 	if len(auth.Open) == 0 || !auth.Default && auth.Mode == "required" {
 		return nil
 	}
@@ -24,13 +23,29 @@ func (d *doctor) apiChecks() []check {
 }
 
 func (d *doctor) apiAccess(auth backend.AuthMode) Result {
-	reach := fmt.Sprintf("jobs of %s can reach the API on this Mac", strings.Join(auth.Open, ", "))
+	reach := fmt.Sprintf("jobs of %s may be able to reach the API on this Mac", strings.Join(auth.Open, ", "))
+	command := d.createToken()
 	if auth.Default {
-		return ok("requests need a token, since %s. arvm token create creates one", reach)
+		text := fmt.Sprintf("requests need a token, since %s. To create one as the user that runs the server: ", reach)
+		if command == "" || d.clean(text+command) != text+command {
+			command = "arvm token create --scope admin"
+		}
+		return ok("%s%s", text, command)
 	}
 	fix := "Set api.auth.mode to required"
-	if command := d.command(d.path, "token", "create", "--name", "admin", "--scope", "admin"); command != "" {
+	if command != "" {
 		fix += ". If you have no token yet, create one as the user that runs the server: " + command
 	}
 	return warning(fmt.Sprintf("%s without a token, since api.auth.mode is %s", reach, auth.Mode), fix)
+}
+
+// createToken returns a command that creates an admin token, or nothing if it cannot
+// be printed as it is.
+func (d *doctor) createToken() string {
+	dir, words := shell.CreateToken(d.Program, d.path, d.cfg.Database.Path)
+	command := d.shell(words...)
+	if command == "" || d.clean(dir) != dir {
+		return ""
+	}
+	return shell.In(dir, command)
 }

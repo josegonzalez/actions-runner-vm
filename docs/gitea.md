@@ -15,7 +15,7 @@ arvm asks Gitea for its queued and running jobs, so Gitea never has to reach arv
 
 With the [`orbstack` backend](backends.md#orbstack), set [`isolate_network: "false"`](backends.md#isolated-machines) if Gitea runs on the Mac that runs arvm, also in an Orbstack container or machine. `isolated` can stay on. arvm on the Mac and the runners must both reach `gitea.url`:
 
-- The Mac's address in the local network works for both if Gitea listens on all addresses, and not only on `127.0.0.1`. For a Gitea in an Orbstack container or machine, Orbstack's setting "Expose ports to LAN" must be on too.
+- The Mac's address in the local network works for both if Gitea listens on all addresses, and not only on `127.0.0.1`. For a Gitea in an Orbstack container or machine, Orbstack's setting "Expose ports to LAN" must be on too. A container also has to publish the port, such as with `-p 3000:3000`.
 - For a Gitea in an Orbstack container or machine, `http://<name>.orb.local:3000` works too.
 - `localhost` only works on the Mac, and `host.orb.internal` only in the machines.
 

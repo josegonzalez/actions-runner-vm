@@ -21,7 +21,7 @@ Whoever can use the API can delete runners, stop pools and [pause](command-refer
 | Mode | Requests without a token | Requests with a token |
 |------|--------------------------|-----------------------|
 | `none` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. | Work the same, since the token is ignored. |
-| `optional` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. This is the default, except [on a Mac where jobs can reach the API](#jobs-on-a-mac). | Are limited to the token's scopes, and rejected if it is not valid. |
+| `optional` | Can do everything except manage tokens, if their [origin](#requests-without-a-token) is allowed. This is the default, except [on a Mac](#jobs-on-a-mac) with most backends. | Are limited to the token's scopes, and rejected if it is not valid. |
 | `required` | Are rejected. | Are limited to the token's scopes, and rejected if it is not valid. |
 
 **`optional` does not protect the API.** Anyone who can reach it can leave out the token, and still delete runners, stop pools and pause arvm. Set the mode to `required` if other users, machines or jobs can reach the API.
@@ -30,22 +30,26 @@ Managing tokens needs a token with the `admin` scope in every mode, including `n
 
 ### Jobs on a Mac
 
-**On a Mac, listening on `localhost` does not keep jobs out.** Jobs can reach an API that only listens there if they run in:
+**On a Mac, listening on `localhost` does not keep jobs out.** Programs that run containers and machines there, such as Orbstack, can pass on connections to servers that only listen on the Mac's `localhost`. So on a Mac, the default mode is `required`, unless all backends are of the type `orbstack` with [network isolation](backends.md#isolated-machines), which is on by default. Machines with it cannot connect to the API.
 
-- Containers of a `docker` backend. This does not apply if [`remote`](multiple-hosts.md) is the address of another machine. If Docker's own context or `DOCKER_HOST` selects another machine, arvm cannot tell, and handles the backend like one on the Mac.
-- Machines of an `orbstack` backend with [`isolate_network: "false"` or `isolated: "false"`](backends.md#isolated-machines). Machines with the default settings cannot connect to the API.
+This concerns these backends:
 
-This was tested with Orbstack. arvm handles Docker Desktop and other programs that run containers on a Mac in the same way.
+- `orbstack` with `isolate_network: "false"` or `isolated: "false"`.
+- `docker`, `incus-container`, `incus-vm` and `lxd`, also with a [`remote`](multiple-hosts.md). arvm cannot tell whether that is another machine, or a Linux machine on the same Mac. If it is another machine that cannot reach the Mac's `localhost`, you can set the mode to `optional`.
+
+With containers and machines of Orbstack, this was tested. For other programs, such as Docker Desktop, arvm uses the same rule.
 
 If you configured such a backend, `api.auth.mode` decides what arvm does:
 
 | `api.auth.mode` | Behavior |
 |-----------------|----------|
-| Not set | The mode is `required`. When arvm starts, it logs why, and the command that [creates a token](#create-the-first-token). `arvmctl` and the dashboard need one too. |
-| `none` or `optional` | arvm keeps your setting, so these jobs can use the API without a token. It logs a warning with the names of the backends when it starts. |
+| Not set | The mode is `required`. When arvm starts, it logs why, and the command that [creates a token](#create-the-first-token). `arvmctl`, the dashboard, and programs that read the [metrics](#metrics) need one too. |
+| `none` or `optional` | arvm keeps your setting. If jobs can reach the API, they can use it without a token. arvm logs a warning with the names of the backends when it starts. |
 | `required` | Jobs need a token, like everyone else. |
 
-[`arvm doctor`](command-reference.md#check-the-setup) reports the first two. Without such a backend, and on Linux, the default is `optional`.
+[`arvm doctor`](command-reference.md#check-the-setup) reports the first two. In all other cases, and on Linux, the default is `optional`.
+
+**If arvm itself runs in a Linux machine on a Mac,** it cannot tell. Orbstack passes the ports of such a machine on to the Mac's `localhost`, so jobs may be able to reach the API there too. Set the mode to `required`.
 
 ### Requests without a token
 

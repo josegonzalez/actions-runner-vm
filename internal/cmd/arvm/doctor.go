@@ -37,10 +37,6 @@ func init() {
 }
 
 func runDoctor(cmd *cobra.Command, args []string) error {
-	program, err := os.Executable()
-	if err != nil {
-		program = "arvm"
-	}
 	// The checks delete their temporary files when they are stopped. A second signal
 	// ends the program at once
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
@@ -57,7 +53,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		},
 		Printable: printable,
 		Out:       cmd.OutOrStdout(),
-		Program:   program,
+		Program:   program(),
 		GOOS:      runtime.GOOS,
 	})
 	cmd.SilenceUsage = true

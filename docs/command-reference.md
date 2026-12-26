@@ -74,7 +74,7 @@ Run it as the user that runs the server and with the same `PATH`, since the chec
 - It does not look at access control lists. If you use them, check who can change the paths in a command before you run it with `sudo`.
 - With a `gitea` section, it lists the runners of `gitea.scope` with the token. It cannot tell whether the token may also create runners.
 - If arvm is [paused](#pause), or a [pool](#pools) was disabled with `arvmctl`, it shows a `warning`.
-- On a Mac where [jobs can reach the API](http-api.md#jobs-on-a-mac), a line `API access` names their backends. It is a `warning` if `api.auth.mode` lets them use the API without a token.
+- On a Mac where [jobs may be able to reach the API](http-api.md#jobs-on-a-mac), a line `API access` names their backends. It is a `warning` if `api.auth.mode` lets them use the API without a token.
 - Each check takes at most 10 seconds, and is a problem after that.
 - A port for the API that is in use is not reported, since that is normal while the server runs. Neither is a database that a running server has locked.
 
@@ -132,7 +132,7 @@ Run both commands as the user that runs the server. Root must not run them on th
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--server`, `-s` | `ARVM_SERVER`, or `http://localhost:8443` | Address of the server. Use `https://` if [TLS](configuration.md#api) is enabled. |
-| `--token`, `-t` | `ARVM_TOKEN`, or none | [Token](http-api.md#authentication) to send to the server. Needed when `api.auth.mode` is `required`, which is the default [on a Mac where jobs can reach the API](http-api.md#jobs-on-a-mac), and to manage tokens. In `optional` mode, also needed over plain HTTP at a name that is [not in `api.allowed_hosts`](http-api.md#requests-without-a-token), other than `localhost`. |
+| `--token`, `-t` | `ARVM_TOKEN`, or none | [Token](http-api.md#authentication) to send to the server. Needed when `api.auth.mode` is `required`, which is the default [on a Mac with most backends](http-api.md#jobs-on-a-mac), and to manage tokens. In `optional` mode, also needed over plain HTTP at a name that is [not in `api.allowed_hosts`](http-api.md#requests-without-a-token), other than `localhost`. |
 | `--version`, `-v` | | Print the version. `arvmctl version` does the same. |
 | `--help`, `-h` | | Show help for any command. |
 

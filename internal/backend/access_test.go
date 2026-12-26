@@ -8,49 +8,44 @@ import (
 )
 
 func TestResolveAuthMode(t *testing.T) {
-	docker := config.BackendConfig{Name: "d", Type: "docker"}
-	remote := config.BackendConfig{Name: "r", Type: "docker", Remote: "ssh://pi@pi1"}
-	orbstack := func(settings map[string]string) config.BackendConfig {
-		return config.BackendConfig{Name: "o", Type: "orbstack", Settings: settings}
+	isolated := config.BackendConfig{Name: "isolated", Type: "orbstack"}
+	open := []config.BackendConfig{
+		{Name: "docker", Type: "docker"},
+		{Name: "docker-ssh", Type: "docker", Remote: "ssh://pi@pi1"},
+		{Name: "docker-tcp", Type: "docker", Remote: "tcp://192.0.2.1:2375"},
+		{Name: "docker-invalid", Type: "docker", Remote: "tcp://a..:2375"},
+		{Name: "incus-vm", Type: "incus-vm"},
+		{Name: "incus-vm-remote", Type: "incus-vm", Remote: "pi1"},
+		{Name: "incus-container", Type: "incus-container"},
+		{Name: "incus-container-remote", Type: "incus-container", Remote: "pi1"},
+		{Name: "lxd", Type: "lxd"},
+		{Name: "lxd-remote", Type: "lxd", Remote: "pi1"},
+		{Name: "open-network", Type: "orbstack", Settings: map[string]string{"isolate_network": "false"}},
+		{Name: "not-isolated", Type: "orbstack", Settings: map[string]string{"isolated": "false"}},
 	}
-	isolated := orbstack(nil)
-	openNetwork := orbstack(map[string]string{"isolate_network": "false"})
-	notIsolated := orbstack(map[string]string{"isolated": "false"})
-	incus := config.BackendConfig{Name: "i", Type: "incus-vm", Remote: "pi1"}
-	for _, tt := range []struct {
-		name     string
-		goos     string
-		mode     string // Of the configuration
-		backends []config.BackendConfig
-		want     string
-		open     []string
-	}{
-		{"docker", "darwin", "", []config.BackendConfig{docker}, "required", []string{"d"}},
-		{"docker on another machine", "darwin", "", []config.BackendConfig{remote}, "optional", nil},
-		{"orbstack", "darwin", "", []config.BackendConfig{isolated}, "optional", nil},
-		{"orbstack without network isolation", "darwin", "", []config.BackendConfig{openNetwork}, "required", []string{"o"}},
-		{"orbstack without isolation", "darwin", "", []config.BackendConfig{notIsolated}, "required", []string{"o"}},
-		{"several", "darwin", "", []config.BackendConfig{incus, docker, remote, openNetwork}, "required", []string{"d", "o"}},
-		{"incus", "darwin", "", []config.BackendConfig{incus}, "optional", nil},
-		{"none", "darwin", "none", []config.BackendConfig{docker}, "none", []string{"d"}},
-		{"optional", "darwin", "optional", []config.BackendConfig{docker}, "optional", []string{"d"}},
-		{"required", "darwin", "required", []config.BackendConfig{docker}, "required", []string{"d"}},
-		{"linux", "linux", "", []config.BackendConfig{docker, openNetwork, notIsolated}, "optional", nil},
-	} {
-		cfg := &config.Config{Backends: tt.backends}
-		cfg.API.Auth.Mode = tt.mode
-		got := ResolveAuthMode(cfg, Machine{GOOS: tt.goos, Hostname: "mac"})
-		if got.Mode != tt.want || got.Default != (tt.mode == "") || !slices.Equal(got.Open, tt.open) {
-			t.Errorf("%s: expected %s and %v, got %+v", tt.name, tt.want, tt.open, got)
+	check := func(name, goos, mode, want string, wantOpen []string, backends ...config.BackendConfig) {
+		t.Helper()
+		cfg := &config.Config{Backends: backends}
+		cfg.API.Auth.Mode = mode
+		got := ResolveAuthMode(cfg, goos)
+		if got.Mode != want || got.Default != (mode == "") || !slices.Equal(got.Open, wantOpen) {
+			t.Errorf("%s on %s with %q: expected %s and %v, got %+v", name, goos, mode, want, wantOpen, got)
 		}
-		if cfg.API.Auth.Mode != tt.mode {
-			t.Errorf("%s: expected the configuration to be unchanged, got %q", tt.name, cfg.API.Auth.Mode)
+		if cfg.API.Auth.Mode != mode {
+			t.Errorf("%s: expected the configuration to be unchanged, got %q", name, cfg.API.Auth.Mode)
 		}
 	}
-}
-
-func TestThisMachine(t *testing.T) {
-	if m := ThisMachine(); m.GOOS == "" || m.Hostname == "" || len(m.Addrs) == 0 {
-		t.Errorf("Expected a name and addresses, got %+v", m)
+	for _, b := range open {
+		check(b.Name, "darwin", "", "required", []string{b.Name}, b)
+		check(b.Name, "darwin", "", "required", []string{b.Name}, isolated, b)
+		check(b.Name, "linux", "", "optional", nil, b)
+		for _, mode := range []string{"none", "optional", "required"} {
+			check(b.Name, "darwin", mode, mode, []string{b.Name}, b)
+			check(b.Name, "linux", mode, mode, nil, b)
+		}
 	}
+	check("isolated", "darwin", "", "optional", nil, isolated)
+	check("isolated", "darwin", "none", "none", nil, isolated)
+	check("isolated", "linux", "", "optional", nil, isolated)
+	check("several", "darwin", "", "required", []string{"docker", "lxd"}, open[0], isolated, open[8])
 }

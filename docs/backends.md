@@ -346,7 +346,7 @@ Backend settings are strings, so TOML and JSON configuration files need quotes a
 
 **Network isolation does not cover Docker containers** in Orbstack. Runners can connect to them at the containers' own addresses, also if no port is published. So do not run containers that need no login on the same Mac, if jobs should not reach them.
 
-With `isolate_network: "false"` or `isolated: "false"`, jobs can also reach servers that only listen on the Mac's `localhost`, such as arvm's API. Containers of a `docker` backend on a Mac can too. The API then [needs a token by default](http-api.md#jobs-on-a-mac).
+With `isolate_network: "false"` or `isolated: "false"`, jobs can also reach servers that only listen on the Mac's `localhost`, such as arvm's API. Containers of a `docker` backend on a Mac can too. The API [needs a token by default](http-api.md#jobs-on-a-mac) in both cases.
 
 Docker still works inside isolated runners, with [`nested: true`](nested-containers.md).
 

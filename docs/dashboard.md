@@ -34,7 +34,7 @@ The pages work without JavaScript. With it, buttons act without reloading the pa
 
 ## Sign in
 
-The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scopes), as the API does. On a Mac where [jobs can reach the API](http-api.md#jobs-on-a-mac), the default mode is `required`. To sign in, paste an arvm API token on the sign-in page. Create one with [`arvm token create`](http-api.md#create-the-first-token) or `arvmctl token create`.
+The dashboard follows `api.auth.mode` and the token's [scopes](http-api.md#scopes), as the API does. On a Mac, the default mode is `required` [with most backends](http-api.md#jobs-on-a-mac). To sign in, paste an arvm API token on the sign-in page. Create one with [`arvm token create`](http-api.md#create-the-first-token) or `arvmctl token create`.
 
 ![The sign-in page](images/dashboard/signin.png)
 

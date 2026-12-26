@@ -174,7 +174,8 @@ api:
   # Names besides localhost that requests without a token can use over HTTP
   # allowed_hosts: [runner-host]
   # Only required protects the API, also on localhost, which some jobs can reach on
-  # a Mac. The default is required if they can, and optional otherwise
+  # a Mac. The default is optional. On a Mac it is required, unless all backends are
+  # isolated Orbstack machines
   # auth:
   #   mode: required  # none | optional | required
   tls:
