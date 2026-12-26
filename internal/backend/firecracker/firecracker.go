@@ -197,6 +197,9 @@ func (b *Backend) InstanceSettings() []types.InstanceSetting {
 	return []types.InstanceSetting{types.SettingCPUs, types.SettingMemoryMB, types.SettingDiskGB, types.SettingUserData}
 }
 
+// OnThisHost is always true, since the backend has no remote.
+func (b *Backend) OnThisHost(context.Context) bool { return true }
+
 // CreatesLocally reports that all steps of Create run on this host and end with it.
 func (b *Backend) CreatesLocally() bool { return true }
 

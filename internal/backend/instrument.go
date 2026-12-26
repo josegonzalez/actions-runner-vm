@@ -39,6 +39,12 @@ func (b *instrumented) CreatesLocally() bool {
 	return ok && local.CreatesLocally()
 }
 
+// OnThisHost passes on the answer of the backend, if it has one.
+func (b *instrumented) OnThisHost(ctx context.Context) bool {
+	local, ok := b.Backend.(types.LocalInstances)
+	return ok && local.OnThisHost(ctx)
+}
+
 func (b *instrumented) record(operation string, err error) {
 	b.metrics.BackendOperation(b.Name(), operation, err)
 }

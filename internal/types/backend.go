@@ -144,6 +144,13 @@ type LocalCreator interface {
 	CreatesLocally() bool
 }
 
+// LocalInstances is implemented by backends whose instances can run on arvm's own host,
+// where sending them a file does not use the network of the host.
+type LocalInstances interface {
+	// OnThisHost reports whether they do. It is false if that cannot be found out.
+	OnThisHost(ctx context.Context) bool
+}
+
 // Machines that arvm clones runners from have names with these prefixes.
 const (
 	// BasePrefix starts the names of complete bases.

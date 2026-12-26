@@ -75,6 +75,15 @@ During a [pause](command-reference.md#pause), arvm stays connected to GitHub, bu
 
 If a job is canceled while its runner starts, the runner stays idle and takes the next job with the same labels.
 
+### Runner files
+
+If the backend is on arvm's host, arvm [downloads the runner once](backends.md#downloads-of-the-runner) and sends it to each instance.
+
+- The first runner that needs a file starts the download. Others that need the same file wait for it. It goes on if the first runner is deleted, and may take 10 minutes.
+- A file is downloaded under a temporary name and renamed once its checksum is right. An interrupted download is therefore never used.
+- An instance that already has the wanted version gets nothing.
+- An instance that receives a damaged file downloads the runner itself. arvm then checks its own file again before it uses it.
+
 ### Bases
 
 On backends with cloning, runners with the same image and setup share a base. Its name has a hash of everything that it contains, so a changed configuration never uses an old base.

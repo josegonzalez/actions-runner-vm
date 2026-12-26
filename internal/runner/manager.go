@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +82,8 @@ type Options struct {
 	// RunnerChecksums returns the checksums of the builds of an Actions runner version,
 	// see github.Client. If it is nil, downloads are not checked.
 	RunnerChecksums func(ctx context.Context, version string) (map[string]string, error)
+	// DataDir is where downloaded runners are kept. If it is empty, instances download them.
+	DataDir string
 	// JobLogDetails shows a runner's pool and image in the log of its job on GitHub.
 	JobLogDetails bool
 	// LastOldJob is the ID in the database of the last job of an earlier GitHub
@@ -134,6 +137,7 @@ type Manager struct {
 	giteaRunnerVersion string
 	lookUpChecksums    func(ctx context.Context, version string) (map[string]string, error) // Can be nil
 	checksums          checksums
+	downloads          *downloads // Nil if every instance downloads the runner
 	lastOldJob         int64
 	jobLogDetails      bool
 	onFreed            func()
@@ -239,6 +243,7 @@ func NewManager(
 		runnerVersion:      opts.RunnerVersion,
 		giteaRunnerVersion: opts.GiteaRunnerVersion,
 		lookUpChecksums:    opts.RunnerChecksums,
+		downloads:          newDownloads(opts.DataDir),
 		lastOldJob:         opts.LastOldJob,
 		jobLogDetails:      opts.JobLogDetails,
 		onFreed:            opts.OnFreed,
@@ -307,6 +312,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		return err
 	}
 
+	m.cleanDownloads()
 	if len(m.bases.maxAges) > 0 {
 		m.bases.cleanup(ctx)
 	}
@@ -896,6 +902,11 @@ rm -f "$INSTALLER"
 // uncheckedLine is what installScript prints if it installs a download without a check.
 const uncheckedLine = "The download of the Actions runner was not checked, since its checksum is not known"
 
+// keepInputScript keeps the input of an install script for its download, so that no other
+// command reads it.
+const keepInputScript = `if [ "$5" = input ]; then exec 3<&0 </dev/null; fi
+`
+
 // installScript downloads the runner build matching the instance architecture.
 // Its first argument is the runner version. It uses a runner that the image or base
 // already has if it is complete and has exactly that version, and replaces any
@@ -904,11 +915,12 @@ const uncheckedLine = "The download of the Actions runner was not checked, since
 // a runner that does not start is an error. Its third argument is the user that runs the
 // jobs, in whose home the runner is. Without one, that is root. Its fourth argument has the
 // checksum of each build as "x64:<checksum> arm64:<checksum>", and an empty one for a build
-// whose checksum is not known. Without the argument, none is. Errors begin with their
-// reason, and only the output that belongs to it is on stderr.
+// whose checksum is not known. Without the argument, none is. The fifth one is askStep,
+// inputStep or missing. Errors begin with their reason, and only the output that belongs
+// to it is on stderr.
 const installScript = `#!/bin/bash
 set -e
-` + findUserScript + `RUNNER_VERSION="$1"
+` + keepInputScript + findUserScript + `RUNNER_VERSION="$1"
 case "$(uname -m)" in
   x86_64) RUNNER_ARCH=x64 ;;
   aarch64|arm64) RUNNER_ARCH=arm64 ;;
@@ -951,15 +963,21 @@ if [ -n "$WANT_SHA256" ] && ! command -v sha256sum >/dev/null; then
   echo "sha256sum is missing in this image, and arvm checks the download of the Actions runner with it" >&2
   exit 1
 fi
+if [ "$5" = ask ]; then echo "download $RUNNER_ARCH"; exit 0; fi
 RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TARBALL}"
 trap 'rm -f "$RUNNER_TARBALL"' EXIT
 rm -f "$RUNNER_TARBALL"
-curl -fsSL -o "${RUNNER_TARBALL}" "$RUNNER_URL" --proto "=https"
+if [ "$5" = input ]; then
+  cat <&3 >"$RUNNER_TARBALL" || exit 75
+else
+  curl -fsSL -o "${RUNNER_TARBALL}" "$RUNNER_URL" --proto "=https"
+fi
 if [ -n "$WANT_SHA256" ]; then
   GOT_SHA256="$(sha256sum <"$RUNNER_TARBALL")"
   GOT_SHA256="${GOT_SHA256%% *}"
   if [ "$GOT_SHA256" != "$WANT_SHA256" ]; then
     echo "the download of the Actions runner has a wrong checksum: expected $WANT_SHA256, got $GOT_SHA256 for $RUNNER_URL" >&2
+    [ "$5" != input ] || exit 75
     exit 1
   fi
 else
@@ -1026,36 +1044,58 @@ func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID
 	if strict {
 		mode = "strict"
 	}
-	cmd := append([]string{"bash", "-c", sw.install, "install", sw.version}, withUser(mode, user)...)
+	args := [4]string{sw.version, mode}
+	if user != config.RootUser {
+		args[2] = user
+	}
 	if sw.checked {
 		sums, err := m.runnerChecksums(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to look up the checksum of the runner: %w", err)
 		}
-		if sums != "" {
-			if user == config.RootUser {
-				cmd = append(cmd[:5], mode, "")
-			}
-			cmd = append(cmd, sums)
-		}
+		args[3] = sums
 	}
-	return m.runSetup(ctx, b, instanceID, "install script", cmd, logOutput)
+	if done, err := m.installFromHost(ctx, b, instanceID, sw, args, logOutput); done || err != nil {
+		return err
+	}
+	return m.runSetup(ctx, b, instanceID, "install script", installCommand(sw, args, ""), logOutput)
+}
+
+// installCommand returns the command for an install script, without empty arguments at
+// the end.
+func installCommand(sw software, args [4]string, step string) []string {
+	cmd := append([]string{"bash", "-c", sw.install, "install"}, args[:]...)
+	cmd = append(cmd, step)
+	for cmd[len(cmd)-1] == "" {
+		cmd = cmd[:len(cmd)-1]
+	}
+	return cmd
 }
 
 // runSetup runs a script that prepares an instance and passes its output to
 // logOutput.
 func (m *Manager) runSetup(ctx context.Context, b types.Backend, instanceID, name string, cmd []string, logOutput func(output string)) error {
-	result, err := b.Exec(ctx, instanceID, cmd, nil)
+	result, err := m.runScript(ctx, b, instanceID, name, cmd, nil, logOutput)
 	if err != nil {
-		return fmt.Errorf("%s failed: %w", name, err)
+		return err
+	}
+	logOutput(joinOutput(result.Stdout, result.Stderr))
+	return nil
+}
+
+// runScript is like runSetup, but gives the script an input and only passes the output on
+// if it fails. With the error of a script that ended, the result is not nil.
+func (m *Manager) runScript(ctx context.Context, b types.Backend, instanceID, name string, cmd []string, input io.Reader, logOutput func(output string)) (*types.ExecResult, error) {
+	result, err := b.Exec(ctx, instanceID, cmd, input)
+	if err != nil {
+		return nil, fmt.Errorf("%s failed: %w", name, err)
 	}
 	if result.ExitCode != 0 {
 		// The error has the rest of the output
 		logOutput(result.Stdout)
-		return fmt.Errorf("%s failed with exit code %d: %s", name, result.ExitCode, result.Stderr)
+		return result, fmt.Errorf("%s failed with exit code %d: %s", name, result.ExitCode, result.Stderr)
 	}
-	logOutput(joinOutput(result.Stdout, result.Stderr))
-	return nil
+	return result, nil
 }
 
 // runnerLogPath is the file in an instance that has the runner's output, whichever
