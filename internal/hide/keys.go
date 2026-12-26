@@ -13,7 +13,7 @@ const (
 	keyQuote = `\\*["'],?(?:[ \t]*\+)?`
 	keySpace = `(?:[ \t?]|` + keyBreak + `|` + keyColor + `|` + keyQuote + `)*`
 	keyChar  = `(?:[A-Za-z0-9+/=]|\\+/|\\+u00(?:2[bBfF]|3[dD])|%2[bBfF]|%3[dD])`
-	anyLabel = `(?:[A-Za-z0-9 +]|%20|\\+u0020)*`
+	anyLabel = `(?:[A-Za-z0-9 +]|-[A-Za-z0-9]|%20|\\+u0020)*`
 	// keyPrefix is what can stand before each line, such as the time.
 	keyPrefix = `(?:[^\r\n\\]*[ \t])?`
 	keyHeader = `(?:Proc-Type|DEK-Info|Comment|Version|Hash|Charset|MessageID): [^\r\n\\"%]*(?:[\r\n]` + keyPrefix + `)?`
@@ -26,8 +26,8 @@ const (
 )
 
 var (
-	// The spaces of a mark can be encoded. Small letters are only in those of some keys,
-	// such as the static ones of OpenVPN
+	// The spaces of a mark can be encoded. Small letters and hyphens are only in those of
+	// some keys, such as the ones of OpenVPN
 	keyMark = regexp.MustCompile(`-----(BEGIN|END)(?:(?:[A-Z0-9 +]|%20|\\+u0020)+|` + anyLabel + `(?i:key)` + anyLabel + `)-----`)
 	keyWord = regexp.MustCompile(`(?i)key`)
 	// The groups end with the key. A shorter line needs something that ends it

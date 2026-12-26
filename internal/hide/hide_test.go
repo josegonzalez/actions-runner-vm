@@ -198,20 +198,26 @@ func TestSecrets_Keys(t *testing.T) {
 	}
 }
 
-// The marks of OpenVPN have small letters, and its lines are short.
+// The marks of OpenVPN have small letters and hyphens, and its lines are short.
 func TestSecrets_StaticKeys(t *testing.T) {
 	line := strings.Repeat("0a1b2c3d", 4)
-	begin, lines, end := "-----BEGIN OpenVPN Static key V1-----\n", strings.Repeat(line+"\n", 16), "-----END OpenVPN Static key V1-----"
-	for name, key := range map[string]string{
-		"complete": begin + lines + end, "without an end": begin + lines, "without a start": lines + end, "cut in a line": begin + lines[:100],
-		"without spaces": strings.ReplaceAll(begin+lines+end, " ", ""), "encoded spaces": strings.ReplaceAll(begin+lines+end, " ", "%20"),
+	lines := strings.Repeat(line+"\n", 16)
+	for _, label := range []string{
+		"OpenVPN Static key V1", "OpenVPN Static Key V1", "Static Key", "OpenVPN tls-crypt-v2 client key", "OpenVPN tls-crypt-v2 server key",
 	} {
-		for _, text := range []string{
-			"a\n" + key + "\nb", strings.ReplaceAll("a\n"+key+"\nb", "\n", `\n`), strings.ReplaceAll("a\n"+key+"\nb", "\n", "\r\n"),
-			"-----BEGIN LOG-----\n" + key + "\n-----END LOG-----", "-----BEGINNING OF LOG-----\n" + key + "\n-----ENDING-----", "-----BEGIN log-----\n" + key + "\n-----END log-----",
+		begin, end := "-----BEGIN "+label+"-----\n", "-----END "+label+"-----"
+		for name, key := range map[string]string{
+			"complete": begin + lines + end, "without an end": begin + lines, "without a start": lines + end, "cut in a line": begin + lines[:100],
+			"without spaces": strings.ReplaceAll(begin+lines+end, " ", ""), "encoded spaces": strings.ReplaceAll(begin+lines+end, " ", "%20"),
+			"code for spaces": strings.ReplaceAll(begin+lines+end, " ", `\u0020`),
 		} {
-			if got := Secrets(text); strings.Contains(got, line[:8]) {
-				t.Errorf("%s: expected nothing of the key in %q, got %q", name, text, got)
+			for _, text := range []string{
+				"a\n" + key + "\nb", strings.ReplaceAll("a\n"+key+"\nb", "\n", `\n`), strings.ReplaceAll("a\n"+key+"\nb", "\n", "\r\n"),
+				"-----BEGIN LOG-----\n" + key + "\n-----END LOG-----", "-----BEGINNING OF LOG-----\n" + key + "\n-----ENDING-----", "-----BEGIN log-----\n" + key + "\n-----END log-----",
+			} {
+				if got := Secrets(text); strings.Contains(got, line[:8]) {
+					t.Errorf("%s, %s: expected nothing of the key in %q, got %q", label, name, text, got)
+				}
 			}
 		}
 	}
