@@ -52,3 +52,11 @@ func TestReadFile(t *testing.T) {
 		t.Errorf("Expected the contents, got %q, %v", content, err)
 	}
 }
+
+func TestFile(t *testing.T) {
+	for value, want := range map[string]string{"/etc/arvm/server.crt": "a.path (/etc/arvm/server.crt)", "hunter2": "a.path", "/a ghp_0123456789": "a.path"} {
+		if got := File("a.path", value); got != want {
+			t.Errorf("Expected %q, got %q", want, got)
+		}
+	}
+}

@@ -37,6 +37,14 @@ func FileError(setting, value string, err error) error {
 	return fmt.Errorf("cannot use %s: %w", setting, err)
 }
 
+// File names the setting of a file, with its value if IsFile allows that.
+func File(setting, value string) string {
+	if !IsFile(value) {
+		return setting
+	}
+	return setting + " (" + value + ")"
+}
+
 // ReadFile returns the contents of the file of a setting.
 func ReadFile(setting, path string) ([]byte, error) {
 	content, err := os.ReadFile(path)

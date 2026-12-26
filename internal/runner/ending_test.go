@@ -318,25 +318,16 @@ func TestEnding_HiddenContent(t *testing.T) {
 	}
 }
 
-func TestCleanDiag(t *testing.T) {
-	hidden := func(text string) string { return strings.Repeat("*", len(text)) }
-	made := strings.Repeat("MadeUp0", 5)
-	for text, want := range map[string]string{
-		`"run": "curl -H 'token ghp_` + made + `'"`:                 `"run": "curl -H 'token ` + hidden("ghp_"+made) + `'"`,
-		"gho_" + made + " ghu_" + made + ",ghr_" + made:             hidden("gho_"+made) + " " + hidden("ghu_"+made) + "," + hidden("ghr_"+made),
-		"ghs_1_" + made + ".a-b." + made + "\n":                     hidden("ghs_1_"+made+".a-b."+made) + "\n",
-		"github_pat_" + made + "_" + made + ")":                     hidden("github_pat_"+made+"_"+made) + ")",
-		"at the end: ghp_Made":                                      "at the end: ********",
-		"https://x:ghp_" + made + "@github.com/o/r":                 "https://x:" + hidden("ghp_"+made) + "@github.com/o/r",
-		`"url": "https://example.com/a?sig=made%2Fup&se=1", "b": 1`: `"url": "https://example.com/a?` + hidden("sig=made%2Fup&se=1") + `", "b": 1`,
-		"HTTP://example.com?a=1#b next?":                            "HTTP://example.com?***** next?",
-		"https://example.com/a/b what?":                             "https://example.com/a/b what?",
-		"high_score ghp github_path is ok?yes":                      "high_score ghp github_path is ok?yes",
-	} {
-		if got := cleanDiag(text, 0, nil); got != want {
-			t.Errorf("Expected %q for %q, got %q", want, text, got)
-		}
-	}
+// internal/hide has the tests of what looks like a secret.
+func TestEnding_HidesSecrets(t *testing.T) {
+	arvm := "arvm_" + strings.Repeat("0123abcd", 8)
+	et := newEndingTest(t, types.BackendDocker, StateBusy, map[string]string{
+		diagDir + "Runner_1.log": arvm + "\n",
+		diagDir + "Worker_1.log": `{"run": "echo\nghp_` + strings.Repeat("MadeUp0", 5) + `", "url": "https:\/\/bob:made@host\/a?sig=made", "b": 1}` + "\n",
+	})
+	et.check()
+	et.wantEntries(logLevelDiag, "End of the newest Runner_*.log:\n[hidden]\nEnd of the newest Worker_*.log:\n"+
+		`{"run": "echo\n[hidden]", "url": "https:\/\/host\/a", "b": 1}`+"\n")
 }
 
 // Only the end of a log is read, which can start within a token.
@@ -570,4 +561,22 @@ func TestEnding_Gitea(t *testing.T) {
 	et.wantGone("r1")
 	et.wantEntries(logLevelInstance, "1 process was killed for lack of memory.\n")
 	et.wantEntries(logLevelDiag)
+}
+
+// Not every message is about a runner of this arvm.
+func TestSucceeded_UnknownRunner(t *testing.T) {
+	et := newEndingTest(t, types.BackendDocker, StateBusy, nil)
+	if err := et.s.AddRunnerLog("0a1b2c3d", logLevelDiag, "kept", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{config.ProviderGitHub, config.ProviderGitea} {
+		for _, name := range []string{"", "other", "other-0a1b2c3d", "arvm--0a1b2c3d", "arvm-pool-0a1b2c3d-old", "arvm-pool-0a1b2c3d\n"} {
+			if err := et.m.JobCompleted(context.Background(), types.JobEvent{Provider: provider, RequestID: 5, RunnerName: name, Result: "succeeded"}); err != nil {
+				t.Errorf("Expected no error for %q at %s, got %v", name, provider, err)
+			}
+		}
+	}
+	if logs, err := et.s.ListRunnerLogs("0a1b2c3d", 0); err != nil || len(logs) != 1 {
+		t.Errorf("Expected the logs to be kept, got %v, %v", logs, err)
+	}
 }
