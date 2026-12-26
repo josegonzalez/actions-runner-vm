@@ -101,6 +101,15 @@ make test-integration INTEGRATION_BACKENDS=gitea
 
 The test publishes Gitea on a free port of the gateway of Docker's default bridge, so that the instances reach it at the same address as arvm. It removes the containers `arvm-it-server` and `arvm-it-gitea-*` at the start and at the end.
 
+### Registry mirror
+
+This test runs in the `docker-sysbox` job too. It needs Sysbox and the internet, and starts a [registry mirror](nested-containers.md#registry-mirror) and an instance as containers:
+
+```bash
+ARVM_IT_DOCKER_IMAGE=nestybox/ubuntu-jammy-systemd-docker \
+make test-integration INTEGRATION_BACKENDS=user
+```
+
 ### The user that runs jobs
 
 This test runs the scripts that prepare an instance in containers, since they need root and real users. Some of the containers install packages, so it needs the internet:

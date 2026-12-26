@@ -666,6 +666,8 @@ func instanceSpec(name string, p config.PoolConfig) types.InstanceSpec {
 		SetupScript: p.Instance.SetupScript,
 		User:        p.Instance.User,
 		Nested:      p.Instance.Nested,
+
+		DockerMirror: p.Instance.DockerMirror,
 	}
 }
 
@@ -789,7 +791,7 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 // clone, and runs the setup script of its pool. limit adds the time limit to an error.
 func (m *Manager) prepareInstance(ctx context.Context, b types.Backend, instanceID, id string, sw software, cfg config.InstanceConfig, limit func(error) error) error {
 	logOutput := func(output string) { m.addLog(id, logLevelSetup, output) }
-	if err := m.installRunner(ctx, b, instanceID, sw, cfg.User, cfg.Nested, false, logOutput); err != nil {
+	if err := m.installRunner(ctx, b, instanceID, sw, cfg.User, cfg.DockerMirror, cfg.Nested, false, logOutput); err != nil {
 		return fmt.Errorf("failed to install runner: %w", limit(err))
 	}
 	// Docker may still be starting. Containers have waited for it already if their
@@ -971,8 +973,17 @@ fi
 
 // installRunner installs what a runner needs in an instance. logOutput gets the
 // output of each script. strict is for bases, whose clones would all lack the
-// packages that could not be installed.
-func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, sw software, user string, nested, strict bool, logOutput func(output string)) error {
+// packages that could not be installed. mirror is the registry mirror for Docker, if any.
+func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, sw software, user, mirror string, nested, strict bool, logOutput func(output string)) error {
+	// Docker reads the mirror when it starts
+	hasMirror := false
+	if mirror != "" {
+		var err error
+		if hasMirror, err = m.setDockerMirror(ctx, b, instanceID, mirror, nested, logOutput); err != nil {
+			return err
+		}
+	}
+
 	// Install Docker for nested containers
 	if nested {
 		cmd := []string{"bash", "-c", dockerInstallScript}
@@ -981,6 +992,11 @@ func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID
 			cmd = append(cmd, "docker", user)
 		}
 		if err := m.runSetup(ctx, b, instanceID, "docker install script", cmd, logOutput); err != nil {
+			return err
+		}
+	}
+	if hasMirror {
+		if err := m.applyDockerMirror(ctx, b, instanceID, mirror, strict, logOutput); err != nil {
 			return err
 		}
 	}

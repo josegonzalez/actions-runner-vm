@@ -229,3 +229,22 @@ func (c *Config) validatePoolProvider(p PoolConfig) error {
 	}
 	return nil
 }
+
+// validateDockerMirror checks an address as Docker does. The error does not contain it,
+// since it could have credentials.
+func validateDockerMirror(mirror string) error {
+	if mirror == "" {
+		return nil
+	}
+	u, err := url.Parse(mirror)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return errors.New("must have an instance.docker_mirror such as http://192.168.1.20:5000")
+	}
+	if u.User != nil {
+		return errors.New("must have an instance.docker_mirror without credentials")
+	}
+	if strings.ContainsAny(mirror, "?#") {
+		return errors.New("must have an instance.docker_mirror without a query or fragment")
+	}
+	return nil
+}
