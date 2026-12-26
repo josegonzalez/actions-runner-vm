@@ -101,7 +101,7 @@ func TestUser_WithoutCloning(t *testing.T) {
 		}{
 			// The same as before there was a choice
 			{"root", config.RootUser, true, testSetup, []string{"docker", "install,9.9.9", "setup", "start"}},
-			{"runner", "runner", true, testSetup, []string{"docker", "user,runner,nested", "install,9.9.9,,runner", "setup", "owner,runner," + dir, "start,,runner"}},
+			{"runner", "runner", true, testSetup, []string{"docker,runner", "user,runner,nested", "install,9.9.9,,runner", "setup", "owner,runner," + dir, "start,,runner"}},
 			{"neither Docker nor a script", "ubuntu", false, "", []string{"user,ubuntu", "install,9.9.9,,ubuntu", "owner,ubuntu," + dir, "start,,ubuntu"}},
 		} {
 			t.Run(provider+" "+tc.name, func(t *testing.T) {

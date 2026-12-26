@@ -850,6 +850,7 @@ func (m *Manager) discardRegistration(ctx context.Context, id, name, provider st
 const dockerInstallScript = `#!/bin/bash
 set -e
 if command -v docker >/dev/null 2>&1; then exit 0; fi
+` + requireRootScript + `if [ -n "$1" ]; then require_root; fi
 INSTALLER="$(mktemp)"
 curl -fsSL -o "$INSTALLER" https://get.docker.com
 sh "$INSTALLER"
@@ -917,7 +918,12 @@ fi
 func (m *Manager) installRunner(ctx context.Context, b types.Backend, instanceID string, sw software, user string, nested, strict bool, logOutput func(output string)) error {
 	// Install Docker for nested containers
 	if nested {
-		if err := m.runSetup(ctx, b, instanceID, "docker install script", []string{"bash", "-c", dockerInstallScript}, logOutput); err != nil {
+		cmd := []string{"bash", "-c", dockerInstallScript}
+		if user != config.RootUser {
+			// Otherwise the installer can fail first, with a reason that is less clear
+			cmd = append(cmd, "docker", user)
+		}
+		if err := m.runSetup(ctx, b, instanceID, "docker install script", cmd, logOutput); err != nil {
 			return err
 		}
 	}
@@ -994,9 +1000,7 @@ if [ -n "$1" ]; then
   { rm -f .setup_info && printf '%s\n' "$1" >.setup_info || rm -f .setup_info; } 2>/dev/null || true
   [ -z "$ARVM_USER" ] || [ ! -e .setup_info ] || chown "$ARVM_OWNER" .setup_info
 fi
-` + environmentScript + `if [ -z "$ARVM_TOOL_CACHE" ] && [ ! -e _work/_tool ] &&
-  ! grep -qE '^(RUNNER_TOOL_CACHE|RUNNER_TOOLSDIRECTORY|AGENT_TOOLSDIRECTORY)=' .env 2>/dev/null &&
-  make_tool_cache; then
+` + environmentScript + ownToolCacheScript + `if [ -z "$ARVM_TOOL_CACHE" ] && ! own_tool_cache && make_tool_cache; then
   ARVM_VARIABLES+=(RUNNER_TOOL_CACHE=/opt/hostedtoolcache)
 fi
 nohup "${ARVM_RUN[@]}" env "${ARVM_VARIABLES[@]}" ./run.sh >"$RUNNER_LOG" 2>&1 </dev/null &

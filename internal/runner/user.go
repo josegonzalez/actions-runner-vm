@@ -44,6 +44,14 @@ if [ -n "$2" ]; then
 fi
 `
 
+// requireRootScript is a part of the scripts that run first in an instance.
+const requireRootScript = `require_root() {
+  [ "$(id -u)" != 0 ] || return 0
+  echo "commands in the instance run as $(id -un) and not as root. Remove the USER line of its image" >&2
+  exit 1
+}
+`
+
 // userScript prepares the user that runs jobs, which is its first argument, after Docker
 // is installed. It changes nothing for a user that the image needs itself. If the second
 // argument is "nested", jobs must be able to use Docker. Only the reason of an error is on
@@ -51,11 +59,8 @@ fi
 const userScript = `#!/bin/bash
 set -e
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
-` + findUserScript + `
-if [ "$(id -u)" != 0 ]; then
-  echo "commands in the instance run as $(id -un) and not as root. Remove the USER line of its image" >&2
-  exit 1
-fi
+` + findUserScript + requireRootScript + `
+require_root
 if ! find_user "$1"; then
   NEXT=1001
   while getent passwd "$NEXT" >/dev/null; do NEXT=$((NEXT + 1)); done
@@ -121,14 +126,22 @@ fi
 // file system, and does not touch files that have the right owner, since that would copy
 // them. Files of root in the home are from an image or a setup script. The second argument
 // is the runner's directory in the home. A link in place of a directory can point to
-// anything, so its target must already be the user's.
+// anything, so its target must already be the user's. In the target of the runner's
+// directory, the user only gets what changed since userScript wrote its file for sudo,
+// which is what arvm and the setup script wrote. The rest can belong to something else.
 const ownerScript = `#!/bin/bash
 set -e
 ` + findUserScript + `
 find_user "$1"
+` + environmentScript + ownToolCacheScript + `
 # The setup script can have installed Docker
 if getent group docker >/dev/null; then usermod -aG docker "$1"; fi
-find "$ARVM_HOME/$2" -xdev ! -uid "$ARVM_UID" -exec chown -h "$ARVM_OWNER" {} +
+DIR="$ARVM_HOME/$2"
+if [ ! -L "$DIR" ]; then
+  find "$DIR" -xdev ! -uid "$ARVM_UID" -exec chown -h "$ARVM_OWNER" {} +
+elif [ "$(stat -L -c %u "$DIR")" = "$ARVM_UID" ]; then
+  find "$DIR/" -xdev ! -uid "$ARVM_UID" -cnewer /etc/sudoers.d/arvm -exec chown -h "$ARVM_OWNER" {} +
+fi
 for DIR in "$ARVM_HOME" /opt/hostedtoolcache; do
   [ ! -d "$DIR" ] || find "$DIR" -xdev -uid 0 -exec chown -h "$ARVM_OWNER" {} +
 done
@@ -136,7 +149,14 @@ if ! OUTPUT="$("${ARVM_RUN[@]}" sudo -n true 2>&1 </dev/null)"; then
   echo "sudo does not work without a password for $1: $OUTPUT" >&2
   exit 1
 fi
-for DIR in "$ARVM_HOME" "$ARVM_HOME/$2" /opt/hostedtoolcache; do
+# Jobs can also use a tool cache in which they cannot write, if the image chooses it
+CHECKED=("$ARVM_HOME" "$ARVM_HOME/$2")
+cd "$ARVM_HOME/$2"
+case "${ARVM_TOOL_CACHE%/}" in
+  /opt/hostedtoolcache) CHECKED+=(/opt/hostedtoolcache) ;;
+  "") [ "$2" = actions-runner ] && own_tool_cache || CHECKED+=(/opt/hostedtoolcache) ;;
+esac
+for DIR in "${CHECKED[@]}"; do
   if [ ! -d "$DIR" ] || "${ARVM_RUN[@]}" test -w "$DIR" -a -x "$DIR"; then continue; fi
   LINK=
   if [ -L "$DIR" ]; then LINK=", a link to $(readlink -f "$DIR")"; fi
