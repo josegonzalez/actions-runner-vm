@@ -131,7 +131,9 @@ func TestNew_GitHubServerChange(t *testing.T) {
 	giteaRunner := aRunner("r1", "busy")
 	giteaRunner.Provider = config.ProviderGitea
 
-	// start is a start with an address. The runners are added after it.
+	const onlyGitea = "gitea"
+
+	// start is a start with an address, or with no github section if that is onlyGitea. The runners are added after it.
 	type start struct {
 		api      string
 		fails    string // Why the start fails after the check, if it does
@@ -177,6 +179,8 @@ func TestNew_GitHubServerChange(t *testing.T) {
 		{name: "terminating without an instance", starts: []start{add(terminatingWithoutInstance), allowed}},
 		{name: "failed with an instance", starts: []start{add(aRunner("r1", "failed")), refused(one)}},
 		{name: "a runner of Gitea", starts: []start{add(giteaRunner), allowed}},
+		{name: "only Gitea in between", starts: []start{add(aRunner("r1", "busy")), {api: onlyGitea, stored: "github.com"}, refused(one)}},
+		{name: "only Gitea first", starts: []start{{api: onlyGitea}, add(aRunner("r1", "busy")), refused(one)}},
 		{name: "other key", starts: []start{add(aRunner("r1", "busy")), {api: serverA, otherKey: true, stored: "github.com"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -196,6 +200,11 @@ func TestNew_GitHubServerChange(t *testing.T) {
 			for i, st := range tt.starts {
 				cfg := *valid.cfg
 				cfg.Database.Path, cfg.GitHub.APIURL = path, st.api
+				if st.api == onlyGitea {
+					cfg.GitHub = config.GitHubConfig{}
+					cfg.Gitea = testGitea()
+					cfg.Pools = []config.PoolConfig{{Name: "p1", Provider: config.ProviderGitea, Backend: "d1", Labels: []string{"linux"}, MaxRunners: 5, Ephemeral: true}}
+				}
 				if st.otherKey {
 					cfg.GitHub.PrivateKey = other.cfg.GitHub.PrivateKey
 				}

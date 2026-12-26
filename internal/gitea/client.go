@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 	"github.com/josegonzalez/actions-runner-vm/pkg/version"
 )
@@ -97,8 +98,8 @@ func (r Runner) Online() bool {
 	return r.Status == "online"
 }
 
-// NewClient creates a client for the server and scope in cfg.
-func NewClient(cfg config.GiteaConfig) (*Client, error) {
+// NewClient creates a client for the server and scope in cfg. m counts its requests.
+func NewClient(cfg config.GiteaConfig, m *metrics.Metrics) (*Client, error) {
 	// The error does not contain the URL, since it could have credentials
 	u, err := url.Parse(cfg.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
@@ -131,7 +132,7 @@ func NewClient(cfg config.GiteaConfig) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true
 	return &Client{
-		http:        &http.Client{Transport: transport, CheckRedirect: checkRedirect},
+		http:        &http.Client{Transport: &instrumentedTransport{next: transport, metrics: m}, CheckRedirect: checkRedirect},
 		baseURL:     strings.TrimRight(cfg.URL, "/"),
 		token:       token,
 		scopePath:   path,

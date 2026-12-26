@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -98,7 +99,7 @@ func testConfig(address string) config.GiteaConfig {
 
 func testClient(t *testing.T, address string) *Client {
 	t.Helper()
-	c, err := NewClient(testConfig(address))
+	c, err := NewClient(testConfig(address), metrics.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestNewClientToken(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := testConfig("http://gitea.example.com")
 			cfg.Token, cfg.TokenPath = tt.token, tt.path
-			c, err := NewClient(cfg)
+			c, err := NewClient(cfg, metrics.New())
 			if tt.want == "" {
 				if err == nil {
 					t.Fatal("Expected an error")
@@ -168,7 +169,7 @@ func TestNewClientInvalid(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := testConfig("http://gitea.example.com")
 			change(&cfg)
-			_, err := NewClient(cfg)
+			_, err := NewClient(cfg, metrics.New())
 			if err == nil {
 				t.Fatal("Expected an error")
 			}
@@ -203,7 +204,7 @@ func TestScopes(t *testing.T) {
 			})
 			cfg := testConfig(f.URL)
 			cfg.Scope = tt.scope
-			c, err := NewClient(cfg)
+			c, err := NewClient(cfg, metrics.New())
 			if err != nil {
 				t.Fatal(err)
 			}

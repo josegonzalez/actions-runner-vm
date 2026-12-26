@@ -132,7 +132,7 @@ func (r recordingListener) Start(ctx context.Context) error {
 func (r recordingListener) Stop() { r.listenerStopped.Add(1) }
 
 func (r *recorder) use(srv *Server) {
-	srv.backends, srv.runnerMgr, srv.listener = recordingBackends{r}, recordingRunners{r}, recordingListener{r}
+	srv.backends, srv.runnerMgr, srv.listeners = recordingBackends{r}, recordingRunners{r}, []jobListener{recordingListener{r}}
 }
 
 // run calls Run and fails the test if it does not return in time.

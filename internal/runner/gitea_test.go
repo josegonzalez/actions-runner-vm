@@ -13,6 +13,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
 	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -1279,7 +1280,7 @@ func TestMovedPool(t *testing.T) {
 // Requests of the real client and its errors must fit what the manager does.
 func TestGitea_ClientFits(t *testing.T) {
 	var _ GiteaClient = (*gitea.Client)(nil)
-	c, err := gitea.NewClient(config.GiteaConfig{URL: "http://127.0.0.1:1", Token: "t", Scope: config.ScopeConfig{Type: "instance"}})
+	c, err := gitea.NewClient(config.GiteaConfig{URL: "http://127.0.0.1:1", Token: "t", Scope: config.ScopeConfig{Type: "instance"}}, metrics.New())
 	if err != nil {
 		t.Fatal(err)
 	}

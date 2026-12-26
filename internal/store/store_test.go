@@ -1292,6 +1292,31 @@ func TestRunnersForJobs(t *testing.T) {
 	}
 }
 
+func TestDeleteJob(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	// The same ID at the providers
+	first := &Job{Provider: "gitea", GitHubJobID: 1, PoolID: "p", Status: "in_progress", QueuedAt: time.Now()}
+	second := &Job{Provider: "github", GitHubJobID: 1, PoolID: "p", Status: "in_progress", QueuedAt: time.Now()}
+	for _, job := range []*Job{first, second} {
+		if err := s.CreateJob(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // It does not have to exist
+		if err := s.DeleteJob(first.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	jobs, err := s.ListJobs(time.Time{}, "")
+	if err != nil || len(jobs) != 1 || jobs[0].ID != second.ID {
+		t.Errorf("Expected only the job of GitHub, got %v and %v", jobs, err)
+	}
+}
+
 func TestJobLookups(t *testing.T) {
 	s, err := New(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

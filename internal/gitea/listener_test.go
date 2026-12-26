@@ -35,8 +35,10 @@ type fakeAPI struct {
 	busy    bool
 	getErrs map[int64]error
 	gets    []int64
-	lists   int
-	listErr error
+	// runnerGets is how often a runner was asked for
+	runnerGets int
+	lists      int
+	listErr    error
 	// onGet can wait
 	onGet func(ctx context.Context, id int64)
 	// onList can change a list or wait
@@ -89,6 +91,7 @@ func (f *fakeAPI) GetJob(ctx context.Context, repository string, id int64) (*Job
 func (f *fakeAPI) GetRunner(_ context.Context, id int64) (*Runner, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.runnerGets++
 	return &Runner{ID: id, Busy: f.busy}, nil
 }
 
@@ -857,6 +860,49 @@ func TestListener_Loops(t *testing.T) {
 			t.Errorf("Expected the wait to start again, got %d requests", n-before)
 		}
 	})
+	// failOnce lets the second poll fail after a first one that works
+	failOnce := func(lt *listenerTest) {
+		lists := 0
+		lt.api.onList = func(_ context.Context, _ string, list *JobList) {
+			if lists++; lists == 2 {
+				lt.api.mu.Lock()
+				defer lt.api.mu.Unlock()
+				lt.api.listErr = errServer
+			}
+		}
+	}
+	for name, tt := range map[string]struct{ interval, retry time.Duration }{
+		"long interval":    {10 * time.Minute, 10 * time.Second},
+		"default interval": {10 * time.Second, 10 * time.Second},
+		"short interval":   {time.Second, 5 * time.Second},
+	} {
+		run(t, "one failure with a "+name, func(t *testing.T, lt *listenerTest, lists func() int) {
+			lt.l.interval = tt.interval
+			failOnce(lt)
+			_ = lt.l.Start(t.Context())
+			defer lt.l.Stop()
+			time.Sleep(tt.interval) // The second poll fails
+			lists()
+			failedAt := time.Now()
+			if since := failedAt.Sub(lt.l.LastResponse()); since != tt.interval {
+				t.Fatalf("Expected the last answer %s ago, got %s", tt.interval, since)
+			}
+			lt.api.mu.Lock()
+			lt.api.listErr = nil
+			lt.queued(1, "linux")
+			lt.api.mu.Unlock()
+			time.Sleep(tt.retry - time.Millisecond)
+			if lists(); lt.l.LastResponse().After(failedAt) {
+				t.Errorf("Expected no request before %s", tt.retry)
+			}
+			time.Sleep(time.Millisecond)
+			lists()
+			if since := time.Since(lt.l.LastResponse()); since != 0 {
+				t.Errorf("Expected an answer %s after the failure, the last one is %s ago", tt.retry, since)
+			}
+			lt.wantDemand(demands{"linux": {Assigned: 1}})
+		})
+	}
 	run(t, "wake", func(t *testing.T, lt *listenerTest, lists func() int) {
 		lt.l.interval, lt.l.convergeInterval = time.Hour, time.Hour
 		_ = lt.l.Start(t.Context())
@@ -1407,5 +1453,147 @@ func TestListener_Random(t *testing.T) {
 			t.Errorf("Seed %d: a job was overtaken by %d newer ones", seed, most)
 		}
 		t.Logf("Seed %d: %d jobs, %d runners, overtaken by at most %d", seed, len(lt.api.jobs), len(w.created), most)
+	}
+}
+
+// arvm can have no record of the runners any more, for example after it was stopped for
+// long. Jobs of a repository that is gone must then not use up the requests of each poll.
+func TestListener_RepositoryAndRunnersGone(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	const gone = 3 * maxLookups
+	var want []string
+	for id := range int64(gone) {
+		lt.storeJob(id+1, fmt.Sprintf("r%d", id+1))
+		lt.api.getErrs[id+1] = ErrRepositoryNotFound
+		want = append(want, fmt.Sprintf("%d on 0 completed", id+1))
+	}
+	// Its runner is still known, so the job can still run
+	lt.runner("r900", "a", 90, "busy")
+	lt.storeJob(900, "r900")
+	lt.api.getErrs[900] = ErrRepositoryNotFound
+	lt.api.busy = true
+	// A job of another repository that ended while arvm was stopped
+	lt.runner("r1000", "a", 100, "busy")
+	job := &store.Job{Provider: config.ProviderGitea, GitHubJobID: 1000, PoolID: "a", Status: "in_progress", QueuedAt: time.Now()}
+	job.Repository.String, job.Repository.Valid = "o/other", true
+	job.RunnerID.String, job.RunnerID.Valid = "r1000", true
+	if err := lt.store.CreateJob(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := lt.store.UpdateJob(job); err != nil {
+		t.Fatal(err)
+	}
+	lt.api.jobs[1000] = Job{ID: 1000, Status: JobCompleted, Conclusion: "success", Repository: "o/other", RunnerID: 100}
+
+	// Until the end can be recorded, the jobs stay
+	lt.eventErr = errServer
+	lt.poll()
+	if n := len(lt.l.tracked); n != gone+2 {
+		t.Errorf("Expected all %d jobs to be tracked, got %d", gone+2, n)
+	}
+	lt.eventErr = nil
+
+	lt.later(time.Second)
+	lt.poll()
+	slices.Sort(lt.events)
+	want = append(want, "1000 on 100 completed succeeded")
+	slices.Sort(want)
+	lt.wantEvents(want...)
+	if len(lt.l.tracked) != 1 || lt.l.tracked[900] == nil {
+		t.Errorf("Expected only the job of the known runner to be tracked, got %d jobs", len(lt.l.tracked))
+	}
+	lt.wantLogged("Completed jobs without a result", 1)
+	lt.wantLogged(`"jobs":300`, 1)
+	if n := len(lt.api.gets); n > maxLookups+5 {
+		t.Errorf("Expected few requests after the first poll, got %d", n)
+	}
+}
+
+// A busy runner does not take the next job, so it must not count as free when one place
+// is left.
+func TestListener_PlacesWithBusyRunner(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "a"), giteaPool("z", "z"))
+	c := &creator{lt: lt, next: 10}
+	lt.useDispatcher(2, c)
+	lt.runner("r1", "z", 1, "busy")
+	lt.running(1, 1, "r1", "z")
+	for i, label := range []string{"z", "a", "a"} {
+		lt.queued(int64(i+2), label)
+	}
+	lt.poll()
+	if !slices.Equal(c.created, []string{"z"}) {
+		t.Errorf("Expected the last place for the oldest waiting job, which is for z, got %q", c.created)
+	}
+}
+
+func TestListener_ForgetsOldestFirst(t *testing.T) {
+	const batch, excess = 6000, 2*6000 - maxMissing
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	lt.api.onGet = func(_ context.Context, id int64) {
+		lt.api.mu.Lock()
+		defer lt.api.mu.Unlock()
+		lt.api.getErrs[id] = errServer
+	}
+	// The first jobs to leave have the higher IDs
+	for _, first := range []int64{10001, 1} {
+		for id := range int64(batch) {
+			lt.queued(first+id, "linux")
+		}
+		lt.poll()
+		lt.later(10 * time.Second)
+		clear(lt.api.jobs)
+	}
+	lt.poll()
+	kept := map[bool]int{} // By whether the job left first
+	for id := range lt.l.tracked {
+		kept[id > 10000]++
+	}
+	if kept[true] != batch-excess || kept[false] != batch {
+		t.Errorf("Expected %d of the jobs that left first and %d others, got %d and %d", batch-excess, batch, kept[true], kept[false])
+	}
+}
+
+// The job that waits the longest for an answer comes first, whether arvm asked for it or
+// had no request left.
+func TestListener_LookupOrder(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	start := time.Now().Add(-time.Hour)
+	at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
+	for id, times := range map[int64]struct{ missing, asked time.Time }{
+		1: {at(10), at(50)},
+		2: {at(40), time.Time{}},
+		3: {at(20), time.Time{}},
+		4: {at(10), at(30)},
+		5: {at(55), at(5)}, // It was in a list again in between
+	} {
+		lt.l.tracked[id] = &trackedJob{job: Job{ID: id, Repository: "o/r"}, missing: times.missing, asked: times.asked}
+	}
+	_, others := lt.l.update(&JobList{}, &JobList{})
+	var got []int64
+	for _, m := range others {
+		got = append(got, m.id)
+	}
+	if want := []int64{3, 4, 2, 1, 5}; !slices.Equal(got, want) {
+		t.Errorf("Expected the order %v, got %v", want, got)
+	}
+}
+
+// The runner manager can delete a runner while arvm asks for its job. If the repository is
+// gone too, the job is completed, so that there is nothing more to warn of or to ask for.
+func TestListener_RunnerDeletedDuringLookup(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	lt.runner("r1", "a", 42, "busy")
+	lt.storeJob(7, "r1")
+	lt.api.getErrs[7] = ErrRepositoryNotFound
+	lt.api.onGet = func(context.Context, int64) {
+		if err := lt.store.DeleteRunner("r1"); err != nil {
+			t.Error(err)
+		}
+	}
+	lt.poll()
+	lt.wantEvents("7 on 42 completed")
+	lt.wantLogged("Cannot tell whether", 0)
+	if n := lt.api.runnerGets; n != 0 {
+		t.Errorf("Expected no request for the runner, got %d", n)
 	}
 }

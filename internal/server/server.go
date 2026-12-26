@@ -17,6 +17,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
@@ -38,8 +39,9 @@ type Server struct {
 	poolMgr    *pool.Manager
 	runnerMgr  runnerManager
 	dispatcher *dispatcher.Dispatcher
-	listener   jobListener
-	apiServer  httpServer
+	// listeners has one for each configured provider
+	listeners []jobListener
+	apiServer httpServer
 	// watchRunnerVersion warns before GitHub stops accepting the Actions runner,
 	// until ctx is done. It is nil without a github section.
 	watchRunnerVersion func(ctx context.Context)
@@ -58,7 +60,8 @@ type runnerManager interface {
 	Stop()
 }
 
-// jobListener is the part of github.Listener that the server controls.
+// jobListener is the part of github.Listener and gitea.Listener that the server
+// controls.
 type jobListener interface {
 	Start(ctx context.Context) error
 	Stop()
@@ -75,10 +78,6 @@ type httpServer interface {
 // New creates a new Server instance. It returns store.ErrLocked if another
 // server uses the same database. Run releases the database.
 func New(cfg *config.Config, log *logging.Logger) (*Server, error) {
-	if cfg.Gitea.Configured() {
-		return nil, errors.New("the configuration has a gitea section, but this version of arvm cannot run Gitea pools yet")
-	}
-
 	// Initialize SQLite store, unless another server uses it
 	s, err := store.NewLocked(cfg.Database.Path, log.WithComponent("store"))
 	if errors.Is(err, store.ErrLocked) {
@@ -114,10 +113,24 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 
 	coord.WarnIgnoredSettings(cfg.Pools)
 
-	// Initialize GitHub client
-	ghClient, err := github.NewClient(cfg.GitHub, m, log.WithComponent("github"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
+	// Initialize the clients of the configured providers. The interfaces in providers
+	// stay nil for the others
+	var providers runner.Providers
+	var ghClient *github.Client
+	if cfg.GitHub.Configured() {
+		ghClient, err = github.NewClient(cfg.GitHub, m, log.WithComponent("github"))
+		if err != nil {
+			return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
+		}
+		providers.GitHub = ghClient
+	}
+	var giteaClient *gitea.Client
+	if cfg.Gitea.Configured() {
+		giteaClient, err = gitea.NewClient(cfg.Gitea, m)
+		if err != nil {
+			return nil, fmt.Errorf("failed to initialize Gitea client: %w", err)
+		}
+		providers.Gitea = giteaClient
 	}
 
 	for _, p := range cfg.Pools {
@@ -140,8 +153,9 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	}
 
 	// Initialize runner manager
-	runnerMgr := runner.NewManager(s, coord, runner.Providers{GitHub: ghClient}, poolMgr, runner.Options{
+	runnerMgr := runner.NewManager(s, coord, providers, poolMgr, runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
+		GiteaRunnerVersion:   cfg.Gitea.RunnerVersion,
 		JobLogDetails:        cfg.Global.JobLogDetails,
 		LastOldJob:           lastOld,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
@@ -157,23 +171,36 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		log.WithComponent("dispatcher"),
 	)
 
-	// Initialize GitHub listener
-	listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.GroupsOf(config.ProviderGitHub), disp, runnerMgr, log.WithComponent("listener"))
+	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, m, log.WithComponent("api"))
 
+	// Initialize the listeners
+	var listeners []jobListener
 	var watchRunnerVersion func(ctx context.Context)
-	if cfg.GitHub.Configured() {
+	if ghClient != nil {
+		listener := github.NewListener(ghClient, cfg.GitHub.ScaleSetPrefix, poolMgr.GroupsOf(config.ProviderGitHub), disp, runnerMgr, log.WithComponent("listener"))
+		listeners = append(listeners, listener)
+		apiServer.WatchGitHub(listener.LastResponse)
+
 		installed := cmp.Or(cfg.Global.RunnerVersion, runnerversion.Default)
 		watchRunnerVersion = func(ctx context.Context) { ghClient.WatchRunnerVersion(ctx, installed) }
+	}
+	if giteaClient != nil {
+		interval, err := cfg.Gitea.Interval()
+		if err != nil {
+			return nil, fmt.Errorf("invalid gitea.poll_interval: %w", err)
+		}
+		// Also without a pool, since runners can be left from before
+		listener := gitea.NewListener(giteaClient, interval, poolMgr, s, disp, runnerMgr, log.WithComponent("gitea"))
+		listeners = append(listeners, listener)
+		if len(poolMgr.GroupsOf(config.ProviderGitea)) > 0 {
+			apiServer.WatchGitea(listener.LastResponse, interval)
+		}
 	}
 
 	runURL, err := runURLs(cfg.GitHub, lastOld)
 	if err != nil {
 		return nil, err
 	}
-
-	// Initialize API server
-	apiServer := api.NewServer(cfg.API, s, runnerMgr, poolMgr, disp, m, log.WithComponent("api"))
-	apiServer.WatchGitHub(listener.LastResponse)
 	apiServer.LinkRuns(runURL)
 
 	return &Server{
@@ -184,7 +211,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		poolMgr:    poolMgr,
 		runnerMgr:  runnerMgr,
 		dispatcher: disp,
-		listener:   listener,
+		listeners:  listeners,
 		apiServer:  apiServer,
 
 		watchRunnerVersion: watchRunnerVersion,
@@ -377,9 +404,11 @@ func (s *Server) start(ctx context.Context) error {
 	// Make room for the runners of pools that now have another provider
 	s.runnerMgr.RemoveMoved(ctx)
 
-	// Start listening for jobs (long-poll)
-	if err := s.listener.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start GitHub listener: %w", err)
+	// Start listening for jobs
+	for _, l := range s.listeners {
+		if err := l.Start(ctx); err != nil {
+			return fmt.Errorf("failed to start listening for jobs: %w", err)
+		}
 	}
 	return nil
 }
@@ -439,7 +468,9 @@ func (s *Server) shutdown() {
 	s.log.Info().Msg("Starting graceful shutdown")
 
 	// Stop accepting new jobs
-	s.listener.Stop()
+	for _, l := range s.listeners {
+		l.Stop()
+	}
 
 	// Stop runner manager. This can take a while, since it deletes the machines
 	// of canceled builds.

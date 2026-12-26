@@ -444,6 +444,12 @@ func (s *Store) GetJobOfRunner(provider string, id int64, runnerID string) (*Job
 		cmp.Or(provider, config.ProviderGitHub), id, runnerID)
 }
 
+// DeleteJob removes a job record.
+func (s *Store) DeleteJob(id int64) error {
+	_, err := s.db.Exec("DELETE FROM jobs WHERE id = ?", id)
+	return err
+}
+
 // GetUnfinishedJob retrieves the latest job with the given ID at its provider that
 // has not completed.
 func (s *Store) GetUnfinishedJob(provider string, id int64) (*Job, error) {

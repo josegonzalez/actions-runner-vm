@@ -300,7 +300,7 @@ func (m *Manager) JobGivenBack(event types.JobEvent) error {
 		return fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
 	}
 	if job != nil && !job.CompletedAt.Valid {
-		if _, err := m.store.DB().Exec("DELETE FROM jobs WHERE id = ?", job.ID); err != nil {
+		if err := m.store.DeleteJob(job.ID); err != nil {
 			return fmt.Errorf("failed to delete job %d: %w", event.RequestID, err)
 		}
 	}

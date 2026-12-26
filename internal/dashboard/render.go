@@ -29,10 +29,10 @@ type View struct {
 	CanAdmin bool
 	// Flashes are the messages shown above the page content.
 	Flashes []Flash
-	// Version and Ready are shown in the footer. Ready is false if GitHub does
-	// not answer.
+	// Version and Problem are shown in the footer. Problem is why arvm cannot get
+	// jobs, or empty if it can.
 	Version string
-	Ready   bool
+	Problem string
 	// Data is the page's own data.
 	Data any
 }
@@ -119,9 +119,22 @@ func (d *Dashboard) view(w http.ResponseWriter, r *http.Request, title, nav stri
 		CanAdmin: d.can(r, store.ScopeAdmin),
 		Flashes:  d.flasher().Take(w, r),
 		Version:  version.Info(),
-		Ready:    d.deps.Ready(),
+		Problem:  d.problem(r),
 		Data:     data,
 	}
+}
+
+// problem returns why arvm cannot get jobs, or an empty text. Those who may not read
+// only learn what /ready says, since the footer is also on the sign-in page.
+func (d *Dashboard) problem(r *http.Request) string {
+	names := d.deps.Disconnected()
+	if len(names) == 0 {
+		return ""
+	}
+	if !d.can(r, store.ScopeRead) {
+		return "not ready"
+	}
+	return "no connection to " + strings.Join(names, " and ")
 }
 
 // render writes a whole page.

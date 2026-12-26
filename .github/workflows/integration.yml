@@ -261,3 +261,27 @@ jobs:
         run: |
           sudo journalctl --no-pager -n 300 -u containerd -u docker
           sudo journalctl --no-pager -n 300 -t kata
+
+  gitea:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ARVM_IT_GITEA_IMAGE: arvm-gitea-test:latest
+      ARVM_IT_GITEA_RUNNER_IMAGE: arvm-gitea-runner-test:latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build test images
+        run: |
+          docker build -t "$ARVM_IT_GITEA_IMAGE" internal/server/testdata/gitea
+          docker build -t "$ARVM_IT_GITEA_RUNNER_IMAGE" internal/server/testdata/runner
+
+      - name: Build integration tests
+        run: go test -c -tags integration -o it.test ./internal/server/
+
+      - name: Run integration tests
+        run: ./it.test -test.v -test.run Integration -test.timeout 20m

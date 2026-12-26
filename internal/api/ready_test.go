@@ -49,3 +49,81 @@ func TestReady(t *testing.T) {
 		})
 	}
 }
+
+// Each provider with pools must answer. Gitea is only asked after each interval.
+func TestReady_Gitea(t *testing.T) {
+	now := time.Unix(10000, 0)
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	for _, tt := range []struct {
+		name     string
+		gitHub   time.Time
+		pools    bool // Whether there are GitHub pools
+		gitea    time.Time
+		interval time.Duration
+		badge    string
+	}{
+		{"both answer", ago(time.Minute), true, ago(10 * time.Second), 10 * time.Second, "ok"},
+		{"only Gitea answers", ago(time.Hour), true, ago(10 * time.Second), 10 * time.Second, "no connection to GitHub"},
+		{"only GitHub answers", ago(time.Minute), true, ago(time.Hour), 10 * time.Second, "no connection to Gitea"},
+		{"none answers", time.Time{}, true, time.Time{}, 10 * time.Second, "no connection to GitHub and Gitea"},
+		{"no GitHub pools", time.Time{}, false, ago(10 * time.Second), 10 * time.Second, "ok"},
+		{"no GitHub pools and no answer yet", time.Time{}, false, time.Time{}, 10 * time.Second, "no connection to Gitea"},
+		{"at the limit", time.Time{}, false, ago(3*time.Minute + 10*time.Second), 10 * time.Second, "ok"},
+		{"after the limit", time.Time{}, false, ago(3*time.Minute + 11*time.Second), 10 * time.Second, "no connection to Gitea"},
+		{"long interval", time.Time{}, false, ago(time.Hour), time.Hour, "ok"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, _ := setupDashboard(t, "none")
+			srv.now = func() time.Time { return now }
+			srv.WatchGitHub(func() (time.Time, bool) { return tt.gitHub, tt.pools })
+			srv.WatchGitea(func() time.Time { return tt.gitea }, tt.interval)
+
+			code, class := http.StatusOK, "tint-ok"
+			if tt.badge != "ok" {
+				code, class = http.StatusServiceUnavailable, "tint-danger"
+			}
+			checkBody(t, visit(srv, http.MethodGet, "/", "", ""), class+`" data-testid="health">`+tt.badge+"<")
+			checkStatus(t, request(srv, http.MethodGet, "/ready"), code, "")
+		})
+	}
+}
+
+// The footer is on every page, so it must not tell more than /ready to those who may not
+// read.
+func TestReady_FooterWithoutPermission(t *testing.T) {
+	down := func() (time.Time, bool) { return time.Time{}, true }
+	for name, tt := range map[string]struct {
+		mode, path string
+		scopes     []string // Of the session, if it has any
+		gitea      bool
+		want       string
+	}{
+		"sign-in page":                {"required", "/signin", nil, true, "not ready"},
+		"sign-in page without Gitea":  {"required", "/signin", nil, false, "not ready"},
+		"signed in":                   {"required", "/", []string{"read"}, true, "no connection to GitHub and Gitea"},
+		"signed in without Gitea":     {"required", "/", []string{"read"}, false, "no connection to GitHub"},
+		"no authentication is needed": {"none", "/", nil, true, "no connection to GitHub and Gitea"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, s := setupDashboard(t, tt.mode)
+			srv.WatchGitHub(down)
+			if tt.gitea {
+				srv.WatchGitea(func() time.Time { return time.Time{} }, time.Second)
+			}
+			secret := ""
+			if tt.scopes != nil {
+				_, token, err := s.CreateToken("t", tt.scopes, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				secret = token
+			}
+			w := visit(srv, http.MethodGet, tt.path, secret, "")
+			checkStatus(t, w, http.StatusOK, "")
+			checkBody(t, w, `tint-danger" data-testid="health">`+tt.want+"<")
+			if tt.want == "not ready" && strings.Contains(w.Body.String(), "no connection") {
+				t.Error("Expected no names of providers")
+			}
+		})
+	}
+}
