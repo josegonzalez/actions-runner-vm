@@ -919,7 +919,7 @@ func TestNew_AddsProviderToOldRows(t *testing.T) {
 			r.GitHubRunnerID.Int64 != 42 || r.State != "busy" || r.CurrentJobID.Int64 != 7 {
 			t.Errorf("Unexpected old runner: %+v", r)
 		}
-		j, err := s.GetJobByProviderID("github", 7)
+		j, err := s.GetJobByProviderID("github", 7, JobMatch{})
 		if err != nil || j == nil {
 			t.Fatalf("Expected the old job, got %v, %v", j, err)
 		}
@@ -931,7 +931,7 @@ func TestNew_AddsProviderToOldRows(t *testing.T) {
 		if r, err := s.GetRunner("r2"); err != nil || r == nil || r.Provider != "gitea" {
 			t.Errorf("Expected a Gitea runner, got %+v, %v", r, err)
 		}
-		if j, err := s.GetJobByProviderID("gitea", 7); err != nil || j == nil || j.Provider != "gitea" {
+		if j, err := s.GetJobByProviderID("gitea", 7, JobMatch{}); err != nil || j == nil || j.Provider != "gitea" {
 			t.Errorf("Expected a Gitea job, got %+v, %v", j, err)
 		}
 		closeStore(t, s)
@@ -963,7 +963,7 @@ func TestJobsByProvider(t *testing.T) {
 	add("", "github-1", false)
 
 	for provider, want := range map[string]string{"gitea": "gitea-3", "github": "github-1", "": "github-1"} {
-		j, err := s.GetJobByProviderID(provider, 7)
+		j, err := s.GetJobByProviderID(provider, 7, JobMatch{})
 		if err != nil || j == nil {
 			t.Fatalf("Expected a job of %q, got %v, %v", provider, j, err)
 		}
@@ -971,7 +971,7 @@ func TestJobsByProvider(t *testing.T) {
 			t.Errorf("Expected job %s of %q, got %s", want, provider, j.JobName.String)
 		}
 	}
-	if j, err := s.GetJobByProviderID("gitea", 8); j != nil || err != nil {
+	if j, err := s.GetJobByProviderID("gitea", 8, JobMatch{}); j != nil || err != nil {
 		t.Errorf("Expected no job, got %+v, %v", j, err)
 	}
 
@@ -1322,5 +1322,27 @@ func TestJobLookups(t *testing.T) {
 		if j, err := s.GetUnfinishedJob(provider, 7); err != nil || j != nil {
 			t.Errorf("Expected no job on GitHub, got %+v, %v", j, err)
 		}
+	}
+}
+
+func TestEndOldJobs(t *testing.T) {
+	s := newTestStore(t)
+	mustExec(t, s, `INSERT INTO jobs (github_job_id, pool_id, provider, status, completed_at) VALUES
+		(1, 'p', 'github', 'in_progress', NULL), (2, 'p', 'github', 'completed', CURRENT_TIMESTAMP), (3, 'p', 'gitea', 'in_progress', NULL)`)
+	if err := s.EndOldJobs("github"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"unknown", "completed", "in_progress"}
+	if got := queryStrings(t, s, "SELECT status FROM jobs ORDER BY id"); !reflect.DeepEqual(got, want) {
+		t.Errorf("Expected %v, got %v", want, got)
+	}
+}
+
+// Records without a repository or a run match every message.
+func TestGetJobByProviderID_Unknown(t *testing.T) {
+	s := newTestStore(t)
+	mustExec(t, s, `INSERT INTO jobs (github_job_id, pool_id) VALUES (7, 'p')`)
+	if j, err := s.GetJobByProviderID("github", 7, JobMatch{Repository: "o/r", RunID: 1}); err != nil || j == nil {
+		t.Errorf("Expected the job, got %v, %v", j, err)
 	}
 }

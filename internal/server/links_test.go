@@ -3,16 +3,20 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
 func addJobWithRun(t *testing.T, s *store.Store, runID int64) {
@@ -120,7 +124,7 @@ func TestLastOldJob_Errors(t *testing.T) {
 	if err := s.SetSetting(settingLastOldJob, "x"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runURLs(config.GitHubConfig{}, s); err == nil {
+	if _, err := lastOldJob(config.GitHubConfig{}, s); err == nil {
 		t.Error("Expected an error for an invalid value")
 	}
 	if err := s.SetSetting(store.SettingGitHubServer, "github.example.com"); err != nil {
@@ -181,6 +185,98 @@ func TestRunURLs_ServerChangeCannotBeSaved(t *testing.T) {
 			if got := runURLsOf(t, srv); !reflect.DeepEqual(got, want) {
 				t.Errorf("Expected %v, got %v", want, got)
 			}
+		})
+	}
+}
+
+// Another GitHub server can give a job an ID that a job of the earlier one had.
+func TestJobs_ServerChange(t *testing.T) {
+	valid := newTestServer(t, "127.0.0.1:0")
+	valid.shutdown()
+	for _, completed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("old job completed=%v", completed), func(t *testing.T) {
+			cfg := *valid.cfg
+			cfg.Database.Path = filepath.Join(t.TempDir(), "test.db")
+			// begin starts a server up to the point at which it starts its parts
+			begin := func(api string) *Server {
+				t.Helper()
+				cfg.GitHub.APIURL = api
+				srv, err := New(&cfg, valid.log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := saveGitHubServer(cfg.GitHub, srv.store); err != nil {
+					t.Fatal(err)
+				}
+				return srv
+			}
+			jobs := func(srv *Server, want ...string) {
+				t.Helper()
+				list, err := srv.store.ListJobs(time.Now().Add(-time.Hour), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, j := range list {
+					got = append(got, j.JobName.String+" "+j.RunnerID.String+" "+j.Status)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, want) {
+					t.Errorf("Expected the jobs %q, got %q", want, got)
+				}
+			}
+			runnerWithJob := func(srv *Server, id, job string) {
+				t.Helper()
+				if r, err := srv.store.GetRunner(id); err != nil {
+					t.Fatal(err)
+				} else if r == nil {
+					r := &store.Runner{ID: id, Name: id, PoolID: "p1", State: "idle", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+					if err := srv.store.CreateRunner(r); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := srv.runnerMgr.(*runner.Manager).JobStarted(types.JobEvent{RequestID: 7, RunnerName: id, JobName: job}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			srv := begin(serverA)
+			runnerWithJob(srv, "a", "old")
+			// Without another server, nothing changes
+			if err := srv.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			srv = begin(serverA)
+			runnerWithJob(srv, "a", "old")
+			jobs(srv, "old a in_progress")
+
+			status := "unknown"
+			if completed {
+				status = "completed"
+				if _, err := srv.store.DB().Exec("UPDATE jobs SET status = 'completed', completed_at = CURRENT_TIMESTAMP"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A failed runner whose instance is gone does not prevent the change
+			if _, err := srv.store.DB().Exec("UPDATE runners SET state = 'failed'"); err != nil {
+				t.Fatal(err)
+			}
+			if err := srv.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			srv = begin(serverB)
+			jobs(srv, "old a "+status)
+			runnerWithJob(srv, "b", "new")
+			jobs(srv, "new b in_progress", "old a "+status)
+			if err := srv.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			// The same message again, also after a restart
+			srv = begin(serverB)
+			defer func() { _ = srv.store.Close() }()
+			runnerWithJob(srv, "b", "new")
+			jobs(srv, "new b in_progress", "old a "+status)
 		})
 	}
 }

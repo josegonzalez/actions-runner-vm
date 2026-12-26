@@ -527,6 +527,10 @@ func (s *scaler) converge() {
 }
 
 func jobEvent(job scaleset.JobMessageBase, runnerID int, runnerName, result string) types.JobEvent {
+	repository := ""
+	if job.OwnerName != "" && job.RepositoryName != "" {
+		repository = job.OwnerName + "/" + job.RepositoryName
+	}
 	return types.JobEvent{
 		Provider:    config.ProviderGitHub,
 		RequestID:   job.RunnerRequestID,
@@ -534,7 +538,7 @@ func jobEvent(job scaleset.JobMessageBase, runnerID int, runnerName, result stri
 		RunnerID:    int64(runnerID),
 		RunnerName:  runnerName,
 		Labels:      job.RequestLabels,
-		Repository:  job.OwnerName + "/" + job.RepositoryName,
+		Repository:  repository,
 		WorkflowRef: job.JobWorkflowRef,
 		JobName:     job.JobDisplayName,
 		Result:      result,

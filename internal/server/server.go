@@ -134,10 +134,16 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		return nil, err
 	}
 
+	lastOld, err := lastOldJob(cfg.GitHub, s)
+	if err != nil {
+		return nil, err
+	}
+
 	// Initialize runner manager
 	runnerMgr := runner.NewManager(s, coord, runner.Providers{GitHub: ghClient}, poolMgr, runner.Options{
 		RunnerVersion:        cfg.Global.RunnerVersion,
 		JobLogDetails:        cfg.Global.JobLogDetails,
+		LastOldJob:           lastOld,
 		ProvisionConcurrency: cfg.Global.DispatchConcurrency,
 		BaseMaxAges:          baseMaxAges,
 		Metrics:              m,
@@ -160,7 +166,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		watchRunnerVersion = func(ctx context.Context) { ghClient.WatchRunnerVersion(ctx, installed) }
 	}
 
-	runURL, err := runURLs(cfg.GitHub, s)
+	runURL, err := runURLs(cfg.GitHub, lastOld)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +270,9 @@ func saveGitHubServer(cfg config.GitHubConfig, s *store.Store) error {
 			return err
 		}
 		settings[settingLastOldJob] = strconv.FormatInt(last, 10)
+		if err := s.EndOldJobs(config.ProviderGitHub); err != nil {
+			return fmt.Errorf("failed to update the jobs of %s: %w", stored, err)
+		}
 	}
 	if err := s.SetSettings(settings); err != nil {
 		return fmt.Errorf("failed to save the GitHub server in the database: %w", err)

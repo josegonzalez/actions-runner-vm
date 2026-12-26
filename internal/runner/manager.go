@@ -75,6 +75,9 @@ type Options struct {
 	GiteaRunnerVersion string
 	// JobLogDetails shows a runner's pool and image in the log of its job on GitHub.
 	JobLogDetails bool
+	// LastOldJob is the ID in the database of the last job of an earlier GitHub
+	// server, whose IDs the present one can use again.
+	LastOldJob int64
 	// ProvisionConcurrency limits how many runners are provisioned at once.
 	ProvisionConcurrency int
 	// LogTimeout limits how long reading logs from an instance may take.
@@ -115,6 +118,7 @@ type Manager struct {
 	log                *logging.Logger
 	runnerVersion      string
 	giteaRunnerVersion string
+	lastOldJob         int64
 	jobLogDetails      bool
 	provisionSem       chan struct{}
 	logTimeout         time.Duration
@@ -198,6 +202,7 @@ func NewManager(
 		log:                log,
 		runnerVersion:      opts.RunnerVersion,
 		giteaRunnerVersion: opts.GiteaRunnerVersion,
+		lastOldJob:         opts.LastOldJob,
 		jobLogDetails:      opts.JobLogDetails,
 		provisionSem:       make(chan struct{}, max(1, opts.ProvisionConcurrency)),
 		logTimeout:         opts.LogTimeout,
@@ -1070,12 +1075,28 @@ func (m *Manager) gotJob(id string) {
 }
 
 // storedJob returns the record of an event's job, or nil if there is none. r is its
-// runner, or nil. The IDs of Gitea's jobs start again as those of its runners, so
-// they only stand for one job together with the runner.
+// runner, or nil. Jobs of an earlier GitHub server, another repository or another run
+// are other jobs, also with the same ID. Without the repository and the run, a job of
+// the same runner comes first, and one that ended on another runner is another job. The
+// IDs of Gitea's jobs start again as those of its runners, so they only stand for one
+// job together with the runner.
 func (m *Manager) storedJob(r *store.Runner, event types.JobEvent) (*store.Job, error) {
 	switch {
 	case event.Provider != config.ProviderGitea:
-		return m.store.GetJobByProviderID(event.Provider, event.RequestID)
+		unknown := r != nil && event.Repository == "" && event.RunID == 0
+		if unknown {
+			job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
+			if err != nil || job != nil && job.ID > m.lastOldJob {
+				return job, err
+			}
+		}
+		job, err := m.store.GetJobByProviderID(event.Provider, event.RequestID, store.JobMatch{
+			LastOld: m.lastOldJob, Repository: event.Repository, RunID: event.RunID,
+		})
+		if unknown && job != nil && job.CompletedAt.Valid {
+			return nil, err
+		}
+		return job, err
 	case r != nil:
 		return m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
 	}

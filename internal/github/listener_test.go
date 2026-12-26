@@ -550,3 +550,12 @@ func TestConfigURL(t *testing.T) {
 		}
 	}
 }
+
+func TestJobEvent_Repository(t *testing.T) {
+	for _, tt := range []struct{ owner, name, want string }{{"o", "r", "o/r"}, {"", "r", ""}, {"o", "", ""}, {"", "", ""}} {
+		event := jobEvent(scaleset.JobMessageBase{OwnerName: tt.owner, RepositoryName: tt.name}, 1, "n1", "")
+		if event.Repository != tt.want {
+			t.Errorf("Expected the repository %q, got %q", tt.want, event.Repository)
+		}
+	}
+}
