@@ -22,6 +22,7 @@ import (
 // child behind and does not end.
 const fakeOrb = `#!/bin/sh
 echo "$*" >>"$FAKE_ORB/calls"
+env >>"$FAKE_ORB/variables"
 if [ "$(cat "$FAKE_ORB/fail" 2>/dev/null)" = "$1" ]; then echo "cannot $1" >&2; exit 1; fi
 if [ "$(cat "$FAKE_ORB/hang" 2>/dev/null)" = "$1" ]; then sleep 30 & touch "$FAKE_ORB/hanging"; wait; fi
 machines="$FAKE_ORB/machines"
@@ -41,10 +42,48 @@ case "$1" in
   stop) echo stopped >"$machines/$2" ;;
   rename) mv "$machines/$2" "$machines/$3" ;;
   delete) rm "$machines/$2" ;;
-  config|run) ;;
+  config|run|version) ;;
   *) exit 64 ;;
 esac
 `
+
+// orb would pass them on to the machine, where every job can read them.
+func TestOrbVariables(t *testing.T) {
+	o := newOrbTest(t)
+	hidden := []string{"HTTPS_PROXY", "http_proxy", "NO_PROXY", "ALL_PROXY", "DOCKER_HOST", "DISPLAY", "TERM_PROGRAM", "ORBENV", "WSLENV", "MADE_UP", "MY_PATH"}
+	for _, name := range hidden {
+		t.Setenv(name, "from-arvm")
+	}
+	t.Setenv("LC_ALL", "C")
+	for name, call := range map[string]func(ctx context.Context) error{
+		"create": func(ctx context.Context) error {
+			_, err := o.b.Create(ctx, types.InstanceSpec{Name: "m1", Image: "ubuntu"})
+			return err
+		},
+		"exec": func(ctx context.Context) error {
+			_, err := o.b.Exec(ctx, "m1", []string{"true"}, nil)
+			return err
+		},
+		"copy":       func(ctx context.Context) error { return o.b.CopyFile(ctx, "m1", strings.NewReader("a"), "/a", 0o600) },
+		"initialize": o.b.Initialize,
+		"version": func(ctx context.Context) error {
+			_, _ = InstalledVersion(ctx) // The stand-in has none
+			return nil
+		},
+	} {
+		o.write("variables", "")
+		if err := call(t.Context()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		variables, err := os.ReadFile(filepath.Join(o.dir, "variables"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(variables); strings.Contains(got, "from-arvm") || !strings.Contains(got, "LC_ALL=C\n") || !strings.Contains(got, "HOME=") {
+			t.Errorf("%s: expected only the short list of variables, got %s", name, got)
+		}
+	}
+}
 
 // orbTest is a backend that uses the fake orb command.
 type orbTest struct {
@@ -61,7 +100,7 @@ func newOrbTest(t *testing.T, machines ...string) *orbTest {
 	}
 	o := &orbTest{T: t, b: b, dir: t.TempDir()}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "orb"), []byte(fakeOrb), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "orb"), []byte(strings.ReplaceAll(fakeOrb, "$FAKE_ORB", o.dir)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(o.dir, "machines"), 0o755); err != nil {
@@ -71,7 +110,6 @@ func newOrbTest(t *testing.T, machines ...string) *orbTest {
 		o.write(filepath.Join("machines", name), "stopped")
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("FAKE_ORB", o.dir)
 	return o
 }
 

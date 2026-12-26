@@ -8,11 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"regexp"
 	"strconv"
 	"syscall"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/orbstack"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
@@ -50,7 +50,7 @@ var shellPrint bool
 
 func init() {
 	rootCmd.AddCommand(shellCmd)
-	shellCmd.Flags().BoolVar(&shellPrint, "print", false, "print the command for a shell instead of running it")
+	shellCmd.Flags().BoolVar(&shellPrint, "print", false, "print the command for a shell instead of running it. On Orbstack, that command passes some of your variables on to the machine, which arvm shell does not")
 }
 
 // shellStates are the states in which a runner's machine can be used.
@@ -95,23 +95,14 @@ func runShell(cmd *cobra.Command, args []string) error {
 	return fmt.Errorf("failed to run %s: %w", path, replaceProcess(path, words, toolEnvironment(words[0], os.Environ())))
 }
 
-// orbVariables are all that orb gets from the environment. It passes some variables on to
-// the machine, such as the address of a proxy, which can have a password.
-var orbVariables = regexp.MustCompile(`^(?:PATH|HOME|USER|LOGNAME|TMPDIR|TERM|COLORTERM|LANG|LC_[A-Z]+)=`)
-
-// toolEnvironment returns the variables for the tool of a backend. The other tools pass
-// on none but TERM, and need some, such as DOCKER_HOST.
+// toolEnvironment returns the variables for the tool of a backend. orb would pass some on
+// to the machine. The other tools pass on none but TERM, and need some, such as
+// DOCKER_HOST.
 func toolEnvironment(tool string, environment []string) []string {
-	if tool != "orb" {
-		return environment
+	if tool == "orb" {
+		return orbstack.Environment(environment)
 	}
-	var kept []string
-	for _, variable := range environment {
-		if orbVariables.MatchString(variable) {
-			kept = append(kept, variable)
-		}
-	}
-	return kept
+	return environment
 }
 
 // prepareShell returns the command that runs another one in the machine of a runner, after
