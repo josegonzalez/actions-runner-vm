@@ -182,6 +182,12 @@ func TestSecrets_DecoratedKeys(t *testing.T) {
 	breaks := func(with string) func(string) string {
 		return func(key string) string { return strings.ReplaceAll(key, "\n", with) }
 	}
+	mark := regexp.MustCompile(`-----(?:BEGIN|END)[^-]*-----`)
+	marks := func(space string) func(string) string {
+		return func(key string) string {
+			return mark.ReplaceAllStringFunc(key, func(m string) string { return strings.ReplaceAll(m, " ", space) })
+		}
+	}
 	shown := regexp.MustCompile(`[A-Za-z0-9+/]{12}`)
 	for _, block := range []pem.Block{
 		{Type: "RSA PRIVATE KEY", Bytes: make([]byte, 609)},
@@ -212,13 +218,16 @@ func TestSecrets_DecoratedKeys(t *testing.T) {
 			"codes": func(key string) string {
 				return breaks(`\n`)(strings.NewReplacer("+", `\u002b`, "=", `\u003D`).Replace(key))
 			},
+			"plus in marks":    marks("+"),
+			"percent in marks": marks("%20"),
+			"code in marks":    marks(`\u0020`),
 			"percent": func(key string) string {
 				return strings.NewReplacer("+", "%2B", "=", "%3d", "\n", "%0a").Replace(key)
 			},
 		} {
 			text := decorate(key)
-			begin, end := strings.Index(text, "-----BEGIN"), strings.Index(text, "-----END")
-			for part, text := range map[string]string{"complete": text, "without an end": text[:end], "without a start": text[begin+len("-----BEGIN "+block.Type+"-----"):]} {
+			end := strings.Index(text, "-----END")
+			for part, text := range map[string]string{"complete": text, "without an end": text[:end], "without a start": text[mark.FindStringIndex(text)[1]:]} {
 				if got := Secrets("a " + text); shown.MatchString(strings.ReplaceAll(got, "-----END "+block.Type, "")) {
 					t.Errorf("%s with %s, %s: expected nothing of the key, got %q", block.Type, name, part, got)
 				}

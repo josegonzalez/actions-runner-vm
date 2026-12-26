@@ -25,7 +25,8 @@ const (
 )
 
 var (
-	keyMark = regexp.MustCompile(`-----(BEGIN|END) [A-Z0-9 ]+-----`)
+	// The spaces of a mark can be encoded
+	keyMark = regexp.MustCompile(`-----(BEGIN|END)(?:[A-Z0-9 +]|%20|\\+u0020)+-----`)
 	// The groups end with the key. A shorter line needs something that ends it
 	afterBegin = longest(`^(?:(` + keyLines + keyLast + `)(?:` + keyBreak + `|` + keyQuote + `)|(` + keyLines + `(?:` + keyLast + `)?` + keyStop + `)|(` + keyLines + `))`)
 	beforeEnd  = longest(`(?:` + keyPrefix + keyChar + `{20,}` + keySpace + `)+(?:` + keyPrefix + keyChar + `+` + keySpace + `)?` + keyStop)

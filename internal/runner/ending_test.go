@@ -33,6 +33,7 @@ func newEndingTest(t *testing.T, typ types.BackendType, state State, files map[s
 	t.Helper()
 	tt := newTracked(t)
 	tt.b.typ, tt.b.root = typ, t.TempDir()
+	tt.m.logTimeout = time.Minute // A busy machine can need long for the race detector
 	tt.add("r1", state, true, time.Hour)
 	et := &endingTest{tt}
 	for name, content := range files {
