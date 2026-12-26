@@ -161,9 +161,9 @@ On a Mac, `localhost` does not keep out all [jobs](#jobs-on-a-mac).
 
 To listen on another address, set the mode to `required` and either enable [TLS](configuration.md#api) or use a reverse proxy that serves HTTPS. A proxy must pass the `Authorization` header on to arvm.
 
-If arvm listens on an address other than localhost and the mode is `none` or `optional`, others on the network may be able to use the API without a token. arvm logs a warning when it starts, and [`arvm doctor`](command-reference.md#check-the-setup) shows one. TLS does not change this, since it does not ask for a token.
+If arvm listens on an address other than localhost and the mode is `none` or `optional`, others on the network may be able to use the API without a token. arvm logs a warning when it starts, and [`arvm doctor`](command-reference.md#check-the-setup) shows one. If `listen` has a host name, they also warn if any of its addresses is not localhost, since arvm can use another address after the next start. TLS does not change this, since it does not ask for a token.
 
-- arvm cannot see whether a firewall blocks the port. If only you can reach it, the warning does not matter.
+- arvm cannot see whether a firewall blocks the port. The warning only does not matter if the firewall keeps out others and also the jobs on this machine.
 - arvm does not warn about a reverse proxy on the same machine. While arvm listens on localhost, it cannot tell that a proxy passes on requests from the network.
 
 ## Endpoints

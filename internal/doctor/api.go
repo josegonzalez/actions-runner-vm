@@ -16,7 +16,7 @@ func (d *doctor) apiChecks() []check {
 	auth := backend.ResolveAuthMode(d.cfg, d.GOOS)
 	jobs := len(auth.Open) > 0 && (auth.Default || auth.Mode != "required")
 	network := api.OpenToNetwork(d.addr, auth.Mode)
-	if !jobs && !network {
+	if !jobs && !network && !d.openName {
 		return nil
 	}
 	return []check{{
@@ -26,7 +26,12 @@ func (d *doctor) apiChecks() []check {
 				results = append(results, d.apiAccess(auth))
 			}
 			if network {
-				results = append(results, d.openAPI("others on the network may be able to use the API at "+d.cfg.API.Listen, auth.Mode))
+				results = append(results, d.openAPI("others on the network, and jobs, may be able to use the API at "+d.cfg.API.Listen, auth.Mode))
+			} else if d.openName {
+				r := d.openAPI("the name in api.listen, "+d.cfg.API.Listen+", also has an address that others on the network, and jobs, may be able to reach. "+
+					"After another start, they could use the API", auth.Mode)
+				r.Fix = "Use localhost or an IP address in api.listen, or s" + strings.TrimPrefix(r.Fix, "S")
+				results = append(results, r)
 			}
 			return results
 		},

@@ -35,8 +35,9 @@ func (d *doctor) configuration(ctx context.Context) Result {
 		return problem(err.Error(), "Correct this, or give the right file with --config. See "+docs+"configuration.md")
 	}
 	var addr net.Addr
+	var openName bool
 	learned := func() {
-		d.cfg, d.path, d.addr = cfg, path, addr
+		d.cfg, d.path, d.addr, d.openName = cfg, path, addr, openName
 		d.addConfigSecrets(cfg)
 	}
 
@@ -65,6 +66,9 @@ func (d *doctor) configuration(ctx context.Context) Result {
 			return r
 		}
 	}
+	listen := cfg.API
+	listen.Auth.Mode = backend.ResolveAuthMode(cfg, d.GOOS).Mode
+	openName = api.NameOpenToNetwork(ctx, listen)
 	r := ok("%s", path)
 	r.learned = learned
 	return r
