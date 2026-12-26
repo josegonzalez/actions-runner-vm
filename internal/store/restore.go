@@ -83,7 +83,7 @@ func Restore(ctx context.Context, path string, lock *FileLock, backup string, op
 	if r.current != nil && !r.current.Mode().IsRegular() {
 		return result, fmt.Errorf("%s is not a regular file", path)
 	}
-	if err := checkOtherFiles(path); err != nil {
+	if err := checkRegular(path, FileSuffixes[1:]); err != nil {
 		return result, err
 	}
 
@@ -229,6 +229,10 @@ func (r *restore) changes(backup *Contents) (changes Changes) {
 
 // replace keeps the current database, and puts the backup in its place.
 func (r *restore) replace() error {
+	// The files can be others since the question
+	if err := checkRegular(r.path, FileSuffixes); err != nil {
+		return err
+	}
 	name, err := r.freeName()
 	if err != nil {
 		return err
@@ -404,20 +408,31 @@ func sameState(a, b fs.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
+// creationWait is longer than a new database is empty while SQLite writes its first change.
+const creationWait = 100 * time.Millisecond
+
 // CheckEmpty returns an error if the database at path is empty, but has files of an earlier
-// one. SQLite takes it for a new database and deletes them, even if it only reads.
+// one. SQLite takes it for a new database and deletes them, even if it only reads. A new
+// database also has a -journal file at first, so CheckEmpty then looks again after a while.
 func CheckEmpty(path string) error {
-	info, err := os.Stat(path)
-	if err == nil && info.Size() == 0 && (hasContent(path+"-journal") || missing(path+"-wal") != nil || missing(path+"-shm") != nil) {
+	if isEmpty(path) && hasContent(path+"-journal") {
+		time.Sleep(creationWait)
+	}
+	if isEmpty(path) && (hasContent(path+"-journal") || missing(path+"-wal") != nil || missing(path+"-shm") != nil) {
 		return fmt.Errorf("%w: %s is empty, but has a -wal, -shm or -journal file", errDamaged, path)
 	}
 	return nil
 }
 
-// checkOtherFiles returns an error if a file that SQLite keeps for the database at path is
-// something else, such as a named pipe. SQLite would wait for that forever.
-func checkOtherFiles(path string) error {
-	for _, suffix := range FileSuffixes[1:] {
+func isEmpty(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Size() == 0
+}
+
+// checkRegular returns an error if the database at path, or a file that SQLite keeps for it,
+// is something else, such as a named pipe. SQLite would wait for that forever.
+func checkRegular(path string, suffixes []string) error {
+	for _, suffix := range suffixes {
 		info, err := os.Lstat(path + suffix)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

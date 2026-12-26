@@ -370,13 +370,14 @@ func (d *doctor) database(ctx context.Context, file string) Result {
 		return *r
 	}
 
-	info, err := os.Stat(file)
 	if err := store.CheckInterruptedRestore(d.cfg.Database.Path); err != nil {
 		return problem(strings.TrimSuffix(err.Error(), ". "+store.InterruptedRestoreAdvice), store.InterruptedRestoreAdvice)
 	}
 	if err := store.CheckEmpty(file); err != nil {
 		return problem(err.Error(), "Restore a backup with arvm database restore, or move the file away with its -wal, -shm and -journal files. arvm then starts without its runners and API tokens")
 	}
+	// CheckEmpty can have waited until a server had created it
+	info, err := os.Stat(file)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && info.Size() == 0 {
 		if limited != nil {
 			return *limited
@@ -417,6 +418,8 @@ func (d *doctor) databaseFiles(file string) *Result {
 		switch {
 		case suffix != "" && info.Mode()&fs.ModeSymlink != 0:
 			return refuse(path+" is a link", look)
+		case suffix != "" && !info.Mode().IsRegular():
+			return refuse(path+" is not a regular file", look)
 		case !info.Mode().IsRegular():
 			return refuse(path+" is not a regular file", "Set another database.path")
 		case suffix != "" && !isPlain(info):

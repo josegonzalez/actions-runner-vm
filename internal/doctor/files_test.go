@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -550,6 +552,68 @@ func TestDatabase_LinkedSideFiles(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDatabase_NoRegularFile(t *testing.T) {
+	for kind, create := range map[string]func(path string) error{
+		"pipe":      func(path string) error { return syscall.Mkfifo(path, 0o600) },
+		"directory": func(path string) error { return os.Mkdir(path, 0o700) },
+	} {
+		for _, suffix := range store.FileSuffixes {
+			if suffix == "" && kind == "directory" {
+				continue // See TestDatabase_IsDirectory
+			}
+			s := newSetup(t)
+			db, dir := s.database(s.server(), 0)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "state.db"+suffix)
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if err := create(path); err != nil {
+				t.Fatal(err)
+			}
+			want := "SQLite makes this file itself"
+			if suffix == "" {
+				want = "Set another database.path"
+			}
+			if fix := s.run().expect(Problem, "database", path+" is not a regular file").fix; !strings.HasPrefix(fix, want) {
+				t.Errorf("Expected %q for a %s, got %s", want, kind, fix)
+			}
+		}
+	}
+}
+
+// A server creates the database while doctor waits for that. The result must be about the
+// new one.
+func TestDatabase_CreatedMeanwhile(t *testing.T) {
+	s := newSetup(t)
+	db, dir := s.database(s.server(), 0)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "state.db")
+	created, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.write(file, "", 0o600)
+	s.write(file+"-journal", "left", 0o600)
+	synctest.Test(t, func(t *testing.T) {
+		d := &doctor{Options: Options{}, cfg: &config.Config{Database: config.DatabaseConfig{Path: file}}}
+		d.setDefaults()
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			if err := errors.Join(os.WriteFile(file, created, 0o600), os.Remove(file+"-journal")); err != nil {
+				t.Error(err)
+			}
+		}()
+		if r := d.database(t.Context(), file); r.Status != OK || r.Text != file {
+			t.Errorf("Expected the new database to be fine, got %+v", r)
+		}
+	})
 }
 
 func TestDatabase_IsDirectory(t *testing.T) {
