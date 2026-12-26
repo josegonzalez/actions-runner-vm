@@ -591,7 +591,8 @@ func TestKept_LateResult(t *testing.T) {
 		want  bool // The runner is still busy
 	}
 	unreachable := func(kt *keptTest) { kt.gh.err = errUnreachable }
-	poll := func(kt *keptTest) { kt.m.JobsChecked(time.Now()) }
+	poll := func(kt *keptTest) { kt.m.JobsChecked(time.Now(), []string{"another"}) }
+	noAnswer := func(kt *keptTest) { kt.m.JobsChecked(time.Now(), []string{"r1"}) }
 	const minute = time.Minute
 	for name, steps := range map[string][]step{
 		"never":            {{0, nil, true}, {minute, nil, true}, {59 * time.Second, nil, true}, {time.Second, nil, false}},
@@ -607,6 +608,8 @@ func TestKept_LateResult(t *testing.T) {
 		"known in between": {{0, nil, true}, {minute, func(kt *keptTest) { kt.gh.known["r1"] = true }, true}, {time.Hour, func(kt *keptTest) { kt.gh.known["r1"] = false }, true}, {2 * minute, nil, false}},
 		"Gitea, polls":     {{0, useGitea, true}, {minute, poll, true}, {minute, nil, false}},
 		"Gitea, long poll": {{0, func(kt *keptTest) { useGitea(kt); poll(kt) }, true}, {10 * minute, nil, true}, {minute, poll, false}},
+		"Gitea, failures":  {{0, useGitea, true}, {5 * minute, noAnswer, true}, {minute, noAnswer, true}, {minute, poll, false}},
+		"Gitea, no answer": {{0, useGitea, true}, {5 * minute, noAnswer, true}, {25 * minute, noAnswer, false}},
 		"Gitea, no polls":  {{0, useGitea, true}, {29 * minute, nil, true}, {minute, nil, false}},
 	} {
 		t.Run(name, func(t *testing.T) {

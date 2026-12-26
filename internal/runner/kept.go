@@ -47,12 +47,16 @@ func (m *Manager) keepTime(poolID string) time.Duration {
 	return keep
 }
 
-// JobsChecked notes that arvm has asked Gitea about all jobs that it knows, and when it
-// began to do so.
-func (m *Manager) JobsChecked(began time.Time) {
+// JobsChecked notes that arvm has asked Gitea about the jobs that it knows, and when it
+// began to do so. Gitea did not answer about the jobs of the runners in unanswered.
+func (m *Manager) JobsChecked(began time.Time, unanswered []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.jobsChecked = began
+	m.unanswered = make(map[string]bool, len(unanswered))
+	for _, id := range unanswered {
+		m.unanswered[id] = true
+	}
 }
 
 // awaitsResult reports whether the job of a runner that its provider does not know may
@@ -73,7 +77,7 @@ func (m *Manager) awaitsResult(r *store.Runner, answers bool) bool {
 	if waited >= keep {
 		return false // Its time would be over
 	}
-	return !answers || waited < resultGrace || r.Provider == config.ProviderGitea && !m.jobsChecked.After(since)
+	return !answers || waited < resultGrace || r.Provider == config.ProviderGitea && (!m.jobsChecked.After(since) || m.unanswered[r.ID])
 }
 
 // isKept reports whether the time of a kept runner is not over.

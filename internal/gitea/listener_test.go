@@ -119,6 +119,9 @@ type listenerTest struct {
 	last      types.JobEvent
 	eventErr  error
 	checked   []time.Time // When the polls began after which JobsChecked was called
+	// unanswered has the runners of the last call of JobsChecked
+	unanswered []string
+	waited     []string // How long the jobs waited, for each event with that
 	// onConverge may wait
 	onConverge func()
 	// create makes Converge create runners like the real dispatcher
@@ -159,7 +162,10 @@ func (lt *listenerTest) JobGivenBack(runner string, event types.JobEvent, forget
 	return lt.event(event, what)
 }
 
-func (lt *listenerTest) JobsChecked(began time.Time) { lt.checked = append(lt.checked, began) }
+func (lt *listenerTest) JobsChecked(began time.Time, unanswered []string) {
+	lt.checked = append(lt.checked, began)
+	lt.unanswered = slices.Sorted(slices.Values(unanswered))
+}
 
 func (lt *listenerTest) event(event types.JobEvent, what string) error {
 	lt.mu.Lock()
@@ -171,6 +177,9 @@ func (lt *listenerTest) event(event types.JobEvent, what string) error {
 		lt.Errorf("Unexpected provider in %+v", event)
 	}
 	lt.last = event
+	if event.Waited != nil {
+		lt.waited = append(lt.waited, fmt.Sprintf("%d %s", event.RequestID, *event.Waited))
+	}
 	lt.events = append(lt.events, strings.TrimSpace(fmt.Sprintf("%d on %d %s", event.RequestID, event.RunnerID, what)))
 	return nil
 }
@@ -1148,6 +1157,161 @@ func TestListener_JobsChecked(t *testing.T) {
 	}
 }
 
+// Only the runners whose job may have ended without arvm knowing it wait longer.
+func TestListener_Unanswered(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	want := func(when string, runners ...string) {
+		t.Helper()
+		if lt.poll(); !slices.Equal(lt.unanswered, runners) {
+			t.Errorf("%s: expected %q, got %q", when, runners, lt.unanswered)
+		}
+	}
+	for id := range int64(3) {
+		name := fmt.Sprintf("r%d", id+1)
+		lt.runner(name, "a", 40+id, "busy")
+		lt.running(id+1, 40+id, name, "linux")
+	}
+	want("all are listed")
+	lt.queued(9, "linux")
+	lt.poll()
+	lt.completed(1, 40, "failure")
+	lt.completed(2, 41, "failure")
+	delete(lt.api.jobs, 9)
+	lt.api.getErrs[1], lt.api.getErrs[9] = errServer, errServer
+	want("a request fails", "r1")
+	lt.wantEvents("1 on 40 started", "2 on 41 started", "3 on 42 started", "2 on 41 completed failed")
+	lt.api.getErrs[1] = ErrRepositoryNotFound
+	want("the repository is gone")
+	lt.api.getErrs[1] = errServer
+	want("it fails again", "r1")
+	delete(lt.api.getErrs, 1)
+	want("an answer")
+
+	// Too many jobs for one poll
+	for id := range int64(maxLookups + 1) {
+		lt.runner(fmt.Sprintf("s%d", id), "a", 100+id, "busy")
+		lt.running(100+id, 100+id, fmt.Sprintf("s%d", id), "linux")
+	}
+	lt.poll()
+	for id := range int64(maxLookups + 1) {
+		lt.completed(100+id, 100+id, "failure")
+	}
+	want("left out because of the limit", fmt.Sprintf("s%d", maxLookups))
+	want("the rest")
+}
+
+func TestListener_Waits(t *testing.T) {
+	ended := func(lt *listenerTest, id int64, ran time.Duration) {
+		lt.completed(id, 42, "success")
+		job := lt.api.jobs[id]
+		// The clock of Gitea is wrong
+		job.StartedAt = time.Now().Add(-1000 * time.Hour)
+		job.CompletedAt = job.StartedAt.Add(ran)
+		lt.api.jobs[id] = job
+	}
+	type step func(lt *listenerTest)
+	queued := func(lt *listenerTest) { lt.queued(7, "linux") }
+	running := func(lt *listenerTest) { lt.running(7, 42, "r1", "linux") }
+	blocked := func(lt *listenerTest) { lt.api.jobs[7] = Job{ID: 7, Status: "waiting", Repository: "o/r", RunID: 5} }
+	nothing := func(*listenerTest) {}
+	outage := func(lt *listenerTest) { lt.api.listErr = errServer }
+	over := func(lt *listenerTest) { lt.api.listErr = nil }
+	both := func(steps ...step) step {
+		return func(lt *listenerTest) {
+			for _, s := range steps {
+				s(lt)
+			}
+		}
+	}
+	incomplete := func(on bool) step {
+		return func(lt *listenerTest) {
+			lt.api.onList = func(_ context.Context, _ string, list *JobList) {
+				if on {
+					list.Incomplete = errListLimit
+				}
+			}
+		}
+	}
+	restart := func(lt *listenerTest) {
+		now := lt.l.now
+		lt.l = NewListener(lt.api, 10*time.Second, lt.pools, lt.store, lt, lt, lt.l.log)
+		lt.l.now = now
+	}
+	// There is a poll after each step, and 10 seconds between two of them
+	for name, tt := range map[string]struct {
+		steps []step
+		want  []string
+	}{
+		"waits":                       {[]step{nothing, queued, nothing, running, nothing}, []string{"7 20s"}},
+		"blocked first":               {[]step{nothing, blocked, nothing, queued, running}, []string{"7 10s"}},
+		"waits since before arvm":     {[]step{queued, nothing, running}, nil},
+		"runs since before arvm":      {[]step{running}, nil},
+		"restart":                     {[]step{nothing, queued, restart, nothing, running}, nil},
+		"restart while it runs":       {[]step{nothing, queued, running, restart, nothing}, []string{"7 10s"}},
+		"never seen waiting":          {[]step{nothing, running}, []string{"7 0s"}},
+		"never seen after an outage":  {[]step{nothing, outage, both(over, running)}, nil},
+		"never seen, incomplete list": {[]step{incomplete(true), both(incomplete(false), running)}, nil},
+		"outage":                      {[]step{nothing, queued, outage, nothing, both(over, running)}, []string{"7 30s"}},
+		"appears during an outage":    {[]step{nothing, outage, queued, over, running}, []string{"7 10s"}},
+		"canceled":                    {[]step{nothing, queued, func(lt *listenerTest) { lt.completed(7, 0, "cancelled") }, nothing}, nil},
+		"short job":                   {[]step{nothing, queued, nothing, func(lt *listenerTest) { ended(lt, 7, 4*time.Second) }}, []string{"7 16s"}},
+		"job longer than the polls":   {[]step{nothing, queued, func(lt *listenerTest) { ended(lt, 7, time.Minute) }}, []string{"7 0s"}},
+		"short job without times":     {[]step{nothing, queued, func(lt *listenerTest) { lt.completed(7, 42, "success") }}, nil},
+		"given back":                  {[]step{nothing, queued, running, queued, nothing, running}, []string{"7 10s"}},
+		"another job with the ID": {[]step{nothing, queued, running, func(lt *listenerTest) {
+			lt.api.jobs[7] = Job{ID: 7, Status: JobQueued, Labels: []string{"linux"}, Repository: "o/r", RunID: 6}
+		}, nothing, func(lt *listenerTest) {
+			lt.api.jobs[7] = Job{ID: 7, Status: JobInProgress, Labels: []string{"linux"}, Repository: "o/r", RunID: 6, RunnerID: 42, RunnerName: "r1"}
+		}}, []string{"7 10s", "7 20s"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lt := newListenerTest(t, giteaPool("a", "linux"))
+			lt.runner("r1", "a", 42, "idle")
+			now := time.Now()
+			lt.l.now = func() time.Time { return now }
+			for _, s := range tt.steps {
+				s(lt)
+				_ = lt.l.poll(t.Context(), t.Context())
+				now = now.Add(10 * time.Second)
+			}
+			if !slices.Equal(lt.waited, tt.want) {
+				t.Errorf("Expected %q, got %q", tt.want, lt.waited)
+			}
+		})
+	}
+}
+
+// What arvm remembers about the waits has an end.
+func TestListener_WaitsAreForgotten(t *testing.T) {
+	lt := newListenerTest(t, giteaPool("a", "linux"))
+	lt.poll()
+	lt.queued(1, "linux")
+	lt.queued(2, "linux")
+	lt.queued(3, "linux")
+	lt.poll()
+	lt.completed(1, 0, "cancelled")
+	delete(lt.api.jobs, 2)
+	lt.api.getErrs[2] = ErrRepositoryNotFound
+	lt.poll()
+	lt.poll()
+	if len(lt.l.waits) != 1 || lt.l.waits[3] == nil {
+		t.Errorf("Expected only job 3 to be left, got %v", lt.l.waits)
+	}
+
+	// Beyond the limit, a job is not taken for one that did not wait
+	lt.runner("r1", "a", 42, "idle")
+	for id := int64(1000); len(lt.l.waits) < maxWaits; id++ {
+		lt.l.waits[id], lt.l.tracked[id] = &wait{}, &trackedJob{}
+	}
+	lt.queued(4, "linux")
+	lt.l.update(&JobList{Jobs: []Job{lt.api.jobs[4]}}, &JobList{})
+	lt.running(4, 42, "r1", "linux")
+	lt.l.update(&JobList{}, &JobList{Jobs: []Job{lt.api.jobs[4]}})
+	if len(lt.l.waits) > maxWaits || len(lt.waited) != 0 {
+		t.Errorf("Expected at most %d jobs and no wait, got %d and %q", maxWaits, len(lt.l.waits), lt.waited)
+	}
+}
+
 // A kept runner is not registered any more, so its ID is 0 like that of no runner.
 func TestListener_KeptRunner(t *testing.T) {
 	lt := newListenerTest(t, giteaPool("a", "linux"))
@@ -1511,7 +1675,7 @@ func (w *world) JobStarted(event types.JobEvent) error {
 	return nil
 }
 
-func (w *world) JobsChecked(time.Time) {}
+func (w *world) JobsChecked(time.Time, []string) {}
 
 func (w *world) JobGivenBack(_ string, event types.JobEvent, _ bool) error {
 	if r, same := w.event(event, "return"); same {

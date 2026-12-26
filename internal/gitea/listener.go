@@ -32,6 +32,9 @@ const (
 	// they left the lists. Without it, users could fill arvm's memory by creating
 	// and canceling jobs.
 	maxMissing = 10000
+	// maxWaits is for how many listed jobs arvm remembers since when they wait. The
+	// waiting times of others are not known.
+	maxWaits = maxListJobs
 	// maxLabelSets is for how many sets of labels arvm logs that no pool has them
 	maxLabelSets = 100
 
@@ -71,8 +74,9 @@ type JobTracker interface {
 	// Otherwise nothing will say how the job of the record ended
 	JobGivenBack(runner string, event types.JobEvent, forget bool) error
 	// JobsChecked is called after each poll that worked, once the jobs that ended before it
-	// began were passed on
-	JobsChecked(began time.Time)
+	// began were passed on. unanswered has the IDs of arvm's runners whose job is in no
+	// list and about which Gitea did not answer
+	JobsChecked(began time.Time, unanswered []string)
 }
 
 // Listener asks Gitea for jobs, since Gitea does not send them. It passes on the
@@ -107,8 +111,19 @@ type Listener struct {
 	tracked    map[int64]*trackedJob // By the ID of the job
 	loaded     bool                  // The unfinished jobs of the store are tracked
 	incomplete bool                  // The jobs of the last poll were not all
+	waits      map[int64]*wait       // By the ID of the job, for those that are listed or tracked
+	polled     bool                  // Since arvm started
+	whole      bool                  // The last poll worked, and waits has all of its jobs
 	forgot     bool                  // Jobs were forgotten because of maxMissing
 	labelSets  map[string]bool       // The labels that were logged since no pool has them
+}
+
+// wait says since when a job waits for a runner.
+type wait struct {
+	runID int64
+	// since is when arvm first saw the job wait. It is zero if that is not known, or if
+	// the wait is over
+	since time.Time
 }
 
 // trackedJob is a job until Gitea says that it is completed.
@@ -124,6 +139,9 @@ type trackedJob struct {
 
 	missing time.Time // Since when Gitea says nothing about the job. Zero if it does
 	asked   time.Time // When arvm last asked for it
+	// unanswered is set while the job is missing and Gitea has not answered since the last
+	// lists
+	unanswered bool
 	// lost is since when the job's repository is gone and its runner not busy, and
 	// lostSeen when that was last so
 	lost, lostSeen time.Time
@@ -192,6 +210,7 @@ func NewListener(api API, interval time.Duration, pools *pool.Manager, s *store.
 		minBackoff:       5 * time.Second,
 		maxBackoff:       5 * time.Minute,
 		tracked:          make(map[int64]*trackedJob),
+		waits:            make(map[int64]*wait),
 		labelSets:        make(map[string]bool),
 	}
 }
@@ -289,10 +308,12 @@ func (l *Listener) poll(ctx, runnerCtx context.Context) error {
 	// A job that starts in the meantime is in both lists instead of in none
 	queued, err := l.api.ListJobs(ctx, JobQueued)
 	if err != nil {
+		l.missedPoll()
 		return err
 	}
 	running, err := l.api.ListJobs(ctx, JobInProgress)
 	if err != nil {
+		l.missedPoll()
 		return err
 	}
 
@@ -304,9 +325,30 @@ func (l *Listener) poll(ctx, runnerCtx context.Context) error {
 		l.Wake()
 	}
 	if ctx.Err() == nil {
-		l.jobs.JobsChecked(began)
+		l.jobs.JobsChecked(began, l.unanswered())
 	}
 	return nil
+}
+
+// missedPoll notes that jobs may have begun to wait without arvm seeing it.
+func (l *Listener) missedPoll() {
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	l.whole = false
+}
+
+// unanswered returns the IDs of arvm's runners whose job may have ended without arvm
+// knowing it.
+func (l *Listener) unanswered() []string {
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	var runners []string
+	for _, t := range l.tracked {
+		if t.runner != "" && t.unanswered {
+			runners = append(runners, t.runner)
+		}
+	}
+	return runners
 }
 
 // lookUpAll asks for as many jobs as the limits allow.
@@ -382,6 +424,7 @@ func (l *Listener) update(queued, running *JobList) (ours, others []missingJob) 
 			}
 		}
 	}
+	l.noteWaits(jobs, listed, complete)
 	// First, since the runner of such a job can have another one already
 	for _, job := range jobs {
 		l.giveBack(job)
@@ -406,6 +449,7 @@ func (l *Listener) update(queued, running *JobList) (ours, others []missingJob) 
 		if t.missing.IsZero() {
 			t.missing = now
 		}
+		t.unanswered = true
 		if complete {
 			t.waiting = false
 		}
@@ -432,6 +476,60 @@ func (l *Listener) update(queued, running *JobList) (ours, others []missingJob) 
 		}
 	}
 	return ours, others
+}
+
+// noteWaits remembers since when the listed jobs wait, and forgets the jobs that are gone.
+// complete says whether the lists have all jobs. The caller holds stateMu.
+func (l *Listener) noteWaits(jobs []Job, listed map[int64]bool, complete bool) {
+	for id := range l.waits {
+		if !listed[id] && l.tracked[id] == nil {
+			delete(l.waits, id)
+		}
+	}
+	for _, job := range jobs {
+		w := l.waits[job.ID]
+		if w != nil && !(Job{RunID: w.runID}).replacedBy(job) {
+			continue
+		}
+		if w == nil && len(l.waits) >= maxWaits {
+			complete = false
+			continue
+		}
+		w = &wait{runID: job.RunID}
+		// A job that was waiting before arvm started has no known start. One that arvm never
+		// saw waiting did not wait for longer than the time since the poll before
+		if job.Status == JobQueued && l.polled || job.Status != JobQueued && l.whole {
+			w.since = l.now()
+		}
+		l.waits[job.ID] = w
+	}
+	l.polled, l.whole = true, complete
+}
+
+// waited returns how long a job waited until it started, or nil if that is not known. The
+// caller holds stateMu.
+func (l *Listener) waited(job Job) *time.Duration {
+	w := l.waits[job.ID]
+	if w == nil || w.since.IsZero() {
+		return nil
+	}
+	// Both ends are when arvm noticed them, since the clock of Gitea can be wrong
+	d := l.now().Sub(w.since)
+	if job.Status == JobCompleted {
+		if job.StartedAt.IsZero() || job.CompletedAt.Before(job.StartedAt) {
+			return nil
+		}
+		d -= job.CompletedAt.Sub(job.StartedAt)
+	}
+	return new(max(d, 0))
+}
+
+// waitOver notes that the wait of a job counted, so that it does not count again if Gitea
+// takes the job back from its runner. The caller holds stateMu.
+func (l *Listener) waitOver(id int64) {
+	if w := l.waits[id]; w != nil {
+		w.since = time.Time{}
+	}
 }
 
 // since returns when arvm last asked for a job, or when it left the lists.
@@ -545,7 +643,7 @@ func (l *Listener) see(groups []pool.Group, job Job) (hasPool bool) {
 		// The runner that a stored job had is gone
 		t = &trackedJob{}
 	}
-	t.missing, t.lost = time.Time{}, time.Time{}
+	t.missing, t.lost, t.unanswered = time.Time{}, time.Time{}, false
 	if job.RunnerID != 0 || t.stored {
 		r, err := l.runnerOf(job)
 		switch {
@@ -578,11 +676,14 @@ func (l *Listener) see(groups []pool.Group, job Job) (hasPool bool) {
 		return true
 	}
 	t.stored = true
-	if err := l.jobs.JobStarted(jobEvent(job)); err != nil {
+	event := jobEvent(job)
+	event.Waited = l.waited(job)
+	if err := l.jobs.JobStarted(event); err != nil {
 		l.log.Error().Err(err).Int64("job_id", job.ID).Msg("Failed to record that a job started")
 		return true
 	}
 	t.started = true
+	l.waitOver(job.ID)
 	return true
 }
 
@@ -657,6 +758,7 @@ func (l *Listener) lookUp(parent, runnerCtx context.Context, m missingJob) (aske
 		l.complete(runnerCtx, t, gone)
 	default:
 		if errors.Is(err, ErrRepositoryNotFound) {
+			t.unanswered = false // There will not be another answer
 			l.forgetRepository(runnerCtx, m.repository)
 		}
 		if l.tracked[m.id] == t && t.stored && !t.warned {
@@ -733,7 +835,11 @@ func (l *Listener) checkLost(ctx, runnerCtx context.Context, t *trackedJob, runn
 // caller holds stateMu.
 func (l *Listener) complete(ctx context.Context, t *trackedJob, job Job) {
 	if job.RunnerID != 0 || t.stored {
-		if err := l.jobs.JobCompleted(ctx, jobEvent(job)); err != nil {
+		event := jobEvent(job)
+		if job.Status == JobCompleted {
+			event.Waited = l.waited(job)
+		}
+		if err := l.jobs.JobCompleted(ctx, event); err != nil {
 			l.log.Error().Err(err).Int64("job_id", job.ID).Msg("Failed to record that a job completed")
 			return
 		}
