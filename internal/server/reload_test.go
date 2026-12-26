@@ -124,6 +124,7 @@ func TestReload(t *testing.T) {
 	name := rt.srv.cfg.Pools[0].Name
 	larger := func(cfg *config.Config) {
 		cfg.Pools[0].MaxRunners, cfg.Pools[0].MinRunners = 7, 2
+		cfg.Pools[0].PricePerMinute = new(0.006)
 		cfg.Global.MaxConcurrentRunners = 3
 		cfg.Logging.RunnerLogs.RetentionDays, cfg.Logging.JobHistory.RetentionDays = 1, 2
 	}
@@ -168,6 +169,10 @@ func TestReload(t *testing.T) {
 	}
 	if want := `"setting":"pools[` + name + `].max_runners","old":`; strings.Count(rt.log.String(), want) != 1 || !strings.Contains(rt.log.String(), `"new":7`) {
 		t.Errorf("Expected the setting with its values once in the log:\n%s", rt.log)
+	}
+
+	if price := rt.srv.poolMgr.Get(name).Config.PricePerMinute; price == nil || *price != 0.006 || !strings.Contains(rt.log.String(), `price_per_minute","old":null,"new":0.006`) {
+		t.Errorf("Expected the new price, also in the log:\n%s", rt.log)
 	}
 
 	// The next one compares with the new settings

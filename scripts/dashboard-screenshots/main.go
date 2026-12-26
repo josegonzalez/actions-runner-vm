@@ -44,8 +44,8 @@ func main() {
 	must(err)
 
 	pools := []config.PoolConfig{
-		{Name: "linux-large", Backend: "orbstack-local", Labels: []string{"self-hosted", "linux", "x64", "large"}, MaxRunners: 10},
-		{Name: "linux-small", Backend: "orbstack-local", Labels: []string{"self-hosted", "linux", "x64", "small"}, MaxRunners: 20},
+		{Name: "linux-large", Backend: "orbstack-local", Labels: []string{"self-hosted", "linux", "x64", "large"}, MaxRunners: 10, PricePerMinute: new(0.012)},
+		{Name: "linux-small", Backend: "orbstack-local", Labels: []string{"self-hosted", "linux", "x64", "small"}, MaxRunners: 20, PricePerMinute: new(0.006)},
 		{Name: "pi-arm64", Backend: "pi1", Labels: []string{"self-hosted", "linux", "arm64"}, MaxRunners: 2, Enabled: new(false)},
 	}
 
@@ -135,6 +135,31 @@ func main() {
 		}
 		must(s.UpdateJob(j))
 	}
+
+	// Older jobs, only for the usage
+	for i, x := range []struct {
+		pool, repo string
+		jobs       int
+		duration   time.Duration
+	}{
+		{"linux-large", "acme/api", 212, 412 * time.Second},
+		{"linux-small", "acme/web", 340, 95 * time.Second},
+		{"linux-small", "acme/api", 118, 51 * time.Second},
+		{"linux-small", "acme/docs", 41, 134 * time.Second},
+		{"pi-arm64", "acme/firmware", 26, 1130 * time.Second},
+	} {
+		for n := range x.jobs {
+			end := now.AddDate(0, 0, -8-n%20)
+			j := &store.Job{GitHubJobID: int64(41000000 + i*1000 + n), PoolID: x.pool, Repository: ns(x.repo), Status: "completed", QueuedAt: end.Add(-x.duration)}
+			must(s.CreateJob(j))
+			j.StartedAt, j.CompletedAt, j.Result = nt(end.Add(-x.duration+time.Duration(n%9)*time.Second)), nt(end), ns("succeeded")
+			if n%50 == 49 {
+				j.StartedAt = sql.NullTime{}
+			}
+			must(s.UpdateJob(j))
+		}
+	}
+	must(s.SetSetting("job_history_since", now.AddDate(0, -3, 0).UTC().Format(time.RFC3339)))
 
 	_, admin, err := s.CreateToken("ops-laptop", []string{"admin"}, 0)
 	must(err)

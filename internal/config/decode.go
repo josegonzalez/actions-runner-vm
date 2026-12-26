@@ -106,7 +106,7 @@ func normalize(value any) any {
 		}
 		return object
 	default: // A date or time
-		return notWhole
+		return notNumber
 	}
 }
 

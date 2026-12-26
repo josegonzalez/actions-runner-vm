@@ -50,6 +50,8 @@ await p.goto(`${base}/pools`);
 await shot(p, "pools");
 await p.goto(`${base}/jobs?since=7d`);
 await shot(p, "jobs");
+await p.goto(`${base}/usage`);
+await shot(p, "usage");
 await p.goto(`${base}/tokens`);
 await shot(p, "tokens");
 await p.goto(`${base}/config`);

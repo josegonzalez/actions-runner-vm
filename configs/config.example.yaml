@@ -128,6 +128,7 @@ pools:
     min_runners: 0
     # max_job_time: 8h  # stop jobs that run longer, no limit by default
     # keep_failed: 30m  # keep the machine of a failed job, read the docs first
+    # price_per_minute: 0.006  # of the GitHub runner that this pool replaces, to estimate costs
     ephemeral: true
     # enabled: false  # create no runners here until arvmctl pool enable
 

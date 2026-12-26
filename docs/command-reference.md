@@ -273,6 +273,23 @@ arvmctl job list --since 7d
 
 The output has the same [fields](http-api.md#job-fields) as the API.
 
+### Usage
+
+| Command | Description |
+|---------|-------------|
+| `arvmctl usage` | Show how many minutes the jobs of each repository used, with the most first, and what they would have [cost elsewhere](configuration.md#estimated-costs). |
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--since` | `30d` | How far back to look, as for [`arvmctl job list`](#jobs). |
+| `--pool`, `-p` | None | Only count jobs of this pool. |
+
+```bash
+arvmctl usage --since 7d --pool linux-runners
+```
+
+The output has the same [fields](http-api.md#usage-fields) as the API. `covered_since` says since when arvm has all jobs.
+
 ### Configuration files
 
 These commands do not contact the server, and need no token.

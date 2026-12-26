@@ -86,7 +86,7 @@ func (s *Server) applyReload(cfg *config.Config) {
 	s.log.Info().Int("changed", len(changes)).Msg("Reloaded the configuration")
 	s.log.SetLevel(to)
 
-	s.poolMgr.SetLimits(cfg.Pools)
+	s.poolMgr.Reload(cfg.Pools)
 	s.dispatcher.SetMaxRunners(cfg.Global.MaxConcurrentRunners)
 	s.retention.Store(&cfg.Logging)
 	warnKeepFailed(s.log, cfg)

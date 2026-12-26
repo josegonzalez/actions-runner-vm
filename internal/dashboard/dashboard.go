@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/usage"
 )
 
 //go:embed templates static
@@ -51,6 +52,7 @@ type Deps struct {
 	CheckHost func(*http.Request) string
 	// Disconnected returns the names of the providers that do not answer
 	Disconnected func() []string
+	Usage        *usage.Reporter
 	// RunURL returns the address of a job's run at its provider, or "" if there
 	// is none
 	RunURL func(*store.Job) string
@@ -130,6 +132,7 @@ func (d *Dashboard) Routes() []Route {
 		{Method: http.MethodPost, Path: "/pools/{name}/enable", Scope: store.ScopeWrite, Handler: d.handleEnablePool},
 		{Method: http.MethodPost, Path: "/pools/{name}/disable", Scope: store.ScopeWrite, Handler: d.handleDisablePool},
 		{Method: http.MethodGet, Path: "/jobs", Scope: store.ScopeRead, Handler: d.handleJobs},
+		{Method: http.MethodGet, Path: "/usage", Scope: store.ScopeRead, Handler: d.handleUsage},
 		{Method: http.MethodGet, Path: "/tokens", Scope: store.ScopeAdmin, Handler: d.handleTokens},
 		{Method: http.MethodPost, Path: "/tokens", Scope: store.ScopeAdmin, Handler: d.handleCreateToken},
 		{Method: http.MethodGet, Path: "/tokens/{id}/revoke", Scope: store.ScopeAdmin, Handler: d.handleRevokeTokenConfirm},

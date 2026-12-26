@@ -85,6 +85,12 @@ A job's name links to its workflow run on GitHub, here and on the page of the ru
 
 ![The job list for the last 7 days](images/dashboard/jobs.png)
 
+### Usage
+
+This page shows how many minutes the jobs of each repository used in the last 24 hours, 7 days or 30 days, and the time since when arvm has the jobs. The cost only appears if a pool has a [`price_per_minute`](configuration.md#estimated-costs). It is a rough estimate. Point at a long name that is cut to see all of it.
+
+![The usage of repositories in the last 30 days](images/dashboard/usage.png)
+
 ### Tokens
 
 **Expires in** takes a duration such as `12h`, `7d` or `1d12h`. Leave it empty for a token that does not expire. Expired tokens stay in the list, like revoked ones.

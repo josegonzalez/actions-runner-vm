@@ -184,6 +184,7 @@ If arvm listens on an address other than localhost and the mode is `none` or `op
 | POST | `/api/v1/pause` | Pause arvm: create no runners, and remove those that have no job. |
 | POST | `/api/v1/resume` | End a pause. |
 | GET | `/api/v1/jobs` | List jobs. Filter with `pool`, and with `since` as a duration such as `24h`, the default, `7d` or `1d12h`. |
+| GET | `/api/v1/usage` | Show how many minutes the jobs of each repository used. Filter with `pool`, and with `since` as a duration such as `30d`, the default, or `24h`. An invalid `since` gives `400 Bad Request`. |
 | GET | `/api/v1/metrics` | Get the [metrics](#metrics) in the Prometheus format. |
 | POST | `/api/v1/tokens` | Create a token from a `name`, a list of `scopes` and, if it should [expire](#use-a-token), `expires_in`. Returns `201 Created` with the token, which is not shown again. |
 | GET | `/api/v1/tokens` | List [tokens](#token-fields), without the tokens themselves. |
@@ -314,6 +315,42 @@ If arvm listens on an address other than localhost and the mode is `none` or `op
 Every job has `id`, `provider`, `github_job_id`, `pool_id`, `status` and `queued_at`. The other fields are left out when they have no value, such as `completed_at` while the job runs. Jobs with the status `unknown` have no `result` and no `completed_at` either.
 
 `github_job_id` and `github_run_id` hold the IDs of the job's provider, whichever it is. Two providers can give different jobs the same ID, so use them together with `provider`.
+
+## Usage fields
+
+`/api/v1/usage` adds up the completed jobs that ended in a period, which ends now. A job that started before the period counts in full, and one that still runs does not count. Example:
+
+```json
+{
+  "since": "2026-11-25T09:00:00Z",
+  "covered_since": "2026-12-01T09:00:00Z",
+  "usage": [
+    {
+      "repository": "my-org/my-repo",
+      "pool": "linux-runners",
+      "jobs": 4,
+      "unknown": 1,
+      "minutes": 3.5,
+      "billed_minutes": 4,
+      "cost": 0.024
+    }
+  ]
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `since` | Start of the period that you asked for. |
+| `covered_since` | Time since when the numbers cover all jobs. It is later than `since` if arvm did not run yet, or if it [deleted older jobs](configuration.md#storage), also after you raised the retention. After an update from a version without this report, it is the end of the oldest job. |
+| `usage` | One entry for each repository and pool, those with the most minutes first. It is `[]` if there are no jobs. |
+| `repository`, `pool` | Repository, as `owner/name`, and name of the pool. `repository` is empty if arvm does not know it. |
+| `jobs` | Number of jobs. |
+| `unknown` | How many of them have no duration, such as jobs with the status `unknown`. They have no minutes. |
+| `minutes` | How long the jobs ran, with two decimals. |
+| `billed_minutes` | The same with each job rounded up to a whole minute, as GitHub does. |
+| `cost` | `billed_minutes` times the present [`price_per_minute`](configuration.md#estimated-costs) of the pool, with four decimals. Left out if the pool has none. |
+
+arvm makes one report at a time, since each one reads all stored jobs. If others take longer than 10 seconds, the answer is `503 Service Unavailable`.
 
 ## Token fields
 

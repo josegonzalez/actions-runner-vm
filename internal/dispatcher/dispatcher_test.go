@@ -302,7 +302,7 @@ func TestConverge_ChangedLimits(t *testing.T) {
 	if len(f.created) != 1 {
 		t.Fatalf("Expected 1 runner, got %d", len(f.created))
 	}
-	pools.SetLimits([]config.PoolConfig{{Name: "p", MaxRunners: 2}, {Name: "unknown", MaxRunners: 5}})
+	pools.Reload([]config.PoolConfig{{Name: "p", MaxRunners: 2}, {Name: "unknown", MaxRunners: 5}})
 	d.SetMaxRunners(1)
 	converge(t, d, g, Demand{Assigned: 2})
 	if len(f.created) != 1 {
@@ -314,7 +314,7 @@ func TestConverge_ChangedLimits(t *testing.T) {
 		t.Errorf("Expected a second runner, got %d", len(f.created))
 	}
 
-	pools.SetLimits([]config.PoolConfig{{Name: "p", MaxRunners: 1}})
+	pools.Reload([]config.PoolConfig{{Name: "p", MaxRunners: 1}})
 	converge(t, d, g, Demand{Assigned: 2})
 	if active, err := pools.ActiveRunners("p"); err != nil || active != 2 || len(f.created) != 2 {
 		t.Errorf("Expected both runners to stay and no other, got %d active, %d created, %v", active, len(f.created), err)

@@ -103,6 +103,28 @@ type Job struct {
 	CompletedAt time.Time `json:"completed_at,omitzero"`
 }
 
+// UsageReport is how much the jobs that ended since a time used.
+type UsageReport struct {
+	Since time.Time `json:"since"`
+	// CoveredSince is later than Since if the server does not have the jobs before it
+	CoveredSince time.Time `json:"covered_since"`
+	Usage        []Usage   `json:"usage"`
+}
+
+// Usage is what the jobs of a repository used in a pool.
+type Usage struct {
+	Repository string `json:"repository"` // Empty if it is not known
+	Pool       string `json:"pool"`
+	Jobs       int    `json:"jobs"`
+	// Unknown counts the jobs whose duration is not known. They have no minutes
+	Unknown int     `json:"unknown"`
+	Minutes float64 `json:"minutes"`
+	// BilledMinutes has each job rounded up to a whole minute
+	BilledMinutes int64 `json:"billed_minutes"`
+	// Cost is nil if the pool has no price
+	Cost *float64 `json:"cost,omitempty"`
+}
+
 // Token is a new API token. The server does not show Token again. ExpiresAt is
 // zero, and left out of its JSON, if the token does not expire.
 type Token struct {
@@ -451,6 +473,32 @@ func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string)
 		return nil, err
 	}
 	return jobs, nil
+}
+
+// GetUsage returns how much the jobs of each repository and pool used, with the most
+// minutes first. An empty pool stands for all pools.
+func (c *Client) GetUsage(ctx context.Context, since time.Duration, pool string) (*UsageReport, error) {
+	params := url.Values{}
+	params.Set("since", since.String())
+	if pool != "" {
+		params.Set("pool", pool)
+	}
+
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/usage", params, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(resp)
+	}
+
+	var report UsageReport
+	if err := c.decode(resp, &report); err != nil {
+		return nil, err
+	}
+	return &report, nil
 }
 
 // ErrTokenMayExist means that the server may have created a token, although

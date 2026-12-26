@@ -18,6 +18,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
 	"github.com/josegonzalez/actions-runner-vm/internal/runner"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
+	"github.com/josegonzalez/actions-runner-vm/internal/usage"
 )
 
 // Server is the HTTP API server.
@@ -28,6 +29,7 @@ type Server struct {
 	poolMgr    *pool.Manager
 	dispatcher *dispatcher.Dispatcher
 	metrics    *metrics.Metrics
+	usage      *usage.Reporter
 	log        *logging.Logger
 	server     *http.Server
 	router     *mux.Router
@@ -77,6 +79,7 @@ func NewServer(
 		poolMgr:    poolMgr,
 		dispatcher: d,
 		metrics:    m,
+		usage:      usage.NewReporter(s, poolMgr),
 		log:        log,
 		scopes:     make(map[*mux.Route]string),
 		deleteWait: 20 * time.Second,
@@ -187,6 +190,7 @@ func (s *Server) setupRoutes() {
 
 	// Jobs
 	s.handle(http.MethodGet, "/api/v1/jobs", store.ScopeRead, s.handleListJobs)
+	s.handle(http.MethodGet, "/api/v1/usage", store.ScopeRead, s.handleGetUsage)
 
 	// Metrics
 	s.handle(http.MethodGet, "/api/v1/metrics", store.ScopeRead, s.metrics.Handler(metricsErrorLog{s.log}).ServeHTTP)
@@ -215,6 +219,7 @@ func (s *Server) setupDashboard() {
 		TLS:          func() bool { return s.cfg.TLS.Enabled },
 		CheckHost:    s.checkHost,
 		Disconnected: s.disconnected,
+		Usage:        s.usage,
 		RunURL:       func(j *store.Job) string { return s.runURL(j) },
 		Log:          s.log,
 	})
@@ -401,6 +406,28 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		response = append(response, newJobResponse(j, s.runURL(j)))
 	}
 	s.writeJSON(w, http.StatusOK, response)
+}
+
+// handleGetUsage returns how much the jobs of each repository used.
+func (s *Server) handleGetUsage(w http.ResponseWriter, r *http.Request) {
+	period := usage.DefaultPeriod
+	if since := r.URL.Query().Get("since"); since != "" {
+		var err error
+		if period, err = duration.Parse(since); err != nil {
+			s.writeError(w, http.StatusBadRequest, "invalid since: "+err.Error())
+			return
+		}
+	}
+	report, err := s.usage.Report(r.Context(), period, r.URL.Query().Get("pool"))
+	if errors.Is(err, usage.ErrBusy) {
+		s.writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.writeJSON(w, http.StatusOK, report)
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, status int, data interface{}) {

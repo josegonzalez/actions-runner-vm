@@ -35,6 +35,7 @@ var methods = map[string]func(ctx context.Context, c *Client) error{
 	"Pause":            func(ctx context.Context, c *Client) error { return c.Pause(ctx) },
 	"Resume":           func(ctx context.Context, c *Client) error { return c.Resume(ctx) },
 	"ListJobs":         func(ctx context.Context, c *Client) error { _, err := c.ListJobs(ctx, time.Hour, ""); return err },
+	"GetUsage":         func(ctx context.Context, c *Client) error { _, err := c.GetUsage(ctx, time.Hour, ""); return err },
 	"CreateToken":      func(ctx context.Context, c *Client) error { _, err := c.CreateToken(ctx, "", nil, 0); return err },
 	"ListTokens":       func(ctx context.Context, c *Client) error { _, err := c.ListTokens(ctx); return err },
 	"Ready":            func(ctx context.Context, c *Client) error { _, err := c.Ready(ctx); return err },
