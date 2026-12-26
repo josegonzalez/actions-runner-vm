@@ -322,3 +322,40 @@ func TestOnThisHost(t *testing.T) {
 		}
 	}
 }
+
+// The client creates a configuration for a user that has none, which a check must not do.
+func TestFind_KeepsConfiguration(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	used := filepath.Join(bin, "used")
+	script := "#!/bin/sh\necho \"$INCUS_CONF\" >'" + used + "'\n/bin/mkdir -p \"$HOME/.config/incus\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", home)
+	t.Setenv("INCUS_CONF", "")
+
+	b, err := NewContainer(config.BackendConfig{Name: "test"}, logging.New("debug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []types.InstanceSetting{types.SettingNetwork, types.SettingProfiles} {
+		if err := b.Find(t.Context(), setting, "x"); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(home); err != nil || len(entries) > 0 {
+			t.Errorf("Expected nothing in the user's home directory, got %v, %v", entries, err)
+		}
+		dir, err := os.ReadFile(used)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := strings.TrimSpace(string(dir))
+		if tmp == "" {
+			t.Fatal("Expected a temporary configuration")
+		}
+		if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+			t.Errorf("Expected %s to be deleted, got %v", tmp, err)
+		}
+	}
+}

@@ -496,6 +496,9 @@ func TestCheck_Values(t *testing.T) {
 		{"global: {runner_version: latest}", "global.runner_version: must look like 2.339.1"},
 		{"gitea: {runner_version: v6.2.1}", "gitea.runner_version: must look like 6.2.1"},
 		{"pools: [{instance: {user: Me}}]", "pools[0].instance.user: must look like runner"},
+		{"pools: [{instance: {network: -x}}]", "pools[0].instance.network: must not start with - or contain a colon"},
+		{"pools: [{instance: {profiles: [default, 'a:b']}}]", "pools[0].instance.profiles[1]: must not start with - or contain a colon"},
+		{"pools: [{instance: {profiles: ['']}}]", "pools[0].instance.profiles[0]: must not be empty"},
 		{"pools: [{provider: gitlab}]", "pools[0].provider: must be one of github, gitea"},
 	} {
 		checkProblems(t, tt.content, "yaml", tt.want)

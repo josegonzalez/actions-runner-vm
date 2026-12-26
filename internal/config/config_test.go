@@ -1049,6 +1049,7 @@ func TestValidate_InstanceOptions(t *testing.T) {
 		{"incus-container", InstanceConfig{Profiles: []string{"default", "-x"}}, "instance.profiles"},
 		{"incus-container", InstanceConfig{Profiles: []string{"a:b"}}, "instance.profiles"},
 		{"incus-container", InstanceConfig{Profiles: []string{""}}, "instance.profiles"},
+		{"incus-container", InstanceConfig{Profiles: []string{"default", "gpu", "default"}}, "a profile twice in instance.profiles"},
 		{"docker", InstanceConfig{PidsLimit: -1}, "instance.pids_limit"},
 		{"docker", InstanceConfig{ShmMB: -1}, "instance.shm_mb"},
 	} {

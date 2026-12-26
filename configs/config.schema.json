@@ -807,6 +807,7 @@
                     "default"
                   ]
                 },
+                "uniqueItems": true,
                 "description": "Profiles that replace the default profile, later ones win. They must have a root disk. Only for the Incus types and lxd.",
                 "type": [
                   "array",

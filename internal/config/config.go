@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -282,7 +283,7 @@ type InstanceConfig struct {
 	Network string `yaml:"network" toml:"network" json:"network" jsonschema:"pattern=^[^:-][^:]*$,example=runners"`
 	// Profiles that replace the default profile, later ones win. They must have a root
 	// disk. Only for the Incus types and lxd
-	Profiles []string `yaml:"profiles" toml:"profiles" json:"profiles" jsonschema:"pattern=^[^:-][^:]*$,example=default"`
+	Profiles []string `yaml:"profiles" toml:"profiles" json:"profiles" jsonschema:"uniqueItems=true,pattern=^[^:-][^:]*$,example=default"`
 	// Most processes and threads in the runner's container. Not limited by default. Only
 	// docker uses it
 	PidsLimit int `yaml:"pids_limit" toml:"pids_limit" json:"pids_limit" jsonschema:"minimum=0"`
@@ -531,9 +532,13 @@ func (p PoolConfig) validateOptions(backendType types.BackendType) error {
 		(!dockerNetwork.MatchString(i.Network) || i.Network == "host" || i.Network == "none") {
 		return fmt.Errorf("pool %q must have the name of a Docker network other than host and none as instance.network", p.Name)
 	}
-	for _, name := range i.Profiles {
+	for n, name := range i.Profiles {
 		if !resourceName.MatchString(name) {
 			return fmt.Errorf("pool %q must have instance.profiles that are not empty and do not start with - or contain a colon", p.Name)
+		}
+		// Incus and LXD refuse to create an instance with it
+		if slices.Contains(i.Profiles[:n], name) {
+			return fmt.Errorf("pool %q must not have a profile twice in instance.profiles", p.Name)
 		}
 	}
 	if i.PidsLimit < 0 {
