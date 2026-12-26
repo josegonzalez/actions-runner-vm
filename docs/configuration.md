@@ -125,7 +125,7 @@ global:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`, in lowercase. `warning` is the same as `warn`. |
-| `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state [downloaded runners](backends.md#downloads-of-the-runner) and [actions](#actions-on-the-host). |
+| `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state, [downloaded runners](backends.md#downloads-of-the-runner) and [actions](#actions-on-the-host). |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools, of GitHub and [Gitea](gitea.md#the-shared-limit) together. Jobs above the limit wait on GitHub or Gitea. |
 | `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
 | `fast_refill` | `true` | Create a missing runner [as soon as another one is deleted](#replacing-runners), instead of up to 10 seconds later. |
@@ -188,10 +188,10 @@ global:
 - **Entries:** `owner/repository@reference`, where the reference is the tag, branch or full commit that the workflows use. Leave out a path, so `github/codeql-action@v3` is for `github/codeql-action/init@v3`. arvm does not look into composite actions, so list the actions that they use too.
 - **Backends:** only those on arvm's own host, as for [downloads of the runner](backends.md#downloads-of-the-runner). On others, jobs download the actions. If no GitHub pool has a backend on this host, arvm logs a warning. Runners for Gitea do not use the files.
 - **Only public repositories on github.com:** arvm downloads the files without signing in. With GitHub Enterprise Server, a job only uses a file if the server has the same commit.
-- **New versions:** arvm looks for a new commit of each tag and branch at startup and once a day. For each job, the runner asks GitHub for the commit and downloads the action if arvm has another one, so a job never gets an old version.
+- **New versions:** arvm looks for a new commit of each tag and branch at startup and once a day. For each job, the runner asks GitHub for the commit and downloads the action if arvm has another one, so a job never gets an old version. As without arvm, a tag or branch can be moved to other code. If you don't want that, use full commits in the workflows.
 - **Tag and branch with the same name:** if they have different commits, arvm logs a warning and does not use the entry. List the commit instead.
 - **Failures:** arvm logs a warning and tries again after 5 minutes, then less and less often, at least every 6 hours. Runners do not wait for downloads, and start without the files that are missing. A repository that does not exist and a private one look the same to arvm.
-- **Files:** they are in the directory `actions` in the [data directory](#data-directory), which must exist. arvm downloads them again after each start. It refuses files of more than 200 MB, and those that would leave less than 1 GB free.
+- **Files:** they are in the directory `actions` in the [data directory](#data-directory), which must exist. arvm downloads them again after each start. It refuses files of more than 200 MB, and those that would leave less than 1 GB free. If copying them into an instance takes longer than a minute, the runner starts without them. Files that are too large for that delay each runner by a minute, so list fewer actions then.
 - **Your own directory:** the instances get the files in `/opt/arvm/actions`, and the variable `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE` tells the runner so. If the image, its `/etc/environment`, the file `.env` in the runner's directory or [`instance.env`](#variables-and-hooks) sets the variable, that value counts.
 
 The runner still needs a connection to GitHub, also to look up the commits. Jobs still download Docker images of actions, and what actions download themselves, such as Node for `actions/setup-node`.

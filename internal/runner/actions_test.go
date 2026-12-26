@@ -179,9 +179,11 @@ func TestActions_FindCommit(t *testing.T) {
 		})
 	}
 
-	at := newActionTest(t, "actions/checkout@"+commit1)
+	commit := strings.Repeat("ab12", 10)
+	at := newActionTest(t, "actions/checkout@"+commit1, "a/b@"+strings.ToUpper(commit))
 	at.m.updateActions(t.Context())
-	at.wantFiles(fileOf("actions/checkout", commit1))
+	at.wantFiles(fileOf("a/b", commit), fileOf("actions/checkout", commit1))
+	at.wantWarnings(0)
 	for _, request := range at.h.requests {
 		if strings.Contains(request, "info/refs") {
 			t.Errorf("Expected no lookup of a commit, got %s", request)
@@ -388,6 +390,32 @@ func TestActions_Retry(t *testing.T) {
 	})
 }
 
+// A file that changed on the host comes back after some minutes, and not after a day.
+func TestActions_ChangedFile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := newActionTest(t, "actions/checkout@v5")
+		at.b.onHost = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go at.m.actionLoop(ctx)
+		time.Sleep(time.Hour + time.Second)
+		name := fileOf("actions/checkout", commit1)
+		at.wantFiles(name)
+
+		writeFile(t, filepath.Join(at.dir, name), "changed")
+		if files := at.m.openActions(); len(files) != 0 {
+			t.Errorf("Expected no file, got %v", files)
+		}
+		time.Sleep(downloadRetry - time.Second)
+		synctest.Wait()
+		at.wantFiles()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		at.wantFiles(name)
+		at.wantWarnings(1, "not as it was downloaded")
+	})
+}
+
 func TestActions_OnlyRemote(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		at := newActionTest(t, "actions/checkout@v5")
@@ -542,6 +570,30 @@ func TestCopyActions(t *testing.T) {
 		t.Error("Expected the file again")
 	}
 	at.wantWarnings(1)
+}
+
+// What arrived of a copy that failed or was stopped takes no space in the instance.
+func TestCopyActions_Deletes(t *testing.T) {
+	for name, end := range map[string]string{"fails": "exit 2", "stopped": "kill -TERM $PPID"} {
+		t.Run(name, func(t *testing.T) {
+			at := newActionTest(t, "actions/checkout@v5")
+			at.m.updateActions(t.Context())
+			bin, dir := t.TempDir(), filepath.Join(t.TempDir(), "actions")
+			ran := filepath.Join(bin, "ran")
+			script := "#!/bin/bash\necho x > " + dir + ".part/file && echo x > " + ran + "\n" + end + "\n"
+			if err := os.WriteFile(filepath.Join(bin, "tar"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			if at.copy(copyBackend{dir: dir}) {
+				t.Error("Expected no copy")
+			}
+			if !exists(t, ran) || exists(t, dir+".part") || exists(t, dir) {
+				t.Error("Expected tar to run, and none of its files to stay")
+			}
+			at.wantWarnings(1, "Failed to copy the actions")
+		})
+	}
 }
 
 // A file that changes while it is sent must not become a part of a copy.

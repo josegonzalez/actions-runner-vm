@@ -55,10 +55,11 @@ var (
 )
 
 // copyActionsScript unpacks the tar archive that it reads from stdin. The files only get
-// their final place if all arrived.
+// their final place if all arrived, and else are deleted.
 const copyActionsScript = `#!/bin/bash
 set -e
 DIR=` + actionsPath + `
+trap 'rm -rf "$DIR.part"' EXIT
 mkdir -p "${DIR%/*}"
 chmod 0755 "${DIR%/*}"
 rm -rf "$DIR" "$DIR.part"

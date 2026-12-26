@@ -89,9 +89,9 @@ If the backend is on arvm's host, arvm [downloads the runner once](backends.md#d
 arvm keeps the actions of [`global.cached_actions`](configuration.md#actions-on-the-host) on its host, and sends them to each instance of a GitHub pool whose backend is on that host.
 
 - Only arvm writes these files. Nothing is copied back from an instance, so a job cannot change what the next one runs. A job with root can only change its own copy.
-- GitHub has no checksums for the archives. arvm remembers those of its downloads, and downloads all files again after a restart. A file that changed since is not sent, and downloaded again after some minutes.
+- GitHub has no checksums for the archives, so arvm trusts what GitHub sends over HTTPS for the commit. The checksums that arvm remembers of its downloads only notice changes on the host afterwards. A file that changed is not sent, and downloaded again after some minutes. After a restart, arvm downloads all files again.
 - The files are copied before the runner is registered, and into each clone instead of its base. A new version of an action therefore needs no new base.
-- They get their final name in the instance once all have arrived. If copying fails or takes longer than a minute, the runner starts without them.
+- They get their final name in the instance once all have arrived. If copying fails or takes longer than a minute, the runner starts without them, and the script deletes what arrived, unless it is killed.
 
 ### Bases
 
