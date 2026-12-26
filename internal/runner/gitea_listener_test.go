@@ -292,9 +292,9 @@ func TestGiteaListener_OtherJobWithSameID(t *testing.T) {
 				gt.eventually("the job on r2", func() bool { return gt.m.Get("r2").State == StateBusy })
 				var got []string
 				for _, job := range gt.jobs() {
-					got = append(got, job.RunnerID.String+" "+job.Repository.String)
+					got = append(got, fmt.Sprintf("%s %s %s %v %v", job.RunnerID.String, job.Repository.String, job.Status, job.CompletedAt.Valid, job.Result.Valid))
 				}
-				if want := []string{"r1 o/r", "r2 x/other"}; !slices.Equal(got, want) {
+				if want := []string{"r1 o/r completed true false", "r2 x/other in_progress false false"}; !slices.Equal(got, want) {
 					t.Errorf("Expected %q, got %q", want, got)
 				}
 				if !deleted {

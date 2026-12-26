@@ -152,7 +152,7 @@ If arvm restarts in between, it starts again with the first step. If the limit i
 
 ### Jobs without an end
 
-GitHub tells arvm in a message that a job is over. If arvm misses it, for example since it was stopped, the runner of the job is deleted once GitHub no longer knows it. The job then gets the status `unknown`, without a result or an end, since arvm does not guess them. Look at the run on GitHub for the result. If the message still arrives later, the job becomes `completed` as usual. If the job starts again on another runner, it becomes `in_progress` again. For Gitea, the record of the new runner replaces the old one.
+GitHub tells arvm in a message that a job is over. If arvm misses it, for example since it was stopped, the runner of the job is deleted once GitHub no longer knows it. The job then gets the status `unknown`, without a result or an end, since arvm does not guess them. Look at the run on GitHub for the result. If the message still arrives later, the job becomes `completed` as usual. If the job starts again on another runner, it becomes `in_progress` again. For Gitea, the record of the new runner replaces the old one. If the ID of a Gitea job now stands for another job, for example since Gitea was installed again, the old one becomes `completed` without a result.
 
 At startup, jobs that are `in_progress` but have no runner anymore also become `unknown`. The [retention](configuration.md#storage) applies to them as to other jobs, but counts from when the job started, and is at least 5 days.
 

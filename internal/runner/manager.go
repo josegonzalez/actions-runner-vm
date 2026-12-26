@@ -1216,7 +1216,12 @@ func (m *Manager) storedJob(r *store.Runner, event types.JobEvent) (*store.Job, 
 		}
 		return job, err
 	case r != nil:
-		return m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
+		job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, r.ID)
+		if job != nil && job.CompletedAt.Valid && !job.Result.Valid && (event.Repository != "" && event.Repository != job.Repository.String ||
+			event.RunID != 0 && event.RunID != job.GitHubRunID.Int64) {
+			return nil, err // That one ended when another job got its ID
+		}
+		return job, err
 	}
 	return m.store.GetUnfinishedJob(event.Provider, event.RequestID)
 }

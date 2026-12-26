@@ -270,7 +270,9 @@ func (g *giteaProvider) quietFor(id int64) time.Duration {
 
 // hasStoredJob reports whether a runner has a stored job that Gitea does not say is
 // completed, and that it did not give to another runner since. The lists do not have a
-// job that is being canceled. The error is gitea.ErrNotFound if Gitea answered for all stored jobs, but does not have one.
+// job that is being canceled. The error is gitea.ErrNotFound if Gitea answered for all
+// stored jobs, but does not have one. Gitea redirects from the old name of a repository
+// that was renamed, until another one gets that name.
 func (g *giteaProvider) hasStoredJob(ctx context.Context, name string, id int64) (bool, error) {
 	r, err := g.store.GetRunnerByName(name)
 	if err != nil {
@@ -302,22 +304,29 @@ func (g *giteaProvider) hasStoredJob(ctx context.Context, name string, id int64)
 }
 
 // JobGivenBack forgets that a runner had a job, since Gitea took the job back from it.
-// Gitea does that if the runner did not get the answer with the job. With
-// forget, the record of the job is deleted, and the job is stored again when it starts.
-// If arvm still has the runner, it can take another job, and the check of idle runners
+// Gitea does that if the runner did not get the answer with the job. With forget, the
+// record of the job is deleted, and the job is stored again when it starts. Otherwise the
+// record ends without a result, since the ID now stands for another job. It would keep the
+// runner, or get the result of that job. If arvm still has the runner, it can take another job, and the check of idle runners
 // notices if it is gone.
 func (m *Manager) JobGivenBack(runner string, event types.JobEvent, forget bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if forget {
-		job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, runner)
-		if err != nil {
-			return fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
+	job, err := m.store.GetJobOfRunner(event.Provider, event.RequestID, runner)
+	if err != nil {
+		return fmt.Errorf("failed to load job %d: %w", event.RequestID, err)
+	}
+	if job != nil && !job.CompletedAt.Valid {
+		if forget {
+			err = m.store.DeleteJob(job.ID)
+		} else {
+			// The metrics do not count it, since arvm does not know when it ended
+			job.Status = "completed"
+			job.CompletedAt = sql.NullTime{Time: time.Now(), Valid: true}
+			err = m.store.UpdateJob(job)
 		}
-		if job != nil && !job.CompletedAt.Valid {
-			if err := m.store.DeleteJob(job.ID); err != nil {
-				return fmt.Errorf("failed to delete job %d: %w", event.RequestID, err)
-			}
+		if err != nil {
+			return fmt.Errorf("failed to end job %d: %w", event.RequestID, err)
 		}
 	}
 	r, err := m.store.GetRunner(runner)

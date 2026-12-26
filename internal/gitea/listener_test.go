@@ -1295,10 +1295,33 @@ func TestListener_GivenBack(t *testing.T) {
 			change(&job)
 			lt.api.jobs[7] = job
 			lt.poll()
-			lt.wantEvents("7 on 43 started")
+			want := []string{"7 on 43 started"}
+			if name == "run" { // Otherwise it can be the same job
+				want = []string{left + ", record kept", "7 on 43 started"}
+			}
+			lt.wantEvents(want...)
 			lt.wantDemand(demands{"linux": {Assigned: 1, Running: 1}})
 		})
 	}
+	// The result of a job that arvm never had must not go to the record of another one
+	t.Run("same ID in another run, completed on a runner that is not arvm's", func(t *testing.T) {
+		for _, restart := range []bool{false, true} {
+			lt, want := start(t), []string{started, back + ", record kept"}
+			if restart {
+				lt, want = restarted(t), []string{left + ", record kept"}
+			}
+			lt.completed(7, 99, "success")
+			job := lt.api.jobs[7]
+			job.RunID = 3
+			lt.api.jobs[7] = job
+			lt.poll()
+			lt.poll()
+			lt.wantEvents(want...)
+			if len(lt.l.tracked) != 0 {
+				t.Error("Expected the job not to be tracked")
+			}
+		}
+	})
 }
 
 func TestJob_Same(t *testing.T) {
@@ -1315,6 +1338,12 @@ func TestJob_Same(t *testing.T) {
 	} {
 		if got := tt.a.same(tt.b); got != tt.want {
 			t.Errorf("%+v and %+v: expected %t, got %t", tt.a, tt.b, tt.want, got)
+		}
+	}
+	// A renamed repository or an unknown run is no sure sign of another job
+	for runs, want := range map[[2]int64]bool{{5, 6}: true, {5, 5}: false, {0, 5}: false, {5, 0}: false} {
+		if got := (Job{Repository: "o/r", RunID: runs[0]}).replacedBy(Job{Repository: "o/s", RunID: runs[1]}); got != want {
+			t.Errorf("%v: expected %t, got %t", runs, want, got)
 		}
 	}
 }

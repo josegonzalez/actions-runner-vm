@@ -67,7 +67,8 @@ type JobTracker interface {
 	JobCompleted(ctx context.Context, event types.JobEvent) error
 	// JobGivenBack is called if a job that started waits for a runner again, or has
 	// another one now. runner is the ID of arvm's runner that it left, which may be gone. With
-	// forget, the record of the job is not needed any more, since the job itself moved
+	// forget, the record of the job is not needed any more, since the job itself moved.
+	// Otherwise nothing will say how the job of the record ended
 	JobGivenBack(runner string, event types.JobEvent, forget bool) error
 }
 
@@ -141,10 +142,20 @@ func (j Job) same(other Job) bool {
 	return j.Repository != "" && j.Repository == other.Repository && j.RunID != 0 && j.RunID == other.RunID
 }
 
+// replacedBy reports whether a job with the same ID is another one for sure. A run keeps
+// its ID if its repository is renamed.
+func (j Job) replacedBy(other Job) bool {
+	return j.RunID != 0 && other.RunID != 0 && j.RunID != other.RunID
+}
+
 // hasLeft is like givenBack, but also works if the runner was gone when arvm started.
 // Its ID in Gitea is not known then, so only a job that waits, or that another runner of
-// arvm has, has left it for sure. The caller holds stateMu.
+// arvm has, has left it for sure. A job whose ID now stands for another one is over. The
+// caller holds stateMu.
 func (l *Listener) hasLeft(t *trackedJob, job Job) bool {
+	if t.stored && t.runner != "" && t.job.replacedBy(job) {
+		return true
+	}
 	if !t.stored || t.runner == "" || t.job.RunnerID != 0 {
 		return t.givenBack(job)
 	}
@@ -620,6 +631,9 @@ func (l *Listener) lookUp(parent, runnerCtx context.Context, m missingJob) (aske
 		if l.hasLeft(t, *job) {
 			if l.tracked[m.id] != nil {
 				break // That could not be recorded, so the next poll tries again
+			}
+			if r, err := l.runnerOf(*job); err == nil && r == nil {
+				break // arvm has nothing to do with it any more
 			}
 			t = &trackedJob{}
 		} else if job.RunnerID == 0 {
