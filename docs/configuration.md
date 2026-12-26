@@ -70,6 +70,7 @@ Without it, send the signal with `kill -HUP` and the process ID of arvm. These s
 | `global` | `max_concurrent_runners` | Within about 10 seconds, for new runners |
 | `pools` | `max_runners`, `min_runners` | Within about 10 seconds, for new runners |
 | `pools` | `keep_failed` | Within about a minute, also for a machine that is already kept |
+| `pools` | `price_per_minute` | At once, also for older jobs |
 | `logging` | `retention_days` of `runner_logs` and `job_history` | At the next cleanup, once an hour |
 
 - **All or nothing:** if the file has a mistake, or if any other setting changed too, nothing changes. The log says why, and names the settings that need a restart. Adding, removing or renaming a pool or a backend needs one too.
@@ -322,6 +323,7 @@ pools:
 | `min_runners` | `0` | Runners kept waiting for a job, so that it starts without delay. They count towards `max_runners`. |
 | `max_job_time` | No limit | How long a job may run, such as `8h` or `1d12h`, at least `1m`. arvm then stops the job and deletes its runner. See [Job time limit](#job-time-limit). |
 | `keep_failed` | Off | How long to keep the machine of a failed job, such as `30m`, from `1m` to `24h`. Not for pools that run code from strangers. See [Keep the machine of a failed job](#keep-the-machine-of-a-failed-job). |
+| `price_per_minute` | None | What a minute costs on the runner that this pool replaces, such as `0.006`, from `0` to `1000000`. See [Estimated costs](#estimated-costs). |
 | `enabled` | `true` | Whether arvm creates runners in the pool. With `false`, the pool is as after [`arvmctl pool disable`](command-reference.md#pools): it gets no new runners, and those without a job are removed. `arvmctl pool enable` and `disable` win over this setting until you change it. An empty value counts as not set, so the pool is enabled. The rest of its settings must still be valid. |
 | `ephemeral` | `false` | Has no effect other than a warning at startup unless it is `true`. Runners are always deleted after one job. |
 | `instance.image` | Required | Image to create instances from. Its format depends on the backend. |
@@ -335,6 +337,30 @@ pools:
 | `instance.nested` | `false` | Install Docker in the instance. See [Nested containers](nested-containers.md). |
 
 arvm logs a warning at startup for each pool that sets an instance setting its backend ignores.
+
+### Estimated costs
+
+arvm adds up the minutes that the jobs of each repository used, for the [dashboard](dashboard.md#usage), [`arvmctl usage`](command-reference.md#usage) and the [API](http-api.md#usage-fields). With `price_per_minute`, it also estimates what these jobs would have cost elsewhere:
+
+```yaml
+pools:
+  - name: linux
+    backend: orbstack-local
+    labels: [self-hosted, linux, x64]
+    instance:
+      image: ubuntu:22.04
+    # What a minute costs on the GitHub runner that this pool replaces
+    price_per_minute: 0.006
+```
+
+arvm has no built-in prices, since GitHub changes them and only you know which of its runners a pool replaces. See GitHub's [price list](https://docs.github.com/en/billing/reference/actions-runner-pricing), whose prices are in US dollars. arvm shows no currency. `0` means that the pool costs nothing. Without the setting, it has no cost.
+
+- **It is a rough estimate, not a saving.** It leaves out the minutes that your plan includes, your own hardware and electricity, and that a job can be faster or slower on other runners.
+- **It can be far too high for public repositories.** GitHub's standard runners are free for them, but its larger ones are not. arvm does not know whether a repository is public.
+- **Minutes:** each job is rounded up to a whole minute for the cost, as GitHub does. The price of today applies to all jobs, also to older ones. A pool that is no longer in the configuration has no cost.
+- **Only the last runner counts.** If a job started again on another runner, the time on the first one is missing.
+- **Some jobs have no duration.** They are counted, but have no minutes: those whose start or end arvm does not know, and those that end before they start. Jobs from before arvm stored the start that the provider reports are slightly off.
+- **It reaches as far back as the job history,** 30 days by default. See [Storage](#storage) to keep jobs longer.
 
 ### Pool names
 
@@ -452,6 +478,7 @@ logging:
 
 arvm deletes older data when it starts, and then every hour. `0` means the default, and negative values are rejected.
 
+- The [usage of repositories](#estimated-costs) is added up from the jobs, so a report reaches as far back as `job_history.retention_days`. To see a longer time, raise it before you need it, since deleted jobs do not come back. arvm then also keeps the events longer, and the names of repositories, workflows and jobs. A job takes about 0.5 KB, so 100,000 jobs take about 50 MB. Reports and the job list also take longer then.
 - A job whose completion arvm missed is deleted once its runner is gone and it started longer ago than the job history retention, but at least five days ago. That is how long GitHub lets a job run.
 - Only one server can use a database. `arvm serve` locks a file next to it, such as `state.db.lock`, and exits if another server has the lock. The lock ends with the server, also after a crash. The file stays, and you should not delete it while arvm runs. Commands such as `arvm token create` work while the server runs.
 - If the file system does not support locks, as some network file systems do not, arvm logs a warning and starts. Make sure yourself that no other server uses the database.

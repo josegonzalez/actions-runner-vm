@@ -140,6 +140,9 @@ func (c CloneConfig) MaxAge() (time.Duration, error) {
 	return age, nil
 }
 
+// maxPrice is the highest price of a minute, so that costs stay numbers.
+const maxPrice = 1_000_000
+
 // PoolConfig defines a runner pool.
 type PoolConfig struct {
 	// Unique name. It becomes part of runner and instance names, so its backend
@@ -167,6 +170,9 @@ type PoolConfig struct {
 	// How long to keep the machine of a failed job, such as 30m, from 1m to 24h. It is
 	// deleted at once if this is not set. Not for pools that run code from strangers
 	KeepFailed string `yaml:"keep_failed" toml:"keep_failed" json:"keep_failed" reload:"true"`
+	// What a minute costs on the runner that this pool replaces, such as one of
+	// GitHub, to estimate the cost of jobs. There is no estimate if it is not set
+	PricePerMinute *float64 `yaml:"price_per_minute" toml:"price_per_minute" json:"price_per_minute" jsonschema:"minimum=0" reload:"true"`
 	// Whether arvm creates runners in the pool. arvmctl pool enable and disable
 	// change that until arvm restarts
 	Enabled *bool `yaml:"enabled" toml:"enabled" json:"enabled" jsonschema:"default=true"`
@@ -562,6 +568,10 @@ func (c *Config) Validate() error {
 		}
 		if _, err := p.KeepFailedTime(); err != nil {
 			return fmt.Errorf("pool %q has an invalid keep_failed: %w", p.Name, err)
+		}
+		// This also refuses values that are no numbers
+		if price := p.PricePerMinute; price != nil && !(*price >= 0 && *price <= maxPrice) {
+			return fmt.Errorf("pool %q price_per_minute must be a number from 0 to %d", p.Name, maxPrice)
 		}
 	}
 

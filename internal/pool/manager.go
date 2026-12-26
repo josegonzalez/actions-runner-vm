@@ -233,16 +233,17 @@ func (m *Manager) Get(name string) *Pool {
 	return &pool
 }
 
-// SetLimits changes how many runners the pools have, and how long they keep the machine of
-// a failed job, to what is in pools. It leaves other settings and unknown pools as they
-// are, and removes no runner.
-func (m *Manager) SetLimits(pools []config.PoolConfig) {
+// Reload changes how many runners the pools have, how long they keep the machine of a
+// failed job, and their price, to what is in pools. It leaves other settings and unknown
+// pools as they are, and removes no runner.
+func (m *Manager) Reload(pools []config.PoolConfig) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, cfg := range pools {
 		if p := m.pools[cfg.Name]; p != nil {
 			p.Config.MaxRunners, p.Config.MinRunners = cfg.MaxRunners, cfg.MinRunners
 			p.Config.KeepFailed = cfg.KeepFailed
+			p.Config.PricePerMinute = cfg.PricePerMinute
 		}
 	}
 }

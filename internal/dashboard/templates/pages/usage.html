@@ -1,0 +1,39 @@
+{{define "content" -}}
+{{with .Data -}}
+<h1 class="h4 m-0">Usage</h1>
+<div class="btn-group align-self-start" role="group" aria-label="Period">
+{{range .Periods}}<a class="btn btn-secondary{{if .Active}} active{{end}}" href="/usage?since={{.Since}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>
+{{end}}</div>
+<p class="small text-secondary m-0" data-testid="covered">Jobs that ended since <time datetime="{{time .CoveredSince}}">{{time .CoveredSince}}</time>.{{if .Shortened}} arvm has no older ones, so this is less than the whole period.{{end}}</p>
+<div class="card">
+{{if not .Usage -}}
+<div class="card-body text-secondary">There are no jobs.</div>
+{{- else -}}
+<div class="table-responsive">
+<table class="table align-middle m-0">
+<thead><tr><th scope="col">Repository</th><th scope="col">Pool</th><th scope="col" class="text-end">Jobs</th><th scope="col" class="text-end">Without a duration</th><th scope="col" class="text-end">Minutes</th><th scope="col" class="text-end">Billed minutes</th>{{if .Total.Cost}}<th scope="col" class="text-end">Cost</th>{{end}}</tr></thead>
+<tbody>
+{{range .Usage -}}
+<tr>
+<td>{{if .Repository}}<span class="d-inline-block align-middle text-truncate long-name" title="{{.Repository}}">{{.Repository}}</span>{{else}}<span class="text-secondary">not known</span>{{end}}</td>
+<td><span class="d-inline-block align-middle text-truncate long-name" title="{{.Pool}}">{{.Pool}}</span></td>
+{{template "usage-numbers" .}}
+{{- if $.Data.Total.Cost}}<td class="text-end">{{cost .Cost}}</td>{{end}}
+</tr>
+{{end -}}
+</tbody>
+<tfoot><tr class="fw-semibold"><th scope="row" colspan="2">Total</th>
+{{template "usage-numbers" .Total}}
+{{- if .Total.Cost}}<td class="text-end">{{cost .Total.Cost}}</td>{{end}}
+</tr></tfoot>
+</table>
+</div>
+{{- end}}
+</div>
+<p class="small text-secondary m-0">Billed minutes have each job rounded up to a whole minute, as GitHub does.{{if .Total.Cost}} The cost is an estimate. Free minutes and public repositories are not considered.{{end}}</p>
+{{- end}}
+{{- end}}
+
+{{define "usage-numbers" -}}
+<td class="text-end">{{.Jobs}}</td><td class="text-end">{{.Unknown}}</td><td class="text-end">{{printf "%.2f" .Minutes}}</td><td class="text-end">{{.BilledMinutes}}</td>
+{{- end}}

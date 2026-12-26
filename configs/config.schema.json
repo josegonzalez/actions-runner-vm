@@ -863,6 +863,14 @@
               "null"
             ]
           },
+          "price_per_minute": {
+            "minimum": 0,
+            "description": "What a minute costs on the runner that this pool replaces, such as one of GitHub, to estimate the cost of jobs. There is no estimate if it is not set.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "enabled": {
             "description": "Whether arvm creates runners in the pool. arvmctl pool enable and disable change that until arvm restarts.",
             "default": true,

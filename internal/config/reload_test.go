@@ -117,7 +117,7 @@ func TestCompare_EverySetting(t *testing.T) {
 			case reflect.Map:
 				value.Set(reflect.ValueOf(map[string]string{"changed": "x"}))
 			case reflect.Pointer:
-				value.Set(reflect.ValueOf(new(false)))
+				value.Set(reflect.New(value.Type().Elem()))
 			default:
 				t.Fatalf("Add %s to this test", value.Kind())
 			}
@@ -132,7 +132,7 @@ func TestCompare_EverySetting(t *testing.T) {
 	walk("", func(cfg *Config) reflect.Value { return reflect.ValueOf(cfg).Elem() })
 
 	want := []string{
-		"global.log_level", "global.max_concurrent_runners", "pools[linux].max_runners", "pools[linux].min_runners", "pools[linux].keep_failed",
+		"global.log_level", "global.max_concurrent_runners", "pools[linux].max_runners", "pools[linux].min_runners", "pools[linux].keep_failed", "pools[linux].price_per_minute",
 		"logging.runner_logs.retention_days", "logging.job_history.retention_days",
 	}
 	if !slices.Equal(reloadable, want) {

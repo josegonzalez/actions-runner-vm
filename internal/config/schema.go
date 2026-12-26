@@ -65,21 +65,24 @@ var loadSchema = sync.OnceValue(func() configSchema {
 	return configSchema{doc: doc, compiled: c.MustCompile(name)}
 })
 
-// Numbers that the schema's integers cannot hold are replaced by these, which
-// no setting accepts. That includes dates, which JSON does not have.
+// Values that JSON or the schema's integers cannot hold are replaced by these, which
+// no setting accepts, since they are neither whole nor positive. notNumber also stands
+// for dates.
 const (
-	notWhole = 0.5
-	tooLarge = 1.5
+	notNumber = -1e-9
+	tooLarge  = -2e-9
 )
 
 // maxExact is the first whole number that a float64 also uses for another one.
 const maxExact = 1 << 53
 
-// normalizeFloat returns a whole number as an integer.
+// normalizeFloat returns a whole number as an integer, and others as they are.
 func normalizeFloat(f float64) any {
 	switch {
-	case math.IsNaN(f) || f != math.Trunc(f) && !math.IsInf(f, 0):
-		return notWhole
+	case math.IsNaN(f):
+		return notNumber
+	case f != math.Trunc(f):
+		return f
 	case math.Abs(f) < maxExact:
 		return int64(f)
 	default:
@@ -213,6 +216,9 @@ const (
 	wantText    = "must be text"
 	wantQuotes  = "must be text, so put it in quotes"
 	wantBoolean = "must be true or false"
+	wantNumber  = "must be a number"
+
+	numberTooLarge = "the number is too large or too small"
 )
 
 // unquotedSettings returns a problem for each value in the settings of a
@@ -306,6 +312,12 @@ func schemaProblems(root map[string]any, err *jsonschema.ValidationError) []prob
 			}
 		}
 	case *kind.Minimum:
+		switch value {
+		case notNumber:
+			return at(wantNumber)
+		case tooLarge:
+			return at(numberTooLarge)
+		}
 		if k.Want.Sign() == 0 {
 			return at("must not be negative")
 		}
@@ -346,9 +358,11 @@ func typeMessage(want []string, value any) string {
 		return wantBoolean
 	case slices.Contains(want, "integer"):
 		if value == tooLarge {
-			return "the number is too large or too small"
+			return numberTooLarge
 		}
 		return "must be a whole number"
+	case slices.Contains(want, "number"):
+		return wantNumber
 	case slices.Contains(want, "array"):
 		return "must be a list"
 	default:

@@ -52,6 +52,12 @@ var funcs = template.FuncMap{
 		return t.UTC().Format(time.RFC3339)
 	},
 	"join": strings.Join,
+	"cost": func(cost *float64) string {
+		if cost == nil {
+			return ""
+		}
+		return strconv.FormatFloat(*cost, 'f', 4, 64)
+	},
 	"navItem": func(current, name, url, label string) navItem {
 		return navItem{Active: current == name, URL: url, Label: label}
 	},

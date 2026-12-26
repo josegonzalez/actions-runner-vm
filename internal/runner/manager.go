@@ -1289,11 +1289,16 @@ func (m *Manager) saveJob(r *store.Runner, event types.JobEvent, starts bool) (*
 	return job, m.assignJob(job, r, event)
 }
 
-// assignJob saves that a job starts now on a runner.
+// assignJob saves that a job runs on a runner, since the reported time or since now.
 func (m *Manager) assignJob(job *store.Job, r *store.Runner, event types.JobEvent) error {
 	job.RunnerID = sql.NullString{String: r.ID, Valid: true}
 	job.AssignedAt = sql.NullTime{Time: event.AssignedAt, Valid: !event.AssignedAt.IsZero()}
-	job.StartedAt = sql.NullTime{Time: time.Now(), Valid: true}
+	startedAt := time.Now()
+	// The message can be late. A start in the future comes from another clock
+	if !event.StartedAt.IsZero() && event.StartedAt.Before(startedAt) {
+		startedAt = event.StartedAt
+	}
+	job.StartedAt = sql.NullTime{Time: startedAt, Valid: true}
 	if err := m.store.UpdateJob(job); err != nil {
 		return fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
 	}
@@ -1330,26 +1335,30 @@ func (m *Manager) JobCompleted(_ context.Context, event types.JobEvent) error {
 		return err
 	}
 	if job != nil && !job.CompletedAt.Valid {
-		finishedAt := event.FinishedAt
-		if finishedAt.IsZero() {
-			finishedAt = received
-		}
+		finishedAt := jobEnd(event.FinishedAt, received)
 		job.Status = "completed"
 		job.Result = sql.NullString{String: event.Result, Valid: event.Result != ""}
 		job.CompletedAt = sql.NullTime{Time: finishedAt, Valid: true}
+		if !event.StartedAt.IsZero() {
+			// From the same clock as the end. If that is a little ahead, both move, so that
+			// the duration stays the same
+			startedAt := event.StartedAt
+			if ahead := event.FinishedAt.Sub(finishedAt); ahead > 0 && ahead < 24*time.Hour {
+				startedAt = startedAt.Add(-ahead)
+			}
+			job.StartedAt = sql.NullTime{Time: startedAt, Valid: true}
+		} else if !job.StartedAt.Time.Before(received) {
+			// arvm missed that the job started
+			job.StartedAt = sql.NullTime{}
+		}
 		if err := m.store.UpdateJob(job); err != nil {
 			return fmt.Errorf("failed to save job %d: %w", event.RequestID, err)
 		}
 
 		// The job is saved as completed, so it is only counted once
 		m.metrics.JobCompleted(job.PoolID, event.Result)
-		startedAt := event.StartedAt
-		if startedAt.IsZero() && job.StartedAt.Time.Before(received) {
-			startedAt = job.StartedAt.Time
-		}
-		// Unknown if arvm missed that the job started
-		if !startedAt.IsZero() {
-			m.metrics.JobDuration(job.PoolID, finishedAt.Sub(startedAt))
+		if job.StartedAt.Valid {
+			m.metrics.JobDuration(job.PoolID, finishedAt.Sub(job.StartedAt.Time))
 		}
 	}
 

@@ -657,3 +657,34 @@ func TestKept_LateResult(t *testing.T) {
 		})
 	})
 }
+
+// The time in which a machine is kept is not a part of its job.
+func TestKept_JobTime(t *testing.T) {
+	testKept(t, func(t *testing.T, kt *keptTest) {
+		kt.busy("r1", "test-pool", 0)
+		time.Sleep(90 * time.Second)
+		kt.end("r1", "failed", time.Now())
+		check := func(when string) {
+			t.Helper()
+			jobs := 0
+			kt.must(kt.s.EachJobTime(context.Background(), time.Now().Add(-24*time.Hour), "", func(j store.JobTime) {
+				if jobs++; !j.Known || j.Duration != 90*time.Second {
+					t.Errorf("%s: expected a job of 90 seconds, got %+v", when, j)
+				}
+			}))
+			if jobs != 1 {
+				t.Errorf("%s: expected 1 job, got %d", when, jobs)
+			}
+		}
+		kt.want("r1", StateKept, true)
+		check("kept")
+		time.Sleep(20 * time.Minute)
+		kt.end("r1", "failed", time.Time{}) // Without an end, the message is all there is
+		check("the message again")
+		time.Sleep(20 * time.Minute)
+		kt.m.checkKept()
+		kt.m.wg.Wait()
+		kt.wantGone("r1")
+		check("deleted")
+	})
+}

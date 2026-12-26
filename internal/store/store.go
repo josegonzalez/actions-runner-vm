@@ -869,6 +869,10 @@ func (s *Store) CleanupOldData(ctx context.Context, runnerLogDays, jobHistoryDay
 		return fmt.Errorf("failed to clean up runner logs: %w", err)
 	}
 
+	// Before the first job is deleted, so that no report counts a part of them
+	if err := s.shortenJobHistory(jobCutoff); err != nil {
+		return err
+	}
 	if err := s.deleteInBatches(ctx, "jobs", "julianday(completed_at) < julianday(?)", jobCutoff); err != nil {
 		return fmt.Errorf("failed to clean up jobs: %w", err)
 	}

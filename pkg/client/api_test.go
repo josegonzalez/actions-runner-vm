@@ -114,6 +114,23 @@ func TestAPI_ListRunners(t *testing.T) {
 	}
 }
 
+func TestAPI_GetUsage(t *testing.T) {
+	c, s := setupAPI(t)
+	end := time.Now().Add(-time.Minute)
+	if _, err := s.DB().Exec(`INSERT INTO jobs (github_job_id, pool_id, repository, status, started_at, completed_at, result) VALUES (1, 'big linux', 'o/r', 'completed', ?, ?, 'failed')`,
+		end.Add(-90*time.Second), end); err != nil {
+		t.Fatal(err)
+	}
+	report, err := c.GetUsage(context.Background(), 24*time.Hour, "big linux")
+	want := []client.Usage{{Repository: "o/r", Pool: "big linux", Jobs: 1, Minutes: 1.5, BilledMinutes: 2}}
+	if err != nil || !reflect.DeepEqual(report.Usage, want) || report.Since.IsZero() || report.CoveredSince.Before(report.Since) {
+		t.Errorf("Expected %+v, got %+v, %v", want, report, err)
+	}
+	if report, err := c.GetUsage(context.Background(), 24*time.Hour, "linux"); err != nil || len(report.Usage) != 0 {
+		t.Errorf("Expected nothing in another pool, got %+v, %v", report, err)
+	}
+}
+
 func TestAPI_ListJobs(t *testing.T) {
 	c, s := setupAPI(t)
 
