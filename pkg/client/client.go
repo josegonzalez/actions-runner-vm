@@ -22,6 +22,7 @@ type Client struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
+	maxAnswer  int64 // In bytes
 }
 
 // Runner represents a runner instance. Provider is github or gitea, or empty if
@@ -129,6 +130,7 @@ func New(baseURL, token string) *Client {
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
+		maxAnswer: maxAnswerBytes,
 	}
 }
 
@@ -180,9 +182,33 @@ func clean(err error) error {
 	return &cleanError{err}
 }
 
+// maxAnswerBytes limits how much of an answer is read, unless it is a stream. The
+// largest answers are lists of jobs, which the server does not cut. A job takes about
+// 700 bytes.
+const maxAnswerBytes = 256 << 20
+
+// ErrAnswerTooLarge means that an answer of the server was not read to its end.
+var ErrAnswerTooLarge = errors.New("the answer of the server is too large")
+
+// limited returns a reader for the body of an answer. It fails if that is larger than
+// the limit.
+func (c *Client) limited(resp *http.Response) io.Reader {
+	return limitedBody{http.MaxBytesReader(nil, resp.Body, c.maxAnswer)}
+}
+
+type limitedBody struct{ io.Reader }
+
+func (b limitedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+		err = fmt.Errorf("%w: more than %d MiB", ErrAnswerTooLarge, tooLarge.Limit>>20)
+	}
+	return n, err
+}
+
 // decode reads the JSON of an answer into v. Its errors can quote the answer.
-func decode(resp *http.Response, v any) error {
-	return clean(json.NewDecoder(resp.Body).Decode(v))
+func (c *Client) decode(resp *http.Response, v any) error {
+	return clean(json.NewDecoder(c.limited(resp)).Decode(v))
 }
 
 // cleanBody cleans the errors of reading an answer.
@@ -217,7 +243,7 @@ func (c *Client) ListRunners(ctx context.Context, pool, state string) ([]Runner,
 	}
 
 	var runners []Runner
-	if err := decode(resp, &runners); err != nil {
+	if err := c.decode(resp, &runners); err != nil {
 		return nil, err
 	}
 	return runners, nil
@@ -236,7 +262,7 @@ func (c *Client) GetRunner(ctx context.Context, id string) (*Runner, error) {
 	}
 
 	var runner Runner
-	if err := decode(resp, &runner); err != nil {
+	if err := c.decode(resp, &runner); err != nil {
 		return nil, err
 	}
 	return &runner, nil
@@ -254,7 +280,7 @@ func (c *Client) GetRunnerLogs(ctx context.Context, id string) (string, error) {
 		return "", statusError(resp)
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(c.limited(resp))
 	if err != nil {
 		return "", err
 	}
@@ -324,7 +350,7 @@ func (c *Client) ListPools(ctx context.Context) ([]Pool, error) {
 	}
 
 	var pools []Pool
-	if err := decode(resp, &pools); err != nil {
+	if err := c.decode(resp, &pools); err != nil {
 		return nil, err
 	}
 	return pools, nil
@@ -343,7 +369,7 @@ func (c *Client) GetPoolStatus(ctx context.Context, name string) (*PoolStatus, e
 	}
 
 	var status PoolStatus
-	if err := decode(resp, &status); err != nil {
+	if err := c.decode(resp, &status); err != nil {
 		return nil, err
 	}
 	return &status, nil
@@ -372,7 +398,7 @@ func (c *Client) GetPause(ctx context.Context) (*PauseStatus, error) {
 	}
 
 	var status PauseStatus
-	if err := decode(resp, &status); err != nil {
+	if err := c.decode(resp, &status); err != nil {
 		return nil, err
 	}
 	return &status, nil
@@ -418,7 +444,7 @@ func (c *Client) ListJobs(ctx context.Context, since time.Duration, pool string)
 	}
 
 	var jobs []Job
-	if err := decode(resp, &jobs); err != nil {
+	if err := c.decode(resp, &jobs); err != nil {
 		return nil, err
 	}
 	return jobs, nil
@@ -467,7 +493,7 @@ func (c *Client) createToken(ctx context.Context, httpClient *http.Client, body 
 	}
 
 	token = &Token{}
-	if err := decode(resp, token); err != nil {
+	if err := c.decode(resp, token); err != nil {
 		return nil, false, err
 	}
 	if token.ID == "" || token.Token == "" {
@@ -527,7 +553,7 @@ func (c *Client) ListTokens(ctx context.Context) ([]TokenInfo, error) {
 	}
 
 	var tokens []TokenInfo
-	if err := decode(resp, &tokens); err != nil {
+	if err := c.decode(resp, &tokens); err != nil {
 		return nil, err
 	}
 	return tokens, nil

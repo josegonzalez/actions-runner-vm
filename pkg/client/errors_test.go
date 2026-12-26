@@ -2,6 +2,7 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -280,4 +282,43 @@ func TestErrors_KeepTheirCause(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A broken server can send without end.
+func TestAnswer_TooLarge(t *testing.T) {
+	const limit = 1 << 20
+	for size, want := range map[int]string{
+		limit:      "",
+		limit + 1:  "the answer of the server is too large: more than 1 MiB",
+		64 * limit: "the answer of the server is too large: more than 1 MiB",
+	} {
+		for _, name := range []string{"ListRunners", "GetRunnerLogs"} {
+			var sent atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// The list ends at the last byte
+				for rest := size - 2; rest > 0; {
+					n, err := w.Write(bytes.Repeat([]byte(" "), min(rest, 32<<10)))
+					if err != nil {
+						return
+					}
+					sent.Add(int64(n))
+					rest -= n
+				}
+				_, _ = io.WriteString(w, "[]")
+			}))
+			c := New(server.URL, "")
+			c.maxAnswer = limit
+			err := methods[name](t.Context(), c)
+			if got := fmt.Sprint(err); err == nil && want != "" || err != nil && got != want {
+				t.Errorf("%s of %d bytes: expected error %q, got %v", name, size, want, err)
+			}
+			if errors.Is(err, ErrAnswerTooLarge) != (want != "") {
+				t.Errorf("%s of %d bytes: unexpected kind of error %v", name, size, err)
+			}
+			server.Close()
+			if size > 32*limit && sent.Load() > 32*limit {
+				t.Errorf("%s: expected that the client stops reading", name)
+			}
+		}
+	}
 }

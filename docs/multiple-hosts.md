@@ -71,6 +71,8 @@ arvmctl pool disable pi1-runners
 arvmctl pool status pi1-runners
 ```
 
+A host must be trusted. The program of its backend, such as `incus` or `docker`, reads the answers of the host's server without a limit, so a hostile or broken server can use up the memory of the machine that runs arvm. If arvm runs [as a service](systemd.md), `MemoryMax=` in its unit limits the memory of the service and of the programs that it starts.
+
 ## Hosts that are down
 
 When arvm starts, it checks all backends at the same time, for up to 30 seconds each. If at least one works, it starts, and logs an error for each of the others. If none works, it exits with `failed to initialize backends` and the error of each.

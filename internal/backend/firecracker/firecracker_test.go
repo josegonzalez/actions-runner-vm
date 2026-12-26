@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -1198,5 +1199,24 @@ func TestDeleteWithoutMount(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "called")); err == nil {
 		t.Error("Expected umount not to run")
+	}
+}
+
+// A broken Docker server can cause errors of any length.
+func TestExportTo_LongError(t *testing.T) {
+	standIn(t, map[string]string{
+		"docker": "echo 'the start' >&2; head -c 3000000 /dev/zero | tr '\\0' x >&2; echo ' the end' >&2; exit 3",
+		"tar":    "cat >/dev/null",
+	})
+	err := exportTo(t.Context(), "cid", t.TempDir())
+	if err == nil {
+		t.Fatal("Expected an error")
+	}
+	text := err.Error()
+	if !strings.HasPrefix(text, "failed to export container: exit status 3, output: xxx") || !strings.HasSuffix(text, "xxx the end") {
+		t.Errorf("Expected the exit code and the end of the output, got %q ... %q", text[:min(len(text), 80)], text[max(0, len(text)-20):])
+	}
+	if len(text) > cli.MaxOutput+100 {
+		t.Errorf("Expected at most %d bytes of the output, got %d", cli.MaxOutput, len(text))
 	}
 }

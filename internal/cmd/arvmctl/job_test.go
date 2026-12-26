@@ -3,12 +3,15 @@ package arvmctl
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/josegonzalez/actions-runner-vm/pkg/client"
 	"github.com/spf13/cobra"
 )
 
@@ -84,5 +87,16 @@ func TestJobListRunURL(t *testing.T) {
 	}
 	if got := out.String(); !strings.Contains(got, field) || strings.Count(got, "run_url") != 1 {
 		t.Errorf("Expected only the first job to have %s, got %s", field, got)
+	}
+}
+
+func TestListJobsError(t *testing.T) {
+	tooLarge := fmt.Errorf("%w: more than 1 MiB", client.ErrAnswerTooLarge)
+	want := "failed to list jobs: " + tooLarge.Error() + ". Use a shorter --since, or --pool for the jobs of one pool"
+	if err := listJobsError(tooLarge); err.Error() != want || !errors.Is(err, client.ErrAnswerTooLarge) {
+		t.Errorf("Expected %q, got %v", want, err)
+	}
+	if err := listJobsError(io.ErrUnexpectedEOF); err.Error() != "failed to list jobs: unexpected EOF" {
+		t.Errorf("Expected no advice, got %v", err)
 	}
 }

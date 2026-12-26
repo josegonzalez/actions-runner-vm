@@ -555,7 +555,7 @@ func exportTo(ctx context.Context, cid, dir string) error {
 	}
 	untar.Stdin = pipe
 
-	var exportErr bytes.Buffer
+	var exportErr cli.TailBuffer
 	export.Stderr = &exportErr
 
 	if err := cli.Start(export); err != nil {
@@ -567,7 +567,7 @@ func exportTo(ctx context.Context, cid, dir string) error {
 		return fmt.Errorf("failed to extract container: %w, output: %s", err, strings.TrimSpace(string(output)))
 	}
 	if err := cli.Wait(ctx, export); err != nil {
-		return fmt.Errorf("failed to export container: %w, output: %s", err, strings.TrimSpace(exportErr.String()))
+		return fmt.Errorf("failed to export container: %w, output: %s", err, strings.TrimSpace(string(exportErr.Bytes())))
 	}
 	return nil
 }
