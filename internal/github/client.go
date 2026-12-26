@@ -91,7 +91,7 @@ func newClient(cfg config.GitHubConfig, rest, scaleSetHTTP *http.Client, m *metr
 		next:    &instrumentedTransport{next: rest.Transport, metrics: m},
 		applies: func(*http.Request) bool { return true },
 	}}
-	transport, err := ghinstallation.New(restTransport, cfg.AppID, cfg.InstallationID, privateKey)
+	transport, err := ghinstallation.New(&tokenTransport{restTransport}, cfg.AppID, cfg.InstallationID, privateKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitHub transport: %w", err)
 	}
@@ -286,34 +286,6 @@ func (c *Client) GetRepo() (owner, repo string) {
 	return "", ""
 }
 
-// CreateRunnerRegistrationToken creates a registration token for runners.
-func (c *Client) CreateRunnerRegistrationToken(ctx context.Context) (string, error) {
-	if org := c.GetOrg(); org != "" {
-		var token *github.RegistrationToken
-		if err := c.rest(func(api *github.Client) (err error) {
-			token, _, err = api.Actions.CreateOrganizationRegistrationToken(ctx, org)
-			return err
-		}); err != nil {
-			return "", fmt.Errorf("failed to create org registration token: %w", err)
-		}
-		return token.GetToken(), nil
-	}
-
-	owner, repo := c.GetRepo()
-	if owner != "" {
-		var token *github.RegistrationToken
-		if err := c.rest(func(api *github.Client) (err error) {
-			token, _, err = api.Actions.CreateRegistrationToken(ctx, owner, repo)
-			return err
-		}); err != nil {
-			return "", fmt.Errorf("failed to create repo registration token: %w", err)
-		}
-		return token.GetToken(), nil
-	}
-
-	return "", fmt.Errorf("invalid scope configuration")
-}
-
 // RemoveRunner removes a runner by ID with the REST API, which does not document
 // how it answers for a runner that has a job. Use RemoveUnlessBusy for runners
 // that may have one.
@@ -336,46 +308,17 @@ func (c *Client) RemoveRunner(ctx context.Context, runnerID int64) error {
 	return fmt.Errorf("invalid scope configuration")
 }
 
-// ListRunners lists all runners.
-func (c *Client) ListRunners(ctx context.Context) ([]*github.Runner, error) {
-	var allRunners []*github.Runner
-
-	opts := &github.ListOptions{PerPage: 100}
-
-	for {
-		var runners *github.Runners
-		var resp *github.Response
-		if err := c.rest(func(api *github.Client) (err error) {
-			if org := c.GetOrg(); org != "" {
-				runners, resp, err = api.Actions.ListOrganizationRunners(ctx, org, opts)
-			} else {
-				owner, repo := c.GetRepo()
-				runners, resp, err = api.Actions.ListRunners(ctx, owner, repo, opts)
-			}
-			return err
-		}); err != nil {
-			return nil, err
-		}
-
-		allRunners = append(allRunners, runners.Runners...)
-
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
-	}
-
-	return allRunners, nil
-}
-
 // GetRunner gets a runner by ID.
 func (c *Client) GetRunner(ctx context.Context, runnerID int64) (runner *github.Runner, err error) {
-	err = c.rest(func(api *github.Client) (err error) {
-		if org := c.GetOrg(); org != "" {
+	if org := c.GetOrg(); org != "" {
+		err = c.get(fmt.Sprintf("orgs/%s/actions/runners/%d", org, runnerID), func(api *github.Client) (err error) {
 			runner, _, err = api.Actions.GetOrganizationRunner(ctx, org, runnerID)
 			return err
-		}
-		owner, repo := c.GetRepo()
+		})
+		return runner, err
+	}
+	owner, repo := c.GetRepo()
+	err = c.get(fmt.Sprintf("repos/%s/%s/actions/runners/%d", owner, repo, runnerID), func(api *github.Client) (err error) {
 		runner, _, err = api.Actions.GetRunner(ctx, owner, repo, runnerID)
 		return err
 	})

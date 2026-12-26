@@ -42,8 +42,9 @@ func (c *Client) runnerVersionEnd(ctx context.Context, version string) (time.Tim
 		Registration *string `json:"registration_deprecates_at"`
 		Runtime      *string `json:"runtime_deprecates_at"`
 	}
-	if err := c.rest(func(api *github.Client) error {
-		req, err := api.NewRequest(http.MethodGet, scope+"/actions/runners/deprecations/"+version, nil)
+	path := scope + "/actions/runners/deprecations/" + version
+	if err := c.get(path, func(api *github.Client) error {
+		req, err := api.NewRequest(http.MethodGet, path, nil)
 		if err != nil {
 			return err
 		}

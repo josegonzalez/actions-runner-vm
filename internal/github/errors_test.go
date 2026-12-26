@@ -212,9 +212,7 @@ func TestErrorsAfterRedirect(t *testing.T) {
 	errBroken := errors.New("broken")
 	for name, call := range map[string]func(ctx context.Context, c *Client) error{
 		"REST":       func(ctx context.Context, c *Client) error { _, err := c.GetRunner(ctx, 42); return err },
-		"list":       func(ctx context.Context, c *Client) error { _, err := c.ListRunners(ctx); return err },
 		"removal":    func(ctx context.Context, c *Client) error { return c.RemoveRunner(ctx, 42) },
-		"token":      func(ctx context.Context, c *Client) error { _, err := c.CreateRunnerRegistrationToken(ctx); return err },
 		"versions":   func(ctx context.Context, c *Client) error { _, err := c.runnerVersionEnd(ctx, "2.300.0"); return err },
 		"scale sets": useScaleSet,
 	} {
@@ -266,7 +264,7 @@ func TestErrorsAfterRedirect(t *testing.T) {
 func TestErrors_EveryCall(t *testing.T) {
 	c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
 		switch {
-		case !strings.Contains(r.URL.Path, "/_apis/") && r.URL.Host != "queue.example.com" && !strings.HasSuffix(r.URL.Path, "/runners"),
+		case !strings.Contains(r.URL.Path, "/_apis/") && r.URL.Host != "queue.example.com" && !strings.HasSuffix(r.URL.Path, "/runners/42"),
 			r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions") && !strings.Contains(r.URL.Path, "/2/"):
 			return nil, nil
 		}
@@ -300,7 +298,7 @@ func TestErrors_EveryCall(t *testing.T) {
 		"delete message": func(ctx context.Context) error { return s.DeleteMessage(ctx, 7) },
 		"acquire jobs":   func(ctx context.Context) error { _, err := s.AcquireJobs(ctx, []int64{5}); return err },
 		"close":          s.Close,
-		"REST":           func(ctx context.Context) error { _, err := c.ListRunners(ctx); return err },
+		"REST":           func(ctx context.Context) error { _, err := c.GetRunner(ctx, 42); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -482,45 +480,6 @@ func TestAnswerWithoutToken(t *testing.T) {
 				t.Errorf("Expected the client to work again, got %v", err)
 			}
 		})
-	}
-}
-
-// The library that gets the installation token panics if the answer is null.
-func TestInvalidInstallationToken(t *testing.T) {
-	for _, body := range []string{"null", "{}", ""} {
-		for name, call := range map[string]func(c *Client) error{
-			"runner": func(c *Client) error { _, err := c.GetRunner(t.Context(), 42); return err },
-			"registration token": func(c *Client) error {
-				_, err := c.CreateRunnerRegistrationToken(t.Context())
-				return err
-			},
-		} {
-			t.Run(fmt.Sprintf("%s %q", name, body), func(t *testing.T) {
-				invalid := true
-				c := (&redirectedAPI{}).clientWith(t, func(r *http.Request) (*http.Response, error) {
-					switch {
-					case strings.HasSuffix(r.URL.Path, "/access_tokens") && invalid:
-						return textAnswer(r, 201, body), nil
-					case strings.HasSuffix(r.URL.Path, "/access_tokens"):
-						return textAnswer(r, 201, `{"token":"t","expires_at":"2100-01-01T00:00:00Z"}`), nil
-					case r.Header.Get("Authorization") == "token t":
-						return textAnswer(r, 200, `{"id":42,"token":"r"}`), nil
-					}
-					return textAnswer(r, 401, `{"message":"Bad credentials"}`), nil // As GitHub without a token
-				})
-				// Twice, since the client must not stay locked
-				for range 2 {
-					err := call(c)
-					if err == nil || errors.Is(err, errInvalidAnswer) != (body == "null") {
-						t.Errorf("Expected an error, got %v", err)
-					}
-				}
-				invalid = false
-				if err := call(c); err != nil {
-					t.Errorf("Expected the next request to work, got %v", err)
-				}
-			})
-		}
 	}
 }
 

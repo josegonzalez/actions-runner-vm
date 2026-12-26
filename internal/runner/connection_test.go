@@ -2,8 +2,15 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,7 +18,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/dispatcher"
+	"github.com/josegonzalez/actions-runner-vm/internal/github"
+	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics/metricstest"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -672,6 +683,57 @@ func TestIdleOffline_Outage(t *testing.T) {
 					t.Errorf("Expected the check to end, took %s", took)
 				}
 			})
+		})
+	}
+}
+
+// All requests need a token, so one invalid answer is enough for a round.
+func TestIdleOffline_NoToken(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, answer := range []string{`null`, `{}`, `{"token":"","expires_at":"2100-01-01T00:00:00Z"}`, `<html>`} {
+		t.Run(answer, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if !strings.HasSuffix(r.URL.Path, "/access_tokens") {
+					t.Errorf("Expected no request without a token, got %s", r.URL.Path)
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, answer)
+			}))
+			defer srv.Close()
+			c, err := github.NewClient(config.GitHubConfig{
+				AppID: 1, InstallationID: 2, APIURL: srv.URL + "/api/v3",
+				PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+				Scope:      config.ScopeConfig{Type: "organization", Name: "o"},
+			}, metrics.New(), logging.New("error"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ct := &connectionTest{newTracked(t)}
+			for i := range 20 {
+				ct.idle(fmt.Sprintf("r%02d", i))
+			}
+			ct.gh.onConnection = func(ctx context.Context, name string) (types.Connection, error) {
+				return c.RunnerConnection(ctx, name, 42)
+			}
+			for round := range 2 {
+				ct.check()
+				if got := int(requests.Load()); got != round+1 {
+					t.Errorf("Expected one request in each round, got %d after %d", got, round+1)
+				}
+				if got := strings.Count(ct.log.String(), `"level":"warn"`); got != round+1 {
+					t.Errorf("Expected one warning in each round, got %d after %d", got, round+1)
+				}
+			}
+			for i := range 20 {
+				ct.want(fmt.Sprintf("r%02d", i), StateIdle, true)
+			}
+			ct.wantCalls("remove", 0)
 		})
 	}
 }
