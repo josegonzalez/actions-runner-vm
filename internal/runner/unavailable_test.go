@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +79,38 @@ func TestUnavailableBackend_ReturnsPlaces(t *testing.T) {
 	waitFor(t, func() bool { return active() == 0 })
 	if r := tt.m.Get("gone"); r == nil {
 		t.Error("Expected the record of a failed runner without an instance to be kept for a while")
+	}
+}
+
+// If the provider does not answer just when the backend works again, the next round of
+// checks tries again. Another error counts as an attempt.
+func TestUnavailableBackend_ProviderOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"outage", errUnreachable, 1},
+		{"timeout", context.DeadlineExceeded, 1},
+		{"other error", errGitHub, 0},
+	} {
+		for _, state := range []State{StateTerminating, StateFailed} {
+			t.Run(fmt.Sprintf("%s, %s", tc.name, state), func(t *testing.T) {
+				tt := newTracked(t)
+				tt.add("r1", state, true, 0)
+				tt.m.CleanUpBackend(context.Background(), "b")
+				tt.answer("", tc.err)
+				tt.check()
+				tt.wantCalls("remove", 1)
+				tt.wantWarnings("r1", 1)
+				tt.wantCalls("delete", 0)
+
+				tt.answer(types.RemovalDone, nil)
+				tt.check()
+				tt.wantCalls("remove", 1+tc.want)
+				tt.wantCalls("delete", tc.want)
+			})
+		}
 	}
 }
 

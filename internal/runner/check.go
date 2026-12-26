@@ -160,7 +160,8 @@ func (m *Manager) keepIdle(r *store.Runner, answer types.Removal) {
 // or forgets it if it failed some time ago.
 func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) {
 	state := r.State
-	// The caller holds the mutex. Each attempt that fails updates the runner
+	// The caller holds the mutex. An attempt that fails updates the runner, unless its
+	// provider could not be reached
 	due := func(r *store.Runner) bool {
 		if r.State != state || m.deletions[r.ID] != nil {
 			return false
@@ -191,7 +192,9 @@ func (m *Manager) checkStale(ctx context.Context, r *store.Runner, down outage) 
 			err = errHasJob
 		}
 		m.warnKept(r, err)
-		m.save(r)
+		if !isOutage(err) { // After an outage, the next round tries again
+			m.save(r)
+		}
 	})
 }
 

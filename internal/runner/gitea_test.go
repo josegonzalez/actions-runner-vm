@@ -556,7 +556,7 @@ func TestGitea_SeveralStoredJobs(t *testing.T) {
 func TestGitea_JobGivenBack(t *testing.T) {
 	givenBack := func(gt *giteaTest, id int64) {
 		gt.Helper()
-		if err := gt.m.JobGivenBack(types.JobEvent{Provider: "gitea", RequestID: id, RunnerID: 42, RunnerName: "r1"}); err != nil {
+		if err := gt.m.JobGivenBack("r1", types.JobEvent{Provider: "gitea", RequestID: id, RunnerID: 42, RunnerName: "r1"}); err != nil {
 			gt.Error(err)
 		}
 	}
@@ -603,6 +603,35 @@ func TestGitea_JobGivenBack(t *testing.T) {
 		}
 		givenBack(gt, 7)
 		gt.want("r1", StateTerminating, true)
+		if jobs := gt.jobs(); len(jobs) != 0 {
+			t.Errorf("Expected nothing to be left of the job, got %+v", jobs)
+		}
+	})
+	t.Run("record is gone", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.both("r1", 42, StateIdle, "online", time.Hour)
+		gt.both("r2", 43, StateIdle, "online", time.Hour)
+		gt.jobStarted(7, 42, "r1")
+		gt.jobStarted(8, 43, "r2")
+		if err := gt.s.DeleteRunner("r1"); err != nil {
+			t.Fatal(err)
+		}
+		givenBack(gt, 7)
+		givenBack(gt, 8) // Not a job of r1
+		if jobs := gt.jobs(); len(jobs) != 1 || jobs[0].RunnerID.String != "r2" {
+			t.Errorf("Expected only the job of r2, got %+v", jobs)
+		}
+		gt.want("r2", StateBusy, true)
+	})
+	t.Run("ended", func(t *testing.T) {
+		gt := newGiteaTest(t)
+		gt.both("r1", 42, StateIdle, "online", time.Hour)
+		gt.jobStarted(7, 42, "r1")
+		gt.jobCompleted(7, 42, "")
+		givenBack(gt, 7)
+		if jobs := gt.jobs(); len(jobs) != 1 || jobs[0].Result.String != "succeeded" {
+			t.Errorf("Expected the job to be kept, got %+v", jobs)
+		}
 	})
 }
 
