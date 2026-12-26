@@ -51,8 +51,10 @@ func (d *doctor) addConfigSecrets(cfg *config.Config) {
 		}
 	}
 	for _, p := range cfg.Pools {
-		if !d.isPath(p.Instance.UserData) {
-			d.addSecret(p.Instance.UserData)
+		for _, value := range []string{p.Instance.UserData, p.Instance.SetupScript} {
+			if !d.isPath(value) {
+				d.addSecret(value)
+			}
 		}
 	}
 	if !isAddress(cfg.API.Listen) {

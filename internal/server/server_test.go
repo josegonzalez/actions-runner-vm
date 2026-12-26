@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -368,23 +369,53 @@ func TestCleanup_StopsWithContext(t *testing.T) {
 	}
 }
 
-func TestCheckUserData(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "user-data.yaml")
-	if err := os.WriteFile(file, []byte("#cloud-config\n"), 0o600); err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-	pool := func(path string) []config.PoolConfig {
-		return []config.PoolConfig{{Name: "p1", Instance: config.InstanceConfig{UserData: path}}}
-	}
-
-	for _, path := range []string{"", file} {
-		if err := checkUserData(pool(path)); err != nil {
-			t.Errorf("Unexpected error for %q: %v", path, err)
+func TestCheckFiles(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
 		}
+		return path
 	}
-	err := checkUserData(pool(file + ".missing"))
-	if err == nil || !strings.Contains(err.Error(), "instance.user_data of pool p1") {
-		t.Errorf("Expected an error that names the pool, got %v", err)
+	userData, script := file("user-data.yaml", "#cloud-config\n"), file("setup.sh", "#!/bin/sh\n")
+	windows, large, pipe := file("windows.sh", "#!/bin/sh\r\necho\r\n"), file("large.sh", "#!/bin/sh\n"+strings.Repeat("#", 1<<20)), filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	largest, link := file("largest.sh", "#!/bin/sh\n"+strings.Repeat("#", 1<<20-10)), filepath.Join(dir, "link")
+	if err := os.Symlink(script, link); err != nil {
+		t.Fatal(err)
+	}
+	noInterpreter, missing := file("other.sh", "docker pull node:24\n"), filepath.Join(dir, "missing")
+	for _, tt := range []struct {
+		instance config.InstanceConfig
+		want     []string // In the error, or nil if there is none
+	}{
+		{config.InstanceConfig{}, nil},
+		{config.InstanceConfig{UserData: userData, SetupScript: script}, nil},
+		{config.InstanceConfig{UserData: missing, SetupScript: script}, []string{"instance.user_data of pool p2", missing}},
+		{config.InstanceConfig{UserData: userData, SetupScript: missing}, []string{"instance.setup_script of pool p2", missing}},
+		{config.InstanceConfig{SetupScript: noInterpreter}, []string{"instance.setup_script of pool p2", noInterpreter, "#!"}},
+		{config.InstanceConfig{SetupScript: windows}, []string{"instance.setup_script of pool p2", windows, "Windows line endings"}},
+		{config.InstanceConfig{SetupScript: large}, []string{"instance.setup_script of pool p2", large, "larger than 1 MiB"}},
+		{config.InstanceConfig{SetupScript: pipe}, []string{"instance.setup_script of pool p2", pipe, "not a regular file"}},
+		{config.InstanceConfig{SetupScript: dir}, []string{"instance.setup_script of pool p2", dir, "not a regular file"}},
+		{config.InstanceConfig{SetupScript: largest}, nil},
+		{config.InstanceConfig{SetupScript: link}, nil},
+	} {
+		// New returns the error
+		srv := newTestServer(t, "")
+		srv.cfg.Pools = []config.PoolConfig{{Name: "p1", Backend: srv.cfg.Backends[0].Name}, {Name: "p2", Backend: srv.cfg.Backends[0].Name, Instance: tt.instance}}
+		_, err := newWithStore(srv.cfg, srv.store, logging.New("fatal"))
+		if (err != nil) != (tt.want != nil) {
+			t.Errorf("Unexpected result for %+v: %v", tt.instance, err)
+		}
+		for _, want := range tt.want {
+			if err != nil && !strings.Contains(err.Error(), want) {
+				t.Errorf("Expected %q in %v", want, err)
+			}
+		}
 	}
 }
 

@@ -45,7 +45,7 @@ func (tt *tracked) wantMessage(id, want string) {
 }
 
 func TestDefaultLimits(t *testing.T) {
-	want := limits{create: 30 * time.Minute, ready: 5 * time.Minute, install: 30 * time.Minute, connect: 2 * time.Minute, remove: 5 * time.Minute, late: 30 * time.Minute}
+	want := limits{create: 30 * time.Minute, ready: 5 * time.Minute, install: 30 * time.Minute, setup: 30 * time.Minute, connect: 2 * time.Minute, remove: 5 * time.Minute, late: 30 * time.Minute}
 	if got := newTracked(t).m.limits; got != want {
 		t.Errorf("Expected %+v, got %+v", want, got)
 	}

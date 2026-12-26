@@ -160,7 +160,7 @@ func (v backendView) Exec(ctx context.Context, id string, cmd []string, stdin io
 	}
 	if v.f.onExec != nil {
 		if err := v.f.onExec(ctx, cmd[2]); err != nil {
-			return nil, err
+			return v.f.results[cmd[2]], err
 		}
 	}
 	if result := v.f.results[cmd[2]]; result != nil {

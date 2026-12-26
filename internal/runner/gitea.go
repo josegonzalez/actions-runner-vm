@@ -50,7 +50,9 @@ rm -f download.sha256
 `
 
 // giteaStartScript starts gitea-runner in the background. It reads the .runner file
-// from stdin to keep it out of process arguments. The rest is as in startScript.
+// from stdin to keep it out of process arguments. gitea-runner replaces a tool cache in
+// its environment, so it gets that in its configuration, which can refer to variables.
+// The rest is as in startScript.
 const giteaStartScript = `#!/bin/bash
 set -e
 cd /home/runner/gitea-runner 2>/dev/null || cd /root/gitea-runner
@@ -58,7 +60,15 @@ rm -f .runner
 (umask 077; cat >.runner)
 RUNNER_LOG=` + runnerLogPath + `
 { : >"$RUNNER_LOG"; } 2>/dev/null || RUNNER_LOG=/dev/null
-nohup ./gitea-runner daemon >"$RUNNER_LOG" 2>&1 </dev/null &
+` + environmentScript + `if [ -z "$ARVM_TOOL_CACHE" ] && mkdir -p /opt/hostedtoolcache 2>/dev/null; then
+  ARVM_TOOL_CACHE=/opt/hostedtoolcache
+fi
+if [ -n "$ARVM_TOOL_CACHE" ]; then
+  ARVM_VARIABLES+=("RUNNER_TOOL_CACHE=$ARVM_TOOL_CACHE")
+  printf '%s\n' 'runner: {envs: {RUNNER_TOOL_CACHE: "${RUNNER_TOOL_CACHE}"}}' >arvm.yaml
+  set -- --config arvm.yaml
+fi
+nohup env "${ARVM_VARIABLES[@]}" ./gitea-runner "$@" daemon >"$RUNNER_LOG" 2>&1 </dev/null &
 `
 
 const (

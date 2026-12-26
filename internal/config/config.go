@@ -183,6 +183,9 @@ type InstanceConfig struct {
 	// Path of a cloud-init file that sets up each runner, or the base it is
 	// cloned from. docker ignores it
 	UserData string `yaml:"user_data" toml:"user_data" json:"user_data"`
+	// Path of a script that runs as root in each runner, or in the base it is cloned
+	// from, after Docker and the runner are installed. For container images and tools
+	SetupScript string `yaml:"setup_script" toml:"setup_script" json:"setup_script"`
 	// Install Docker in the instance
 	Nested bool `yaml:"nested" toml:"nested" json:"nested" jsonschema:"default=false"`
 }

@@ -62,13 +62,13 @@ If arvm restarts before step 3, the pools are enabled again, so start over.
 
 1. GitHub tells arvm how many jobs are assigned to a scale set.
 2. The dispatcher compares that number, plus the pools' `min_runners`, with the runners that exist. It creates the missing ones in the pool with the most free capacity, within `max_runners` and `max_concurrent_runners`.
-3. The runner manager creates an instance, waits until it is ready, and installs the Actions runner. With [cloning](backends.md#cloning-runners-from-a-base), the instance is a clone of a base that already has the runner.
+3. The runner manager creates an instance, waits until it is ready, and installs the Actions runner. Then it runs the pool's [setup script](backends.md#preparing-images-and-tools), if there is one. With [cloning](backends.md#cloning-runners-from-a-base), the instance is a clone of a base in which all of that was done once.
 4. arvm registers the runner with a just-in-time configuration, which is valid for a single runner.
 5. arvm starts the runner and waits until GitHub says that it is [connected](#runners-that-do-not-connect).
 6. GitHub gives the job to any connected runner in the scale set. This may not be the one created for it.
 7. When the job completes, arvm deletes the instance.
 
-Creating an instance until it is ready may take 30 minutes, and installing, registering and starting the runner another 30 minutes. A runner that takes longer fails, so that a step that hangs does not keep its job waiting forever. The time in which a runner waits for its turn or for a [base](#bases) does not count. With cloning, building a base may take 30 minutes, and cloning an instance and waiting until it is ready 5 minutes each.
+Creating an instance until it is ready may take 30 minutes, and installing, registering and starting the runner another 30 minutes. A [setup script](backends.md#preparing-images-and-tools) may take 30 minutes on top of that. A runner that takes longer fails, so that a step that hangs does not keep its job waiting forever. The time in which a runner waits for its turn or for a [base](#bases) does not count. With cloning, building a base may take 30 minutes, or 60 with a setup script, and cloning an instance and waiting until it is ready 5 minutes each.
 
 arvm repeats the comparison every 10 seconds, so a failed runner is replaced even if no new job arrives.
 
@@ -113,7 +113,7 @@ If the lists cannot be read, arvm keeps the last demand, and completes no job.
 
 The [logs of a runner](http-api.md#runner-logs) must outlive its instance, but reading every instance all the time would be wasteful:
 
-- arvm stores the output of the install scripts and provisioning errors in its database as they happen. If provisioning fails, it adds the console log.
+- arvm stores the output of the install scripts, the setup script and provisioning errors in its database as they happen. If provisioning fails, it adds the console log.
 - The Actions runner, or gitea-runner, writes its output to `/var/log/arvm-runner.log` in the instance. arvm reads that file when someone asks for the logs, and every two seconds while someone follows them.
 - Just before arvm deletes an instance, it saves the end of that file in the database. An instance that does not answer within 10 seconds is deleted without saving.
 

@@ -787,6 +787,13 @@
                   "null"
                 ]
               },
+              "setup_script": {
+                "description": "Path of a script that runs as root in each runner, or in the base it is cloned from, after Docker and the runner are installed. For container images and tools.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "nested": {
                 "description": "Install Docker in the instance.",
                 "default": false,
