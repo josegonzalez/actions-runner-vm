@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/go-github/v60/github"
@@ -13,46 +15,106 @@ import (
 const (
 	// limitsInterval is how often GitHub is asked for the limits of requests.
 	limitsInterval = time.Minute
+	// maxLimitsInterval is the longest time between two of these requests while they
+	// fail, unless GitHub asks for a longer one.
+	maxLimitsInterval = time.Hour
+	// limitsWarningInterval is the shortest time between two warnings about them.
+	limitsWarningInterval = time.Hour
 	// limitsTimeout limits each of these requests, including a new token for it.
 	limitsTimeout = 10 * time.Second
+	// maxAskedWait limits how long GitHub can make arvm wait with these requests.
+	maxAskedWait = 24 * time.Hour
 )
+
+// askedWait knows how long GitHub asked arvm to wait, in the answer to any request.
+type askedWait struct {
+	mu    sync.Mutex
+	until time.Time
+}
+
+// note keeps the time of an answer that refuses a request.
+func (w *askedWait) note(resp *http.Response) {
+	if w == nil || resp.StatusCode < 400 {
+		return
+	}
+	value, now := resp.Header.Get("Retry-After"), time.Now()
+	var wait time.Duration
+	if seconds, err := strconv.Atoi(value); err == nil {
+		wait = time.Duration(min(seconds, int(maxAskedWait/time.Second))) * time.Second
+	} else if date, err := http.ParseTime(value); err == nil {
+		wait = min(date.Sub(now), maxAskedWait)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if until := now.Add(wait); wait > 0 && until.After(w.until) {
+		w.until = until
+	}
+}
+
+// left returns how long arvm still has to wait.
+func (w *askedWait) left() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return time.Until(w.until)
+}
 
 // errNoLimits means that GitHub answered with status 404, as GitHub Enterprise Server
 // does without rate limits.
 var errNoLimits = errors.New("GitHub has no rate limits")
 
 // WatchRateLimits keeps the metrics of the rate limits up to date, now and once a
-// minute. There are none while GitHub does not answer. It returns when ctx is done.
-// c.client remembers the answers too, and refuses other requests while none are left.
+// minute. It waits longer after failures, and while GitHub asked for that in the answer
+// to any request. There are no metrics then. It returns when ctx is done.
 func (c *Client) WatchRateLimits(ctx context.Context) {
-	ticker := time.NewTicker(limitsInterval)
-	defer ticker.Stop()
-	failing, none := false, false
+	wait := limitsInterval
+	none, warned := false, false
+	var lastWarning time.Time
 	for {
+		if left := c.waits.left(); left > 0 {
+			c.setRateLimits(nil)
+			if !sleep(ctx, left) {
+				return
+			}
+			continue // GitHub may have asked for more in the meantime
+		}
+
 		limits, err := c.rateLimits(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		c.setRateLimits(limits)
+		var used *github.RateLimitError
 		switch {
-		case errors.Is(err, errNoLimits):
+		case err == nil:
+			wait, warned = limitsInterval, false
+		case errors.As(err, &used):
+			wait = limitsInterval // It says that the limit is reached, not that this fails
+		default:
+			wait = min(wait*2, maxLimitsInterval)
+		}
+		if errors.Is(err, errNoLimits) {
 			if !none {
 				c.log.Info().Msg("This GitHub server has no rate limits, so there are no metrics for them")
 			}
 			none = true
-		case err != nil:
-			if !failing {
-				c.log.Warn().Str("error", shorten(err.Error(), maxLoggedError)).
-					Msg("Failed to ask GitHub for its rate limits, so there are no metrics for them until it answers")
-			}
+		} else if err != nil && !warned && time.Since(lastWarning) >= limitsWarningInterval {
+			c.log.Warn().Str("error", shorten(err.Error(), maxLoggedError)).
+				Msg("Failed to ask GitHub for its rate limits, so there are no metrics for them until it answers")
+			warned, lastWarning = true, time.Now()
 		}
-		failing = err != nil && !errors.Is(err, errNoLimits)
-
-		select {
-		case <-ctx.Done():
+		if !sleep(ctx, wait) {
 			return
-		case <-ticker.C:
 		}
+	}
+}
+
+// sleep waits, and reports whether ctx is still valid.
+func sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
 
@@ -77,8 +139,8 @@ func (c *Client) setRateLimits(limits *github.RateLimits) {
 func (c *Client) rateLimits(ctx context.Context) (limits *github.RateLimits, err error) {
 	ctx, cancel := context.WithTimeout(ctx, limitsTimeout)
 	defer cancel()
-	err = c.get("rate_limit", func(api *github.Client) error {
-		limits, _, err = api.RateLimit.Get(ctx)
+	err = c.get("rate_limit", func(*github.Client) error {
+		limits, _, err = c.limits.RateLimit.Get(ctx)
 		return err
 	})
 	var refused *github.ErrorResponse

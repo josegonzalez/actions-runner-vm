@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,5 +110,44 @@ func TestRun_NoRunnerVersion(t *testing.T) {
 	cancel()
 	if err := srv.Run(ctx); err != nil {
 		t.Error(err)
+	}
+}
+
+// Run starts both loops about GitHub, and returns only after they ended.
+func TestRun_Watches(t *testing.T) {
+	srv := newTestServer(t, "127.0.0.1:0")
+	parts := &recorder{}
+	parts.use(srv)
+	started, ended := make(chan struct{}, 2), atomic.Int32{}
+	watch := func(ctx context.Context) {
+		started <- struct{}{}
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond) // Such as a request that ends
+		ended.Add(1)
+	}
+	srv.watchRunnerVersion, srv.watchRateLimits = watch, watch
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- srv.Run(ctx) }()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(30 * time.Second):
+			t.Fatal("Expected both to start")
+		}
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Expected Run to return")
+	}
+	if got := ended.Load(); got != 2 {
+		t.Errorf("Expected both to end first, got %d", got)
 	}
 }

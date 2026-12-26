@@ -86,13 +86,19 @@ func TestConventions(t *testing.T) {
 
 // Prometheus finds quantiles between the limits of the buckets.
 func TestJobWaited_Buckets(t *testing.T) {
-	m := metrics.New()
-	m.JobWaited("p", 42*time.Second)
-	w := httptest.NewRecorder()
-	m.Handler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
-	for _, want := range []string{`arvm_job_wait_seconds_bucket{pool="p",le="30"} 0`, `arvm_job_wait_seconds_bucket{pool="p",le="45"} 1`} {
-		if !strings.Contains(w.Body.String(), want) {
-			t.Errorf("Expected %s in:\n%s", want, w.Body.String())
+	for wait, limits := range map[time.Duration][2]string{
+		42 * time.Second: {"30", "45"},
+		5 * time.Hour:    {"3600", "21600"},
+		23 * time.Hour:   {"21600", "86400"},
+	} {
+		m := metrics.New()
+		m.JobWaited("p", wait)
+		w := httptest.NewRecorder()
+		m.Handler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		for i, limit := range limits {
+			if want := fmt.Sprintf(`arvm_job_wait_seconds_bucket{pool="p",le="%s"} %d`, limit, i); !strings.Contains(w.Body.String(), want) {
+				t.Errorf("%s: expected %s in:\n%s", wait, want, w.Body.String())
+			}
 		}
 	}
 }
