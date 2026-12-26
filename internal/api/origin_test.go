@@ -83,10 +83,95 @@ func TestOrigin_OtherWebsites(t *testing.T) {
 			checkError(t, request(srv, http.MethodDelete, "/api/v1/runners/r1", origin), http.StatusForbidden)
 			checkEnabled(t, srv, true)
 
-			checkStatus(t, request(srv, http.MethodGet, "/api/v1/runners", origin, crossSite), http.StatusOK, "")
+			checkError(t, request(srv, http.MethodGet, "/api/v1/runners", origin, crossSite), http.StatusForbidden)
 			checkStatus(t, request(srv, http.MethodPost, disablePath), http.StatusNoContent, "")
 			checkEnabled(t, srv, false)
 		}
+	}
+}
+
+// The headers are those that Chromium sends.
+func TestOrigin_Reading(t *testing.T) {
+	fetch := func(site, mode, dest string) []option {
+		return []option{withHeader("Sec-Fetch-Site", site), withHeader("Sec-Fetch-Mode", mode), withHeader("Sec-Fetch-Dest", dest)}
+	}
+	type request struct {
+		headers []option
+		allowed bool
+	}
+	requests := map[string]request{
+		"program":                 {nil, true},
+		"typed or bookmark":       {fetch("none", "navigate", "document"), true},
+		"own link or reload":      {fetch("same-origin", "navigate", "document"), true},
+		"own refresh":             {append(fetch("same-origin", "cors", "empty"), withHeader("HX-Request", "true")), true},
+		"own, with Origin":        {[]option{withHeader("Origin", "http://localhost:8443")}, true},
+		"own, proxy with HTTPS":   {[]option{withHeader("Origin", "https://localhost:8443")}, true},
+		"fetch without Sec-Fetch": {[]option{withHeader("Origin", "https://example.com")}, false},
+		"another port":            {[]option{withHeader("Origin", "http://localhost:3000")}, false},
+		"no origin":               {[]option{withHeader("Origin", "null")}, false},
+		"only Sec-Fetch-Site":     {[]option{withHeader("Sec-Fetch-Site", "cross-site")}, false},
+	}
+	for _, site := range []string{"none", "same-origin", "cross-site", "same-site"} {
+		for _, purpose := range []string{"prefetch", "prefetch;prerender"} {
+			headers := append(fetch(site, "navigate", "document"), withHeader("Sec-Purpose", purpose))
+			requests[site+" "+purpose] = request{headers, site == "same-origin"}
+		}
+	}
+	for _, site := range []string{"cross-site", "same-site"} {
+		requests[site+" link or form"] = request{fetch(site, "navigate", "document"), true}
+		requests[site+" frame"] = request{fetch(site, "navigate", "iframe"), false}
+		requests[site+" image"] = request{fetch(site, "no-cors", "image"), false}
+		requests[site+" script"] = request{fetch(site, "no-cors", "script"), false}
+		requests[site+" fetch"] = request{fetch(site, "cors", "empty"), false}
+	}
+	for _, mode := range []string{"none", "optional", "required"} {
+		srv, s := setupDashboard(t, mode)
+		_, secret := createToken(t, s, store.ScopeRead)
+		session := ""
+		if mode == "required" {
+			session = secret
+		}
+		for name, r := range requests {
+			options := append([]option{withHost("localhost:8443")}, r.headers...)
+			check := func(path string, allowed bool, options ...option) {
+				t.Helper()
+				want := http.StatusForbidden
+				if allowed {
+					want = http.StatusOK
+				}
+				if w := visit(srv, http.MethodGet, path, session, "", options...); w.Code != want {
+					t.Errorf("%s, %s, %s: expected %d, got %d: %s", mode, path, name, want, w.Code, w.Body)
+				}
+			}
+			for _, path := range []string{"/", "/jobs", "/runners"} {
+				check(path, r.allowed, options...)
+			}
+			if mode == "required" {
+				check("/api/v1/jobs", true, append(options, withToken(secret))...)
+			} else {
+				check("/api/v1/jobs", r.allowed, options...)
+				check("/api/v1/metrics", r.allowed, options...)
+			}
+			for _, path := range []string{"/health", "/api/v1/health", "/signin", "/static/dashboard.js"} {
+				if w := visit(srv, http.MethodGet, path, "", "", options...); w.Code == http.StatusForbidden {
+					t.Errorf("%s, %s, %s: expected it to be allowed", mode, path, name)
+				}
+			}
+		}
+	}
+}
+
+// A form of another website opens a page like a link, but must not change anything.
+func TestOrigin_Forms(t *testing.T) {
+	for _, mode := range []string{"none", "optional"} {
+		srv, _ := setupDashboard(t, mode)
+		for _, site := range []string{"cross-site", "same-site"} {
+			form := []option{withHost("localhost:8443"), withHeader("Sec-Fetch-Site", site), withHeader("Sec-Fetch-Mode", "navigate"), withHeader("Sec-Fetch-Dest", "document")}
+			for _, path := range []string{disablePath, "/pools/test-pool/disable"} {
+				checkStatus(t, visit(srv, http.MethodPost, path, "", "", form...), http.StatusForbidden, "")
+			}
+		}
+		checkEnabled(t, srv, true)
 	}
 }
 
