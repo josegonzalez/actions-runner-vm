@@ -1072,6 +1072,27 @@ func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin i
 	return cli.Run(ctx, cmd, stdin)
 }
 
+// Command returns the ssh command that runs another one for a person.
+// It uses neither the configuration nor the other keys of that person: a job can have
+// root in the VM, and must not get their agent or a way to their network.
+func (b *Backend) Command(id string, cmdArgs []string, terminal bool) ([]string, error) {
+	m, err := readMeta(b.instanceDir(id))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read instance: %w", err)
+	}
+	// Without this key, ssh would try those of the person
+	key, err := os.Open(b.keyPath())
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the key for the VM: %w", err)
+	}
+	_ = key.Close()
+	args := []string{"ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=yes"}
+	if terminal {
+		args = append(args, "-t")
+	}
+	return append(args, sshArgs(b.keyPath(), m.GuestIP, cmdArgs)...), nil
+}
+
 func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 

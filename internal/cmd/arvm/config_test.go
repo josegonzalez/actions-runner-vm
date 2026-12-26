@@ -128,7 +128,7 @@ func TestConfigSearch(t *testing.T) {
 	otherConfig := writeFile(t, databaseConfig(other), home, "other.yaml")
 
 	// Every command that takes --config searches for the file without it.
-	for _, args := range [][]string{{"serve"}, {"token", "create"}, {"token", "list"}, {"scale-set", "prune"}, {"database", "backup", "x"}, {"database", "restore", "x"}} {
+	for _, args := range [][]string{{"serve"}, {"token", "create"}, {"token", "list"}, {"shell", "x"}, {"scale-set", "prune"}, {"database", "backup", "x"}, {"database", "restore", "x"}} {
 		_, err := execute(t, args...)
 		if err == nil || !strings.Contains(err.Error(), filepath.Join(home, ".config/arvm")) || !strings.Contains(err.Error(), systemConfigDir) {
 			t.Errorf("%v: expected an error that lists both directories, got %v", args, err)

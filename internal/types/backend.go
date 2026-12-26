@@ -119,6 +119,11 @@ type Backend interface {
 	// Exec executes a command inside the instance.
 	Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*ExecResult, error)
 
+	// Command returns the program and the arguments that run a command as root inside the
+	// instance, connected to the caller. With terminal, the instance gives the command a
+	// terminal of its own. It does not check whether the instance exists.
+	Command(id string, cmd []string, terminal bool) ([]string, error)
+
 	// WaitForReady waits for the instance to be ready.
 	WaitForReady(ctx context.Context, id string, timeout time.Duration) error
 

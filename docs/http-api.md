@@ -369,6 +369,7 @@ Each line starts with where it comes from:
 | `runner` | Output of the Actions runner or gitea-runner. It has its own times. |
 | `instance` | How many processes in the instance were [killed for lack of memory](backends.md#processes-killed-for-lack-of-memory), or how a Docker container stopped before arvm deleted it. |
 | `limit` | Says that arvm stopped the job, since it ran longer than the pool's [`max_job_time`](configuration.md#job-time-limit). |
+| `shell` | Says that someone started a shell or a command in the instance with [`arvm shell`](command-reference.md#open-a-shell-in-a-runner). |
 | `diag` | The end of the Actions runner's own logs, `Runner_*.log` and `Worker_*.log` in its `_diag` directory. Only for [lost runners](#lost-runners) on GitHub. |
 
 - **Job output:** the output of a job's steps is not in these logs. Read it on GitHub.
@@ -395,6 +396,8 @@ curl "http://localhost:8443/api/v1/runners?state=failed"
 ```
 
 The reason is in each runner's `error_message`, which only has a part of a long output. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone.
+
+While a runner still has its instance, you can look into it with [`arvm shell`](command-reference.md#open-a-shell-in-a-runner) on the host of the server. The API cannot do that.
 
 The error `the runner did not connect to GitHub within 2m0s` means that the runner was started, but that GitHub [says it is offline](architecture.md#runners-that-do-not-connect). The lines that start with `[runner]` in its logs usually have the reason, such as a missing library or a network that does not reach GitHub.
 

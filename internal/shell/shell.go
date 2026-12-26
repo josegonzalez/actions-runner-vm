@@ -1,4 +1,4 @@
-// Package shell writes commands for users to copy.
+// Package shell has commands that users run or copy.
 package shell
 
 import (
@@ -7,6 +7,9 @@ import (
 	"regexp"
 	"strings"
 )
+
+// Open is the command that opens a shell, also in an image without bash.
+var Open = []string{"sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash; exec sh"}
 
 var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,-]+$`)
 

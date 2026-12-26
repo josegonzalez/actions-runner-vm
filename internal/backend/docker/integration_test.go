@@ -24,6 +24,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -60,6 +61,27 @@ func TestIntegrationContainer(t *testing.T) {
 			backendtest.MustExec(t, b, name, "docker", "run", "--rm", "hello-world")
 		},
 	})
+}
+
+// The image does not start as a runner, so that the container is not created by arvm.
+func TestIntegrationWithoutBash(t *testing.T) {
+	backendtest.RequireEnv(t, "ARVM_IT_DOCKER_IMAGE")
+	b := integrationBackend(t, "runc")
+	const name = "arvm-it-without-bash"
+	if output, err := exec.Command("docker", "run", "-d", "--rm", "--name", name, "alpine", "sleep", "300").CombinedOutput(); err != nil {
+		t.Fatalf("docker run: %v, output: %s", err, output)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
+
+	words, err := b.Command(name, shell.Open, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(words[0], words[1:]...)
+	cmd.Stdin = strings.NewReader("echo $0; command -v bash || echo without bash\n")
+	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "sh\nwithout bash\n" {
+		t.Errorf("Expected sh, got %q, %v", output, err)
+	}
 }
 
 func TestIntegrationKata(t *testing.T) {

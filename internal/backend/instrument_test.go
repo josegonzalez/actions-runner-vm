@@ -40,6 +40,7 @@ func (b *stubBackend) Get(context.Context, string) (*types.Instance, error) {
 func (b *stubBackend) Exec(context.Context, string, []string, io.Reader) (*types.ExecResult, error) {
 	return b.result, b.err
 }
+func (b *stubBackend) Command(string, []string, bool) ([]string, error)          { return nil, b.err }
 func (b *stubBackend) WaitForReady(context.Context, string, time.Duration) error { return b.err }
 func (b *stubBackend) GetLogs(context.Context, string, time.Time) (io.ReadCloser, error) {
 	return b.logs, b.err
