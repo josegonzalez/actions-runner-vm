@@ -504,6 +504,13 @@ func TestCheck_Values(t *testing.T) {
 		checkProblems(t, tt.content, "yaml", tt.want)
 	}
 
+	// Only Validate reports this, with the name of the pool
+	cfg := mustParse(t, "github: {app_id: 1, installation_id: 1, private_key: k, scope: {type: organization, name: o}}\n"+
+		"backends: [{name: b, type: lxd}]\npools: [{name: p, backend: b, labels: [x], instance: {image: i, profiles: [a, a]}}]", "yaml")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), `pool "p" must not have a profile twice`) {
+		t.Errorf("Expected an error for a profile that is listed twice, got %v", err)
+	}
+
 	for path, content := range map[string]string{
 		"pools[0].instance.cpus":                    "pools: [{instance: {cpus: %d}}]",
 		"pools[0].instance.memory_mb":               "pools: [{instance: {memory_mb: %d}}]",

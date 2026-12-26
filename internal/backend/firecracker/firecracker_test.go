@@ -371,6 +371,7 @@ func TestVMConfigSpeed(t *testing.T) {
 		{0, 0, map[string]int64{}},
 		{200, 0, map[string]int64{"rate_limiter": 200_000_000}},
 		{0, 100, map[string]int64{"rx_rate_limiter": 12_500_000, "tx_rate_limiter": 12_500_000}},
+		{1, 1, map[string]int64{"rate_limiter": 1_000_000, "rx_rate_limiter": 125_000, "tx_rate_limiter": 125_000}},
 		{1_000_000_000, 34_000, map[string]int64{"rate_limiter": 1e15, "rx_rate_limiter": 4_250_000_000, "tx_rate_limiter": 4_250_000_000}},
 	} {
 		data, err := b.vmConfig(types.InstanceSpec{Name: "r1", DiskMBPerSecond: tc.disk, NetworkMbitPerSecond: tc.network}, m)

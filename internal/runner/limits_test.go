@@ -208,7 +208,7 @@ func TestLimitError(t *testing.T) {
 	if err := m.limitError(ctx, ended, time.Second, "r1", nil); err != nil {
 		t.Errorf("Expected success at the limit to count, got %v", err)
 	}
-	if err := m.limitError(ctx, ended, time.Second, "r1", errTest); !errors.Is(err, errTest) || !strings.HasPrefix(err.Error(), "took longer than 1s: ") {
+	if err := m.limitError(ctx, ended, time.Second, "r1", errTest); !errors.Is(err, errTest) || !errors.Is(err, types.ErrTimeLimit) || !strings.HasPrefix(err.Error(), "took longer than 1s: ") {
 		t.Errorf("Expected the limit and the error, got %v", err)
 	}
 	cancel()

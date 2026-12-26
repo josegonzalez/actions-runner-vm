@@ -304,3 +304,10 @@ func TestCheckAccess_OutputLimits(t *testing.T) {
 	backendtest.CheckLimit(t, "incus", "list", 64, check)
 	backendtest.CheckLimit(t, "incus", "project", 64, check)
 }
+
+func TestDeviceArgs_LowestLimits(t *testing.T) {
+	got := strings.Join(DeviceArgs(types.InstanceSpec{DiskMBPerSecond: 1, NetworkMbitPerSecond: 1}), " ")
+	if want := "-d root,limits.max=1MB -d eth0,limits.max=1Mbit"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
