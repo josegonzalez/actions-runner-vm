@@ -101,18 +101,19 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	return nil
 }
 
-// Check returns an error if Initialize would fail, and one that wraps
-// lxc.ErrUnreachable if only the server cannot be reached.
+// Check is Initialize, but keeps the client from creating its configuration.
 func (b *Backend) Check(ctx context.Context) error {
-	info := []string{"info"}
-	if b.remote != "" {
-		info = append(info, b.remote+":")
-	}
 	env, remove := withoutConfig()
 	defer remove()
-	version, reason := b.incusCmd(ctx, b.versionArgs()...), b.incusCmd(ctx, info...)
-	version.Env, reason.Env = env, env
-	return lxc.Check(ctx, version, reason)
+	command := func(ctx context.Context, args ...string) *exec.Cmd {
+		cmd := b.incusCmd(ctx, args...)
+		cmd.Env = env
+		return cmd
+	}
+	if err := lxc.CheckAccess(ctx, command, b.remote, b.project); err != nil {
+		return fmt.Errorf("incus not available: %w", err)
+	}
+	return nil
 }
 
 // withoutConfig returns an environment in which the client does not create a
@@ -136,13 +137,6 @@ func withoutConfig() (env []string, remove func()) {
 	}
 	// The client keeps its cache in the home directory
 	return append(env, "HOME="+tmp, "INCUS_CONF="+tmp), func() { _ = os.RemoveAll(tmp) }
-}
-
-func (b *Backend) versionArgs() []string {
-	if b.remote != "" {
-		return []string{"version", b.remote + ":"}
-	}
-	return []string{"version"}
 }
 
 func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {

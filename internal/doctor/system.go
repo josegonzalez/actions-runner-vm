@@ -15,7 +15,6 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
-	"github.com/josegonzalez/actions-runner-vm/internal/backend/lxc"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/orbstack"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
@@ -28,7 +27,7 @@ func (d *doctor) backendChecks() []check {
 	var names []string
 	for _, b := range d.cfg.Backends {
 		c := check{
-			name: "backend " + b.Name, slow: d.backendFix(b),
+			name: "backend " + b.Name, slow: d.backendFix(b), backend: true,
 			run: func(ctx context.Context) []Result { return []Result{d.backend(ctx, b)} },
 		}
 		checks = append(checks, c)
@@ -55,14 +54,12 @@ func (d *doctor) backend(ctx context.Context, b config.BackendConfig) Result {
 	}
 
 	text, fix := err.Error(), d.backendFix(b)
-	if errors.Is(err, lxc.ErrUnreachable) {
-		return warning("no runners can be created: "+text, fix)
-	}
 	if !isName(b.Settings["runtime"]) {
 		text = "settings.runtime is not the name of a runtime"
 	}
 	var failed *exec.ExitError
-	if errors.As(err, &failed) && len(failed.Stderr) > 0 {
+	inError := slices.Contains([]types.BackendType{types.BackendIncusVM, types.BackendIncusContainer, types.BackendLXD}, types.BackendType(b.Type))
+	if errors.As(err, &failed) && len(failed.Stderr) > 0 && !inError {
 		text += ": " + string(failed.Stderr)
 	}
 	var missing *exec.Error

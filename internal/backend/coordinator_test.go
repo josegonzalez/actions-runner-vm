@@ -379,12 +379,12 @@ func TestCheck(t *testing.T) {
 	// These have a check of their own
 	c, err := NewCoordinator([]config.BackendConfig{
 		{Name: "a", Type: "firecracker", Settings: map[string]string{"kernel": "/k", "data_dir": t.TempDir()}},
-		{Name: "b", Type: "incus-vm"}, {Name: "c", Type: "incus-container"}, {Name: "d", Type: "lxd"},
+		{Name: "b", Type: "incus-vm"}, {Name: "c", Type: "incus-container"},
 	}, metrics.New(), logging.New("error"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.checkers) != 4 {
-		t.Errorf("Expected 4 backends with a check, got %v", c.checkers)
+	if len(c.checkers) != 3 {
+		t.Errorf("Expected 3 backends with a check, got %v", c.checkers)
 	}
 }

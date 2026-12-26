@@ -101,6 +101,8 @@ type check struct {
 	needs []string // Names of earlier checks that must not find a problem
 	slow  string   // What to do if it takes too long
 	run   func(ctx context.Context) []Result
+	// backend is set for a backend, without which arvm may still start
+	backend bool
 }
 
 type doctor struct {
@@ -113,7 +115,8 @@ type doctor struct {
 	inspector    *github.Inspector
 	installation *github.Installation
 
-	running          sync.WaitGroup // Checks, also those that were left behind
+	backends         map[string][]Result // By the name of the check
+	running          sync.WaitGroup      // Checks, also those that were left behind
 	width            int
 	failed           map[string]bool // Checks that found a problem or were skipped
 	problems, warned int
@@ -140,7 +143,13 @@ func Run(ctx context.Context, opts Options) (problems int, err error) {
 		return d.problems, err
 	}
 	for _, c := range checks {
-		found := d.try(ctx, c)
+		found := d.backends[c.name]
+		if c.backend && found == nil {
+			d.tryBackends(ctx, checks)
+			found = d.backends[c.name]
+		} else if !c.backend {
+			found = d.try(ctx, c)
+		}
 		if ctx.Err() != nil {
 			return d.problems, errStopped
 		}
@@ -164,6 +173,31 @@ func (d *doctor) wait() {
 	select {
 	case <-done:
 	case <-time.After(cleanLimit):
+	}
+}
+
+// tryBackends runs the checks of all backends at the same time, like arvm serve
+// starts them. It starts without those that do not work, unless none does.
+func (d *doctor) tryBackends(ctx context.Context, checks []check) {
+	checks = slices.DeleteFunc(slices.Clone(checks), func(c check) bool { return !c.backend })
+	results := make([][]Result, len(checks))
+	var wg sync.WaitGroup
+	for i, c := range checks {
+		wg.Go(func() { results[i] = d.try(ctx, c) })
+	}
+	wg.Wait()
+
+	fails := func(r Result) bool { return r.Status == Problem }
+	starts := slices.ContainsFunc(results, func(found []Result) bool { return !slices.ContainsFunc(found, fails) })
+	d.backends = map[string][]Result{}
+	for i, c := range checks {
+		for j, r := range results[i] {
+			if starts && fails(r) {
+				results[i][j] = warning("arvm starts without this backend: "+r.Text, r.Fix)
+				d.failed[c.name] = true
+			}
+		}
+		d.backends[c.name] = results[i]
 	}
 }
 

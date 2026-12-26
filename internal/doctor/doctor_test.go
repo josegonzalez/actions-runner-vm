@@ -451,7 +451,7 @@ func TestRun_TimeLimit(t *testing.T) {
 	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("Expected the checks to end, took %s", took)
 	}
-	o.expect(Problem, "backend slow", "timed out after 2s", "docker info")
+	o.expect(Warning, "backend slow", "timed out after 2s", "docker info")
 	o.expect(OK, "backend local")
 	o.expect(OK, "scale sets")
 }

@@ -17,51 +17,67 @@ func TestBackends(t *testing.T) {
 	s.backends = dockerBackend + "  - {name: unused, type: incus-vm, project: p, remote: pi1}\n"
 	o := s.run()
 	o.expect(OK, "backend local")
-	o.expect(Problem, "backend unused", "incus", "Install incus")
+	o.expect(Warning, "backend unused", "arvm starts without this backend: ", "incus", "Install incus")
 	o.only("backend unused")
 
-	s.tool("incus", "echo $@ >"+filepath.Join(s.home, "args")+"; echo 6.0")
+	s.tool("incus", `echo "$*" >>`+filepath.Join(s.home, "args"))
 	s.check().only()
-	if args, err := os.ReadFile(filepath.Join(s.home, "args")); err != nil || string(args) != "--project p version pi1:\n" {
-		t.Errorf("Expected the command of the server, got %q, %v", args, err)
+	want := "--project p list pi1: --format csv -c n\n--project p project show pi1:p\n"
+	if args, err := os.ReadFile(filepath.Join(s.home, "args")); err != nil || string(args) != want {
+		t.Errorf("Expected the commands of the server, got %q, %v", args, err)
 	}
 	s.tool("incus", "exit 1")
-	s.check().expect(Problem, "backend unused", "exit status 1", "Find the reason with: incus --project p info pi1:")
+	s.check().expect(Warning, "backend unused", "exit status 1", "Find the reason with: incus --project p info pi1:")
 
+	// arvm does not start if none works
 	s.tool("docker", `echo '{"runc":{}}'`)
-	s.check().expect(Problem, "backend local", "docker runtime sysbox-runc is not installed", "sysbox-runc")
+	o = s.check()
+	o.expect(Problem, "backend unused", "exit status 1")
+	o.expect(Problem, "backend local", "docker runtime sysbox-runc is not installed", "sysbox-runc")
+	if o.problems != 2 {
+		t.Errorf("Expected two problems, got %d", o.problems)
+	}
 	s.tool("docker", "echo 'permission denied: /var/run/docker.sock' >&2; exit 1")
 	s.check().expect(Problem, "backend local", "permission denied: /var/run/docker.sock", "Find the reason with: docker info")
 }
 
 func TestBackends_Unreachable(t *testing.T) {
-	for _, tt := range []struct{ kind, tool, more, reason string }{
-		{"incus-vm", "incus", ", project: p, remote: pi1", "incus --project p info pi1:"},
-		{"incus-container", "incus", "", "incus info"},
-		{"lxd", "lxc", "", "lxc info"},
-		{"lxd", "lxc", ", project: p, remote: pi1", "lxc --project p info pi1:"},
+	for _, tt := range []struct{ kind, tool, more, list, reason string }{
+		{"incus-vm", "incus", ", project: p, remote: pi1", "--project p list pi1: --format csv -c n", "incus --project p info pi1:"},
+		{"incus-container", "incus", "", "list --format csv -c n", "incus info"},
+		{"lxd", "lxc", "", "list --format csv -c n", "lxc info"},
+		{"lxd", "lxc", ", project: p, remote: pi1", "--project p list pi1: --format csv -c n", "lxc --project p info pi1:"},
 	} {
-		s := newSetup(t)
-		s.backends = "  - {name: local, type: " + tt.kind + tt.more + "}\n"
-		s.tool(tt.tool, `echo "$*" >>`+filepath.Join(s.home, "args")+`; case "$*" in *info*) echo "Error: The daemon is not started ($LC_ALL)" >&2; exit 1;; esac
-echo "Client version: 6.0.4"; echo "Server version: unreachable"`)
-		o := s.run()
-		o.expect(Warning, "backend local", "the server cannot be reached: The daemon is not started (C)", "Find the reason with: "+tt.reason+". ")
-		o.only("backend local")
-		remote := ""
-		if strings.Contains(tt.more, "remote") {
-			remote = "--project p version pi1:\n--project p info pi1:\n"
-		} else {
-			remote = "version\ninfo\n"
+		for _, other := range []bool{false, true} {
+			s := newSetup(t)
+			s.backends = "  - {name: local, type: " + tt.kind + tt.more + "}\n"
+			status, start := Problem, ""
+			if other {
+				s.backends += "  - {name: other, type: docker}\n"
+				status, start = Warning, "arvm starts without this backend: "
+			}
+			args := filepath.Join(s.home, "args")
+			s.tool(tt.tool, `echo "$*" >>`+args+`; echo "Error: The daemon is not started" >&2; exit 1`)
+			o := s.run()
+			found := o.expect(status, "backend local", "Find the reason with: "+tt.reason+". ")
+			if !strings.HasPrefix(found.text, start) || strings.Count(found.text, "The daemon is not started") != 1 {
+				t.Errorf("Expected %q and the reason once, got %s", start, found.text)
+			}
+			o.only("backend local")
+			if got, err := os.ReadFile(args); err != nil || string(got) != tt.list+"\n" {
+				t.Errorf("Expected %q, got %q, %v", tt.list, got, err)
+			}
 		}
-		if args, err := os.ReadFile(filepath.Join(s.home, "args")); err != nil || string(args) != remote {
-			t.Errorf("Expected the commands %q of %s, got %q, %v", remote, tt.tool, args, err)
-		}
-
-		// It was only away for a moment
-		s.tool(tt.tool, `echo "Server version: unreachable"`)
-		s.check().expect(OK, "backend local")
 	}
+}
+
+// The version of an Orbstack that does not work is not looked up.
+func TestBackends_OrbstackUnavailable(t *testing.T) {
+	s := newSetup(t)
+	s.backends = dockerBackend + "  - {name: orb, type: orbstack}\n"
+	o := s.run()
+	o.expect(Warning, "backend orb", "Install orb")
+	o.expect(Skipped, "Orbstack version", `"backend orb"`)
 }
 
 // The client of Incus creates its configuration and cache if they are missing.
