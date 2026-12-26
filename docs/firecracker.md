@@ -61,7 +61,7 @@ These are the backend's `settings`. All of them are strings, so write `nat` in q
 - An absolute path, or a name ending in `.ext4`, is an ext4 root filesystem. Firecracker's quickstart images are squashfs and have to be converted first.
 - Anything else is an OCI image. arvm takes it from the local Docker image store or pulls it, exports it to an ext4 file, and caches that under `data_dir/images`.
 
-Each VM gets its own copy, grown to `instance.disk_gb` (10 by default) and deleted with the VM.
+Each VM gets its own copy, grown to `instance.disk_gb` (10 by default) and deleted with the VM. A pool can [limit the speed](backends.md#disk-and-network-speed) of the disk and the network.
 
 The guest must have:
 

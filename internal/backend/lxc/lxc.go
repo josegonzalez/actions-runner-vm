@@ -110,15 +110,23 @@ func ReadyCommand() []string {
 	return []string{"sh", "-c", readyScript}
 }
 
-// RootDiskArgs returns the launch arguments that set the size of the root disk.
-// Both CLIs copy the disk from the instance's profiles and change its size, so
-// the pool and other options set there are kept. The disk must be named root,
-// as in the default profile.
-func RootDiskArgs(spec types.InstanceSpec) []string {
-	if spec.DiskGB <= 0 {
-		return nil
+// DeviceArgs returns the launch arguments that set the size of the root disk and the
+// speed of the disk and the network. Both CLIs copy a device from the instance's profiles
+// and change these options, so the storage pool and others set there are kept. The
+// devices must be named root and eth0, as in the default profile. The network of
+// ResourceArgs is also named eth0.
+func DeviceArgs(spec types.InstanceSpec) []string {
+	var args []string
+	if spec.DiskGB > 0 {
+		args = append(args, "-d", fmt.Sprintf("root,size=%dGiB", spec.DiskGB))
 	}
-	return []string{"-d", fmt.Sprintf("root,size=%dGiB", spec.DiskGB)}
+	if spec.DiskMBPerSecond > 0 {
+		args = append(args, "-d", fmt.Sprintf("root,limits.max=%dMB", spec.DiskMBPerSecond))
+	}
+	if spec.NetworkMbitPerSecond > 0 {
+		args = append(args, "-d", fmt.Sprintf("eth0,limits.max=%dMbit", spec.NetworkMbitPerSecond))
+	}
+	return args
 }
 
 // ResourceArgs returns the launch arguments for the profiles and the network of an
@@ -181,19 +189,34 @@ func WaitForUserData(ctx context.Context, exec cloudinit.Exec, spec types.Instan
 	return err
 }
 
-// LaunchError describes a failed launch, and points at disk_gb when that is
-// what made it fail.
+// LaunchError describes a failed launch, and points at disk_gb and the limits of the
+// speed when these are what made it fail.
 func LaunchError(err error, output []byte, spec types.InstanceSpec) error {
 	hint := ""
+	text := strings.ToLower(string(output))
 	if spec.DiskGB > 0 {
-		text := strings.ToLower(string(output))
 		for _, s := range []string{"exceeds specified volume size", "cannot be shrunk", "quota exceeded"} {
 			if strings.Contains(text, s) {
 				hint = fmt.Sprintf(", disk_gb: %d is too small for image %s", spec.DiskGB, spec.Image)
 			}
 		}
-		if strings.Contains(text, `cannot override config for device "root"`) {
+	}
+	if strings.Contains(text, `cannot override config for device "root"`) {
+		switch {
+		case spec.DiskGB > 0 && spec.DiskMBPerSecond > 0:
+			hint = ", disk_gb and disk_mb_per_second need a root disk named root in the instance's profiles"
+		case spec.DiskGB > 0:
 			hint = ", disk_gb needs a root disk named root in the instance's profiles"
+		case spec.DiskMBPerSecond > 0:
+			hint = ", disk_mb_per_second needs a root disk named root in the instance's profiles"
+		}
+	}
+	if spec.NetworkMbitPerSecond > 0 {
+		if strings.Contains(text, `cannot override config for device "eth0"`) {
+			hint = ", network_mbit_per_second needs a network device named eth0 in the instance's profiles, or a network"
+		}
+		if strings.Contains(text, `"eth0": invalid device option "limits.max"`) {
+			hint = ", network_mbit_per_second needs a network device of the type bridged, p2p or routed, or ovn with Incus"
 		}
 	}
 	return fmt.Errorf("failed to create instance%s: %w, output: %s", hint, err, string(output))

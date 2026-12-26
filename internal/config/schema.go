@@ -316,7 +316,7 @@ func schemaProblems(root map[string]any, err *jsonschema.ValidationError) []prob
 	}
 	switch k := err.ErrorKind.(type) {
 	// Validate reports these
-	case *kind.Required, *kind.MinItems, *kind.UniqueItems, *kind.MinLength, *kind.MaxLength, *kind.Not:
+	case *kind.Required, *kind.MinItems, *kind.UniqueItems, *kind.MinLength, *kind.MaxLength, *kind.Maximum, *kind.Not:
 		return nil
 	case *kind.AdditionalProperties:
 		names := propertyNames(schemaAt(err.SchemaURL))

@@ -145,6 +145,15 @@ func TestLaunchArgs(t *testing.T) {
 	if want = "launch images:ubuntu/22.04 runner --vm"; got != want {
 		t.Errorf("Expected %q, got %q", want, got)
 	}
+
+	// The speed of the disk is set besides its size, and that of the network also for the
+	// device of --network
+	vm, _ = NewVM(config.BackendConfig{Name: "test"}, logging.New("debug"))
+	spec = types.InstanceSpec{Name: "runner", Image: "i", DiskGB: 20, DiskMBPerSecond: 200, NetworkMbitPerSecond: 100, Network: "runners"}
+	got = strings.Join(vm.launchArgs(spec), " ")
+	if want = "launch i runner --vm --network runners -d root,size=20GiB -d root,limits.max=200MB -d eth0,limits.max=100Mbit"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
 }
 
 func TestCreateUserData(t *testing.T) {

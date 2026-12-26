@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -677,28 +678,54 @@ func (m *Manager) limitError(ctx, limited context.Context, limit time.Duration, 
 	m.log.Warn().Str("error", shorten(cleanOutput(err.Error(), append(m.secrets(id), secrets...)...))).Str("runner", id).Stringer("limit", limit).
 		Msg("Stopped a step at its time limit")
 	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("took longer than %s", limit)
+		return types.TimeLimit(fmt.Errorf("took longer than %s", limit))
 	}
-	return fmt.Errorf("took longer than %s: %w", limit, err)
+	return types.TimeLimit(fmt.Errorf("took longer than %s: %w", limit, err))
+}
+
+// explainTimeLimit adds the limits of the speed that a pool has for its runners to an
+// error about a time limit, since they can be the reason. Other errors stay as they are.
+func explainTimeLimit(err error, b types.Backend, instance config.InstanceConfig) error {
+	if !errors.Is(err, types.ErrTimeLimit) {
+		return err
+	}
+	var set []string
+	for _, s := range []struct {
+		name  types.InstanceSetting
+		value int
+	}{
+		{types.SettingDiskMBPerSecond, instance.DiskMBPerSecond},
+		{types.SettingNetworkMbitPerSecond, instance.NetworkMbitPerSecond},
+	} {
+		if s.value > 0 && slices.Contains(b.InstanceSettings(), s.name) {
+			set = append(set, fmt.Sprintf("%s: %d", s.name, s.value))
+		}
+	}
+	if len(set) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w (the pool limits its runners with %s, which also slows down their setup)", err, strings.Join(set, " and "))
 }
 
 // instanceSpec returns the instance that a pool's runner needs.
 func instanceSpec(name string, p config.PoolConfig) types.InstanceSpec {
 	return types.InstanceSpec{
-		Name:        name,
-		Image:       p.Instance.Image,
-		Arch:        p.Instance.Arch,
-		CPUs:        p.Instance.CPUs,
-		MemoryMB:    p.Instance.MemoryMB,
-		DiskGB:      p.Instance.DiskGB,
-		Network:     p.Instance.Network,
-		Profiles:    p.Instance.Profiles,
-		PidsLimit:   p.Instance.PidsLimit,
-		ShmMB:       p.Instance.ShmMB,
-		UserData:    p.Instance.UserData,
-		SetupScript: p.Instance.SetupScript,
-		User:        p.Instance.User,
-		Nested:      p.Instance.Nested,
+		Name:                 name,
+		Image:                p.Instance.Image,
+		Arch:                 p.Instance.Arch,
+		CPUs:                 p.Instance.CPUs,
+		MemoryMB:             p.Instance.MemoryMB,
+		DiskGB:               p.Instance.DiskGB,
+		DiskMBPerSecond:      p.Instance.DiskMBPerSecond,
+		NetworkMbitPerSecond: p.Instance.NetworkMbitPerSecond,
+		Network:              p.Instance.Network,
+		Profiles:             p.Instance.Profiles,
+		PidsLimit:            p.Instance.PidsLimit,
+		ShmMB:                p.Instance.ShmMB,
+		UserData:             p.Instance.UserData,
+		SetupScript:          p.Instance.SetupScript,
+		User:                 p.Instance.User,
+		Nested:               p.Instance.Nested,
 
 		DockerMirror: p.Instance.DockerMirror,
 	}
@@ -736,13 +763,14 @@ func (m *Manager) createInstance(ctx context.Context, b types.Backend, id, name 
 }
 
 // provisionRunner creates an instance and starts a runner in it.
-func (m *Manager) provisionRunner(ctx context.Context, id, name string, created time.Time, p config.PoolConfig, jit types.JITConfigurer) error {
+func (m *Manager) provisionRunner(ctx context.Context, id, name string, created time.Time, p config.PoolConfig, jit types.JITConfigurer) (err error) {
 	m.log.Info().Str("runner", id).Str("pool", p.Name).Msg("Provisioning runner")
 
 	b, err := m.backends.Get(p.Backend)
 	if err != nil {
 		return err
 	}
+	defer func() { err = explainTimeLimit(err, b, p.Instance) }()
 
 	deleted := false
 	if err := m.update(id, func(r *store.Runner) bool {
@@ -827,7 +855,11 @@ func (m *Manager) provisionRunner(ctx context.Context, id, name string, created 
 		// Its output can contain the JIT config, which is forgotten if the runner
 		// has been deleted since
 		err = m.limitError(ctx, limited, installLimit, id, err, secrets...)
-		return errors.New("failed to start runner: " + cleanOutput(err.Error(), secrets...))
+		cleaned := errors.New("failed to start runner: " + cleanOutput(err.Error(), secrets...))
+		if errors.Is(err, types.ErrTimeLimit) {
+			return types.TimeLimit(cleaned)
+		}
+		return cleaned
 	}
 
 	return nil

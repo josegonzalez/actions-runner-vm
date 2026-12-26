@@ -44,7 +44,8 @@ func TestIntegrationContainer(t *testing.T) {
 	}
 	initialize(t, b)
 
-	spec := types.InstanceSpec{Name: "arvm-it-incus-ct", Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 3, Nested: true}
+	spec := types.InstanceSpec{Name: "arvm-it-incus-ct", Image: image, CPUs: 2, MemoryMB: 1024, DiskGB: 3, Nested: true,
+		DiskMBPerSecond: backendtest.TestDiskMBPerSecond, NetworkMbitPerSecond: backendtest.TestNetworkMbitPerSecond}
 	spec = backendtest.WithResources(t, "incus", b, spec)
 	// The pool's limits, nested and the backend's settings win over all of these
 	if output, err := exec.Command("incus", "profile", "set", spec.Profiles[1],
@@ -76,6 +77,11 @@ func TestIntegrationContainer(t *testing.T) {
 
 			backendtest.CheckResources(t, "incus", b, spec)
 			backendtest.CheckCPUsAndMemory(t, b, spec)
+			backendtest.CheckNetworkLimit(t, "incus", spec.Name)
+			// How the limit works depends on the storage pool
+			if got := backendtest.MustExec(t, b, spec.Name, "cat", "/sys/fs/cgroup/io.max"); !strings.Contains(got, "rbps=20000000 wbps=20000000") {
+				t.Errorf("Expected a limit of 20 MB/s, got %q", got)
+			}
 
 			// Storage drivers limit containers with quotas, which df may not show
 			backendtest.MustExec(t, b, spec.Name, "fallocate", "-l", "1G", "/root/fits")
@@ -89,6 +95,7 @@ func TestIntegrationContainer(t *testing.T) {
 			backendtest.MustExec(t, b, spec.Name, "rm", "-f", "/root/fits", "/root/too-large")
 		},
 	})
+	backendtest.CheckNetworkRefused(t, b, spec)
 }
 
 func TestIntegrationVM(t *testing.T) {
@@ -100,7 +107,8 @@ func TestIntegrationVM(t *testing.T) {
 	initialize(t, b)
 
 	// Larger than the default of 10 GiB
-	spec := types.InstanceSpec{Name: "arvm-it-incus-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15}
+	spec := types.InstanceSpec{Name: "arvm-it-incus-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15,
+		DiskMBPerSecond: backendtest.TestDiskMBPerSecond, NetworkMbitPerSecond: backendtest.TestNetworkMbitPerSecond}
 	spec = backendtest.WithResources(t, "incus", b, spec)
 	backendtest.Lifecycle(t, b, backendtest.Options{
 		Spec:         spec,
@@ -110,6 +118,8 @@ func TestIntegrationVM(t *testing.T) {
 			backendtest.CheckResources(t, "incus", b, spec)
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 			backendtest.CheckRootFilesystem(t, b, spec)
+			backendtest.CheckNetworkLimit(t, "incus", spec.Name)
+			backendtest.CheckDiskSpeed(t, b, spec.Name)
 		},
 	})
 	backendtest.CheckDiskTooSmall(t, b, spec)

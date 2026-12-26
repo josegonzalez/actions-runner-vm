@@ -45,7 +45,8 @@ func TestIntegrationVM(t *testing.T) {
 	b := integrationBackend(t)
 
 	// Larger than the default of 10 GiB
-	spec := types.InstanceSpec{Name: "arvm-it-lxd-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15}
+	spec := types.InstanceSpec{Name: "arvm-it-lxd-vm", Image: image, CPUs: 2, MemoryMB: 2048, DiskGB: 15,
+		DiskMBPerSecond: backendtest.TestDiskMBPerSecond, NetworkMbitPerSecond: backendtest.TestNetworkMbitPerSecond}
 	spec = backendtest.WithResources(t, "lxc", b, spec)
 	backendtest.Lifecycle(t, b, backendtest.Options{
 		Spec:         spec,
@@ -64,9 +65,12 @@ func TestIntegrationVM(t *testing.T) {
 			backendtest.CheckResources(t, "lxc", b, spec)
 			backendtest.CheckCPUsAndMemory(t, b, spec)
 			backendtest.CheckRootFilesystem(t, b, spec)
+			backendtest.CheckNetworkLimit(t, "lxc", spec.Name)
+			backendtest.CheckDiskSpeed(t, b, spec.Name)
 		},
 	})
 	backendtest.CheckDiskTooSmall(t, b, spec)
+	backendtest.CheckNetworkRefused(t, b, spec)
 }
 
 func TestIntegrationUserData(t *testing.T) {

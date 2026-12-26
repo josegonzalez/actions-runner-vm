@@ -505,18 +505,28 @@ func TestCheck_Values(t *testing.T) {
 	}
 
 	for path, content := range map[string]string{
-		"pools[0].instance.cpus":             "pools: [{instance: {cpus: %d}}]",
-		"pools[0].instance.memory_mb":        "pools: [{instance: {memory_mb: %d}}]",
-		"pools[0].instance.disk_gb":          "pools: [{instance: {disk_gb: %d}}]",
-		"pools[0].max_runners":               "pools: [{max_runners: %d}]",
-		"pools[0].min_runners":               "pools: [{min_runners: %d}]",
-		"global.max_concurrent_runners":      "global: {max_concurrent_runners: %d}",
-		"global.dispatch_concurrency":        "global: {dispatch_concurrency: %d}",
-		"logging.runner_logs.retention_days": "logging: {runner_logs: {retention_days: %d}}",
-		"logging.job_history.retention_days": "logging: {job_history: {retention_days: %d}}",
+		"pools[0].instance.cpus":                    "pools: [{instance: {cpus: %d}}]",
+		"pools[0].instance.memory_mb":               "pools: [{instance: {memory_mb: %d}}]",
+		"pools[0].instance.disk_gb":                 "pools: [{instance: {disk_gb: %d}}]",
+		"pools[0].instance.disk_mb_per_second":      "pools: [{instance: {disk_mb_per_second: %d}}]",
+		"pools[0].instance.network_mbit_per_second": "pools: [{instance: {network_mbit_per_second: %d}}]",
+		"pools[0].max_runners":                      "pools: [{max_runners: %d}]",
+		"pools[0].min_runners":                      "pools: [{min_runners: %d}]",
+		"global.max_concurrent_runners":             "global: {max_concurrent_runners: %d}",
+		"global.dispatch_concurrency":               "global: {dispatch_concurrency: %d}",
+		"logging.runner_logs.retention_days":        "logging: {runner_logs: {retention_days: %d}}",
+		"logging.job_history.retention_days":        "logging: {job_history: {retention_days: %d}}",
 	} {
 		checkProblems(t, fmt.Sprintf(content, -1), "yaml", path+": must not be negative")
 		mustParse(t, fmt.Sprintf(content, 0), "yaml")
+	}
+
+	// Validate says why there is a maximum
+	mustParse(t, "pools: [{instance: {disk_mb_per_second: 1000000001, network_mbit_per_second: 34001}}]", "yaml")
+	if limits := schemaAt("#/properties/pools/items/properties/instance/properties").(map[string]any); fmt.Sprintln(
+		limits["disk_mb_per_second"].(map[string]any)["maximum"], limits["network_mbit_per_second"].(map[string]any)["maximum"],
+	) != fmt.Sprintln(maxDiskMBPerSecond, maxNetworkMbitPerSecond) {
+		t.Errorf("Expected the maximums of Validate in the schema")
 	}
 }
 

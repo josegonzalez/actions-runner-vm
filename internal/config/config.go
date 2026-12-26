@@ -269,6 +269,15 @@ var resourceName = regexp.MustCompile(`^[^:-][^:]*$`)
 // also has other forms, which could remove the isolation.
 var dockerNetwork = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
+const (
+	// maxDiskMBPerSecond is the highest limit that QEMU accepts. In bytes, it is far from
+	// an overflow.
+	maxDiskMBPerSecond = 1_000_000_000
+	// maxNetworkMbitPerSecond is below the 2^32 bytes per second at which the limit of
+	// Incus starts again from 0.
+	maxNetworkMbitPerSecond = 34_000
+)
+
 // InstanceConfig defines instance specifications.
 type InstanceConfig struct {
 	// Image to create instances from. Its format depends on the backend
@@ -281,6 +290,12 @@ type InstanceConfig struct {
 	MemoryMB int `yaml:"memory_mb" toml:"memory_mb" json:"memory_mb" jsonschema:"minimum=0"`
 	// Disk size in GB. Defaults to the backend's own default. docker ignores it
 	DiskGB int `yaml:"disk_gb" toml:"disk_gb" json:"disk_gb" jsonschema:"minimum=0"`
+	// Most data that a runner reads or writes on its disk, in MB per second. Not limited
+	// by default. docker and orbstack ignore it
+	DiskMBPerSecond int `yaml:"disk_mb_per_second" toml:"disk_mb_per_second" json:"disk_mb_per_second" jsonschema:"minimum=0,maximum=1000000000"`
+	// Most data that a runner sends or receives, in Mbit per second. Not limited by
+	// default. docker and orbstack ignore it
+	NetworkMbitPerSecond int `yaml:"network_mbit_per_second" toml:"network_mbit_per_second" json:"network_mbit_per_second" jsonschema:"minimum=0,maximum=34000"`
 	// Network that exists on the backend's host, instead of the default one. Only for
 	// the Incus types, lxd and docker, where host and none are not allowed
 	Network string `yaml:"network" toml:"network" json:"network" jsonschema:"pattern=^[^:-][^:]*$,example=runners"`
@@ -543,6 +558,18 @@ func (p PoolConfig) validateOptions(backendType types.BackendType) error {
 		if slices.Contains(i.Profiles[:n], name) {
 			return fmt.Errorf("pool %q must not have a profile twice in instance.profiles", p.Name)
 		}
+	}
+	if i.DiskMBPerSecond < 0 {
+		return fmt.Errorf("pool %q instance.disk_mb_per_second must not be negative", p.Name)
+	}
+	if i.DiskMBPerSecond > maxDiskMBPerSecond {
+		return fmt.Errorf("pool %q instance.disk_mb_per_second must be at most %d", p.Name, maxDiskMBPerSecond)
+	}
+	if i.NetworkMbitPerSecond < 0 {
+		return fmt.Errorf("pool %q instance.network_mbit_per_second must not be negative", p.Name)
+	}
+	if i.NetworkMbitPerSecond > maxNetworkMbitPerSecond {
+		return fmt.Errorf("pool %q instance.network_mbit_per_second must be at most %d, since Incus would apply a much lower limit for higher values", p.Name, maxNetworkMbitPerSecond)
 	}
 	if i.PidsLimit < 0 {
 		return fmt.Errorf("pool %q instance.pids_limit must not be negative", p.Name)

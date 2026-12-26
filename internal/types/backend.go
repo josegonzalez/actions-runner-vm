@@ -3,6 +3,7 @@ package types
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 )
@@ -27,12 +28,14 @@ type InstanceSpec struct {
 	CPUs     int
 	MemoryMB int
 	DiskGB   int
-	// The next four are only used by backends that support them
-	Network   string
-	Profiles  []string // Instead of the default one, later ones win
-	PidsLimit int
-	ShmMB     int
-	UserData  string // Path of a cloud-init file, only used by backends that support it
+	// The next six are only used by backends that support them
+	DiskMBPerSecond      int // In 1,000,000 bytes, for reading and for writing
+	NetworkMbitPerSecond int // In 1,000,000 bits, for each direction
+	Network              string
+	Profiles             []string // Instead of the default one, later ones win
+	PidsLimit            int
+	ShmMB                int
+	UserData             string // Path of a cloud-init file, only used by backends that support it
 	// SetupScript is the path of a script that prepares the instance. It does not
 	// concern backends, since the runner manager runs it.
 	SetupScript string
@@ -50,16 +53,28 @@ type InstanceSpec struct {
 type InstanceSetting string
 
 const (
-	SettingArch      InstanceSetting = "instance.arch"
-	SettingCPUs      InstanceSetting = "instance.cpus"
-	SettingMemoryMB  InstanceSetting = "instance.memory_mb"
-	SettingDiskGB    InstanceSetting = "instance.disk_gb"
-	SettingUserData  InstanceSetting = "instance.user_data"
-	SettingNetwork   InstanceSetting = "instance.network"
-	SettingProfiles  InstanceSetting = "instance.profiles"
-	SettingPidsLimit InstanceSetting = "instance.pids_limit"
-	SettingShmMB     InstanceSetting = "instance.shm_mb"
+	SettingArch                 InstanceSetting = "instance.arch"
+	SettingCPUs                 InstanceSetting = "instance.cpus"
+	SettingMemoryMB             InstanceSetting = "instance.memory_mb"
+	SettingDiskGB               InstanceSetting = "instance.disk_gb"
+	SettingUserData             InstanceSetting = "instance.user_data"
+	SettingDiskMBPerSecond      InstanceSetting = "instance.disk_mb_per_second"
+	SettingNetworkMbitPerSecond InstanceSetting = "instance.network_mbit_per_second"
+	SettingNetwork              InstanceSetting = "instance.network"
+	SettingProfiles             InstanceSetting = "instance.profiles"
+	SettingPidsLimit            InstanceSetting = "instance.pids_limit"
+	SettingShmMB                InstanceSetting = "instance.shm_mb"
 )
+
+// ErrTimeLimit is in errors of steps that arvm stopped because they took too long.
+var ErrTimeLimit = errors.New("time limit reached")
+
+type timeLimitError struct{ error }
+
+// TimeLimit lets errors.Is find ErrTimeLimit in an error, whose text stays as it is.
+func TimeLimit(err error) error { return timeLimitError{err} }
+
+func (e timeLimitError) Unwrap() []error { return []error{e.error, ErrTimeLimit} }
 
 // InstanceStatus represents the status of an instance.
 type InstanceStatus string

@@ -160,6 +160,35 @@ func TestLaunchError(t *testing.T) {
 	}
 }
 
+func TestLaunchErrorDevices(t *testing.T) {
+	const (
+		noRoot  = `Error: Cannot override config for device "root": Device not found in profile devices`
+		noEth0  = `Error: Cannot override config for device "eth0": Device not found in profile devices`
+		macvlan = `Error: Failed instance creation: Device validation failed for "eth0": Invalid device option "limits.max"`
+	)
+	size, disk, network := types.InstanceSpec{DiskGB: 1}, types.InstanceSpec{DiskMBPerSecond: 1}, types.InstanceSpec{NetworkMbitPerSecond: 1}
+	for _, tc := range []struct {
+		output string
+		spec   types.InstanceSpec
+		hint   string
+	}{
+		{noRoot, size, ", disk_gb needs a root disk named root in the instance's profiles"},
+		{noRoot, disk, ", disk_mb_per_second needs a root disk named root in the instance's profiles"},
+		{noRoot, types.InstanceSpec{DiskGB: 1, DiskMBPerSecond: 1}, ", disk_gb and disk_mb_per_second need a root disk named root in the instance's profiles"},
+		{noRoot, network, ""},
+		{noEth0, network, ", network_mbit_per_second needs a network device named eth0 in the instance's profiles, or a network"},
+		{noEth0, disk, ""},
+		{macvlan, network, ", network_mbit_per_second needs a network device of the type bridged, p2p or routed, or ovn with Incus"},
+		{macvlan, disk, ""},
+		{"Error: not found", network, ""},
+	} {
+		want := "failed to create instance" + tc.hint + ": " + "exit status 1, output: " + tc.output
+		if err := LaunchError(errors.New("exit status 1"), []byte(tc.output), tc.spec); err.Error() != want {
+			t.Errorf("Expected %q, got %q", want, err)
+		}
+	}
+}
+
 func TestSettingsArgs(t *testing.T) {
 	if got := SettingsArgs(nil); len(got) != 0 {
 		t.Errorf("Expected no arguments, got %q", got)

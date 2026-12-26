@@ -802,6 +802,24 @@
                   "null"
                 ]
               },
+              "disk_mb_per_second": {
+                "maximum": 1000000000,
+                "minimum": 0,
+                "description": "Most data that a runner reads or writes on its disk, in MB per second. Not limited by default. docker and orbstack ignore it.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "network_mbit_per_second": {
+                "maximum": 34000,
+                "minimum": 0,
+                "description": "Most data that a runner sends or receives, in Mbit per second. Not limited by default. docker and orbstack ignore it.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "network": {
                 "pattern": "^$|^[^:-][^:]*$",
                 "description": "Network that exists on the backend's host, instead of the default one. Only for the Incus types, lxd and docker, where host and none are not allowed.",
