@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
@@ -271,7 +272,7 @@ func TestEnding_Succeeded(t *testing.T) {
 			et.b.root = ""
 			et.b.instance.OnRead(func(context.Context) (*types.ExecResult, error) {
 				complete(et, "succeeded")
-				return &types.ExecResult{Stdout: "0 7 0 0 0 0 2\noutput\na\n"}, nil
+				return &types.ExecResult{Stdout: "0 7 0 0 0 0 2\n\noutput\na\n"}, nil
 			})
 			et.check()
 		}, false},
@@ -391,16 +392,16 @@ func TestEnding_ContentLikeSizes(t *testing.T) {
 func TestEnding_InvalidSizes(t *testing.T) {
 	big := strings.Repeat("a\n", maxDiagBytes)
 	for name, answer := range map[string]string{
-		"negative":           "0 7 1 0 -2 0 0\nhello",
-		"output too long":    fmt.Sprintf("0 %d 1 0 0 0 0\n%s", maxLogBytes+2, strings.Repeat("a\n", maxLogBytes/2+1)),
-		"log too long":       fmt.Sprintf("0 0 1 0 %d 0 0\n%s", len(big), big),
-		"other log too long": fmt.Sprintf("0 0 1 0 0 0 %d\n%s", len(big), big),
-		"too much":           "0 5 1 0 0 0 0\nhello and more",
-		"too little":         "0 50 1 0 0 0 0\nhello",
-		"overflow":           "0 9223372036854775807 1 0 9223372036854775807 0 7\nhello",
+		"negative":           "0 7 1 0 -2 0 0\n\nhello",
+		"output too long":    fmt.Sprintf("0 %d 1 0 0 0 0\n\n%s", maxLogBytes+2, strings.Repeat("a\n", maxLogBytes/2+1)),
+		"log too long":       fmt.Sprintf("0 0 1 0 %d 0 0\n\n%s", len(big), big),
+		"other log too long": fmt.Sprintf("0 0 1 0 0 0 %d\n\n%s", len(big), big),
+		"too much":           "0 5 1 0 0 0 0\n\nhello and more",
+		"too little":         "0 50 1 0 0 0 0\n\nhello",
+		"overflow":           "0 9223372036854775807 1 0 9223372036854775807 0 7\n\nhello",
 		"no number":          "0 5 0 x 0 0 0\nhello",
-		"too few":            "0 5 1\nhello",
-		"too many":           "0 5 1 0 0 0 0 0\nhello",
+		"too few":            "0 5 1\n\nhello",
+		"too many":           "0 5 1 0 0 0 0 0\n\nhello",
 		"empty":              "",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -598,5 +599,25 @@ func TestSucceeded_UnknownRunner(t *testing.T) {
 	}
 	if logs, err := et.s.ListRunnerLogs("0a1b2c3d", 0); err != nil || len(logs) != 1 {
 		t.Errorf("Expected the logs to be kept, got %v, %v", logs, err)
+	}
+}
+
+// A job can change the tools that print the output, so little of their errors is logged.
+func TestReadRemains_LongError(t *testing.T) {
+	et := newEndingTest(t, types.BackendDocker, StateIdle, nil)
+	et.b.root = "" // Answers instead of files
+	et.b.instance.OnRead(func(context.Context) (*types.ExecResult, error) {
+		return &types.ExecResult{ExitCode: 3, Stderr: "first" + strings.Repeat("ä", 1<<18) + "\x1b[31mlast"}, nil
+	})
+	r, err := et.s.GetRunner("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = et.m.readRemains(t.Context(), r)
+	if err == nil || !strings.HasPrefix(err.Error(), "exit code 3: ") || !strings.HasSuffix(err.Error(), "last") {
+		t.Fatalf("Expected the exit code and the end of the text, got %.400v", err)
+	}
+	if text := err.Error(); len(text) > 350 || strings.Contains(text, "\x1b") || !utf8.ValidString(text) {
+		t.Errorf("Expected a short and clean text, got %d bytes: %.400q", len(text), text)
 	}
 }

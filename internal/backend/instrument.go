@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -43,6 +44,22 @@ func (b *instrumented) CreatesLocally() bool {
 func (b *instrumented) OnThisHost(ctx context.Context) bool {
 	local, ok := b.Backend.(types.LocalInstances)
 	return ok && local.OnThisHost(ctx)
+}
+
+// MeasuresDisk passes on the answer of the backend, if it has one.
+func (b *instrumented) MeasuresDisk() bool {
+	meter, ok := b.Backend.(types.DiskMeter)
+	return ok && meter.MeasuresDisk()
+}
+
+func (b *instrumented) DiskUse(ctx context.Context, id string) (int64, error) {
+	meter, ok := b.Backend.(types.DiskMeter)
+	if !ok {
+		return 0, errors.New("the backend does not measure disks")
+	}
+	size, err := meter.DiskUse(ctx, id)
+	b.record("disk_use", err)
+	return size, err
 }
 
 func (b *instrumented) record(operation string, err error) {

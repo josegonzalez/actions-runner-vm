@@ -469,7 +469,7 @@ func TestKept_FollowedWhileSaving(t *testing.T) {
 			}
 			reading = false
 			<-saving
-			return &types.ExecResult{Stdout: "0 4 0 0 0 0 0\nend\n"}, nil
+			return &types.ExecResult{Stdout: "0 4 0 0 0 0 0\n\nend\n"}, nil
 		})
 		var followed strings.Builder
 		done := make(chan error, 1)

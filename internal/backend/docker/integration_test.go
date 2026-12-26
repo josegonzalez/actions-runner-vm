@@ -60,6 +60,7 @@ func TestIntegrationContainer(t *testing.T) {
 		AfterReady: func(t *testing.T) {
 			// The inner Docker daemon can run containers
 			backendtest.MustExec(t, b, name, "docker", "run", "--rm", "hello-world")
+			backendtest.CheckUsage(t, b, name, false)
 		},
 	})
 }
@@ -180,6 +181,7 @@ func TestIntegrationKata(t *testing.T) {
 			// Kata accepts both limits, but does not apply them. The docs say so
 			t.Logf("/dev/shm: %s", backendtest.MustExec(t, b, name, "df", "-m", "/dev/shm"))
 			t.Logf("Most processes: %s", backendtest.MustExec(t, b, name, "sh", "-c", "cat /sys/fs/cgroup/pids.max || true"))
+			backendtest.CheckUsage(t, b, name, true)
 		},
 	})
 }
