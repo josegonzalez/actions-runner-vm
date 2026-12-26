@@ -136,8 +136,8 @@ func TestPauseWait_FailedRequests(t *testing.T) {
 		"restarting proxy":  {status(http.StatusBadGateway), 2, 4, "", false},
 		"too many requests": {status(http.StatusTooManyRequests), 1, 2, "", false},
 		"no list once":      {null, 2, 3, "", false},
-		"stays away":        {hangUp, 1, 1 << 30, "arvm stays paused, so you can run the command again", false},
-		"not allowed":       {status(http.StatusForbidden), 1, 1 << 30, "403 Forbidden. arvm stays paused", true},
+		"stays away":        {hangUp, 1, 1 << 30, "This did not end the pause, and you can run the command again", false},
+		"not allowed":       {status(http.StatusForbidden), 1, 1 << 30, "403 Forbidden. This did not end the pause", true},
 		"token not valid":   {status(http.StatusUnauthorized), 2, 1 << 30, "401 Unauthorized", true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -203,7 +203,7 @@ func TestPauseCommand_Interrupted(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	cmd.SetOut(&bytes.Buffer{})
-	if err := runPause(cmd, nil); err == nil || !strings.Contains(err.Error(), "stopped waiting, but arvm stays paused") {
+	if err := runPause(cmd, nil); err == nil || !strings.Contains(err.Error(), "stopped waiting, but this did not end the pause") {
 		t.Errorf("Expected an error, got %v", err)
 	}
 }

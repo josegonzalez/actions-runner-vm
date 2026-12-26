@@ -113,12 +113,12 @@ func isTrue(values url.Values, name string) bool {
 
 // contents returns why arvm serve would refuse the database: it is damaged, arvm
 // cannot update it, or its runners belong to another GitHub server. Otherwise, it
-// returns warnings about what a command has closed.
-func (d *doctor) contents(ctx context.Context, file string) (refused *Result, closed []Result) {
+// returns warnings about what a command has changed.
+func (d *doctor) contents(ctx context.Context, file string) (refused *Result, changes []Result) {
 	var err error
 	for range 3 {
-		if closed, err = d.readDatabase(file); err == nil {
-			return nil, closed
+		if changes, err = d.readDatabase(file); err == nil {
+			return nil, changes
 		}
 		// A server may have just changed the files
 		select {
@@ -155,8 +155,8 @@ var (
 
 // readDatabase makes the checks of arvm serve that need the database. It opens it
 // so that SQLite neither writes to any file nor creates one. It returns warnings
-// about what a command has closed.
-func (d *doctor) readDatabase(file string) (closed []Result, err error) {
+// about what a command has changed.
+func (d *doctor) readDatabase(file string) (changes []Result, err error) {
 	if info, err := os.Stat(file + "-journal"); err == nil && info.Size() > 0 {
 		return nil, fmt.Errorf("%w, since a change was interrupted", errUnreadable)
 	}
@@ -188,32 +188,45 @@ func (d *doctor) readDatabase(file string) (closed []Result, err error) {
 	if err := server.CheckGitHubServer(d.cfg.GitHub, s); err != nil {
 		return nil, err
 	}
-	return d.closedByCommand(s)
+	return d.changedByCommand(s)
 }
 
-// closedByCommand warns if arvm is paused, and about pools that a command disabled.
-func (d *doctor) closedByCommand(s *store.Store) (closed []Result, err error) {
+// changedByCommand warns if arvm is paused, and about pools whose state a command
+// changed.
+func (d *doctor) changedByCommand(s *store.Store) (changes []Result, err error) {
 	since, paused, err := s.GetSetting(store.SettingPausedSince)
 	if err != nil {
 		return nil, err
 	}
 	if paused {
-		closed = append(closed, warning(fmt.Sprintf("arvm is paused since %s, so it creates no runners", since), "Run: arvmctl resume"))
+		if since != "" {
+			since = " since " + since
+		}
+		changes = append(changes, warning(fmt.Sprintf("arvm is paused%s, so it creates no runners", since), "Run: arvmctl resume"))
 	}
 	for _, p := range d.cfg.Pools {
 		state, err := s.GetPoolState(p.Name)
 		if err != nil {
 			return nil, err
 		}
-		if state != nil && !state.Enabled {
-			fix := "Enable it with arvmctl pool enable"
-			if command := d.shell("arvmctl", "pool", "enable", p.Name); command != "" {
-				fix = "Run: " + command
-			}
-			closed = append(closed, warning(fmt.Sprintf("the pool %s is disabled by a command, so it gets no runners", p.Name), fix))
+		switch {
+		case state == nil || state.Enabled && p.IsEnabled():
+		case state.Enabled:
+			changes = append(changes, d.changedPool(p.Name, "disable", "the pool %s is enabled by a command, so it gets runners although the configuration disables it"))
+		default:
+			changes = append(changes, d.changedPool(p.Name, "enable", "the pool %s is disabled by a command, so it gets no runners"))
 		}
 	}
-	return closed, nil
+	return changes, nil
+}
+
+// changedPool warns about a pool, and how to change it back.
+func (d *doctor) changedPool(name, change, text string) Result {
+	fix := "Change it with arvmctl pool " + change
+	if command := d.shell("arvmctl", "pool", change, name); command != "" {
+		fix = "Run: " + command
+	}
+	return warning(fmt.Sprintf(text, name), fix)
 }
 
 // readSchema returns the commands that created what is in a database.

@@ -160,7 +160,7 @@ func TestPause_WaitExplainsUnauthorized(t *testing.T) {
 			t.Error("Expected an error")
 		}
 		text := out.String()
-		if strings.Count(text, "arvm token create --scope admin") != 1 || !strings.Contains(text, "arvm stays paused") || strings.Contains(text, "Usage:") {
+		if strings.Count(text, "arvm token create --scope admin") != 1 || !strings.Contains(text, "This did not end the pause") || strings.Contains(text, "Usage:") {
 			t.Errorf("Expected once how to create a token, and no usage, got %s", text)
 		}
 	}

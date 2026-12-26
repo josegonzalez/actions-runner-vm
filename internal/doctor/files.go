@@ -386,15 +386,12 @@ func (d *doctor) database(ctx context.Context, file string) Result {
 			return *r
 		}
 	}
-	refused, closed := d.contents(ctx, file)
+	refused, changes := d.contents(ctx, file)
 	if refused != nil {
 		return *refused
 	}
 	r := ok("%s", file)
-	if limited != nil {
-		r = *limited
-	}
-	r.more = closed
+	r.more = changes
 	return r
 }
 
