@@ -10,6 +10,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/gitea"
+	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -78,6 +79,7 @@ if [ -n "$ARVM_TOOL_CACHE" ]; then
   CONFIG=(--config arvm.yaml)
 fi
 nohup "${ARVM_RUN[@]}" env "${ARVM_VARIABLES[@]}" ./gitea-runner "${CONFIG[@]}" daemon >"$RUNNER_LOG" 2>&1 </dev/null &
+` + jobusage.Start + `&
 `
 
 const (

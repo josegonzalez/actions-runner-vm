@@ -59,6 +59,7 @@ func TestIntegrationContainer(t *testing.T) {
 		AfterReady: func(t *testing.T) {
 			// The inner Docker daemon can run containers
 			backendtest.MustExec(t, b, name, "docker", "run", "--rm", "hello-world")
+			backendtest.CheckUsage(t, b, name, false)
 		},
 	})
 }
@@ -112,6 +113,7 @@ func TestIntegrationKata(t *testing.T) {
 			if err := exec.Command("pgrep", "-f", "^/opt/kata/bin/qemu-system").Run(); err != nil {
 				t.Errorf("Expected a QEMU process on the host: %v", err)
 			}
+			backendtest.CheckUsage(t, b, name, true)
 		},
 	})
 }

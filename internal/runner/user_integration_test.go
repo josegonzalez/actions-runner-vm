@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
+	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -329,7 +330,7 @@ chmod 0755 /usr/local/bin/apt-get
 			if tc.provider != config.ProviderGitea {
 				info = "details"
 			}
-			if err := tt.m.startRunner(t.Context(), c, c.name, sw, "jitsecret", withUser(info, cfg.User)...); err != nil {
+			if err := tt.m.startRunner(t.Context(), c, c.name, sw, "jitsecret", info, cfg.User); err != nil {
 				t.Fatal(err)
 			}
 			end := time.Now().Add(20 * time.Second)
@@ -350,6 +351,62 @@ chmod 0755 /usr/local/bin/apt-get
 				if got := c.sh(t, tc.check); got != tc.want {
 					t.Errorf("Expected\n%s\ngot\n%s", tc.want, got)
 				}
+			}
+		})
+	}
+}
+
+// The start scripts measure what a job uses until the runner has ended. The container has
+// no init, so the runner stays as a zombie.
+func TestIntegration_Usage(t *testing.T) {
+	image := os.Getenv("ARVM_IT_USER_IMAGE")
+	if image == "" {
+		t.Skip("ARVM_IT_USER_IMAGE is not set")
+	}
+	const loop = `for p in $(grep -lza '^arvm-usage$' /proc/[0-9]*/cmdline 2>/dev/null); do p=${p%/cmdline}; [ "$p" = "/proc/$$" ] || echo "$p"; done`
+	for _, provider := range providers {
+		t.Run(provider, func(t *testing.T) {
+			t.Parallel()
+			c := itContainer{name: "arvm-it-usage-" + strings.ToLower(rand.Text()[:8])}
+			if output, err := exec.CommandContext(t.Context(), "docker", "run", "-d", "--name", c.name, "--entrypoint", "sleep", image, "600").CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, output)
+			}
+			t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", c.name).Run() })
+			tt := newTracked(t)
+			sw := tt.m.software(provider)
+			c.sh(t, `id runner >/dev/null 2>&1 || useradd -m -s /bin/bash runner
+mkdir -p ~runner/`+sw.dir+`/bin && cd ~runner/`+sw.dir+` && cp /bin/bash bin/Runner.Worker
+printf '#!/bin/bash\nwhile [ ! -e /tmp/work ]; do sleep 0.1; done\nbin/Runner.Worker -c "while [ ! -e /tmp/end ]; do :; done"\n' >run.sh
+chmod 0755 run.sh && cp run.sh gitea-runner && chown -R runner: .`)
+			if err := tt.m.startRunner(t.Context(), c, c.name, sw, "jitsecret", "", "runner"); err != nil {
+				t.Fatal(err)
+			}
+			wait := func(what, script string) {
+				t.Helper()
+				for end := time.Now().Add(time.Minute); c.sh(t, script) == ""; time.Sleep(500 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatalf("Expected %s, got %q", what, c.sh(t, "cat "+jobusage.Path+"; ps aux"))
+					}
+				}
+			}
+			wait("numbers", "cat "+jobusage.Path+" || true")
+			if got := c.sh(t, `for p in $(`+loop+`); do stat -c %U "$p"; tr '\\0' ' ' <"$p/environ"; echo; done | sort -u`); strings.Contains(got, "jitsecret") || !strings.Contains(got, "root") || strings.Contains(got, "runner") {
+				t.Error("Expected a process of root without the variables of the runner")
+			}
+			if got := c.sh(t, "stat -c '%a %U' "+jobusage.Path+" /run/arvm"); got != "600 root\n700 root" {
+				t.Errorf("Expected that only root can use the file, got %q", got)
+			}
+			before := jobusage.Parse(c.sh(t, "cat "+jobusage.Path))
+			if before.CPU.Valid != (provider == config.ProviderGitea) {
+				t.Errorf("Unexpected CPU time before the job: %+v", before)
+			}
+			c.sh(t, "touch /tmp/work")
+			time.Sleep(12 * time.Second)
+			c.sh(t, "touch /tmp/end")
+			wait("the end of the script", `[ -n "$(`+loop+`)" ] || echo ended`)
+			got := jobusage.Parse(c.sh(t, "cat "+jobusage.Path))
+			if got.CPU.Int64 < 4e6 || got.CPU.Int64 > 30e6 || got.Memory.Int64 < 1<<20 || got.Memory.Int64 > 100<<20 || got.Disk.Valid {
+				t.Errorf("Unexpected numbers: %+v", got)
 			}
 		})
 	}

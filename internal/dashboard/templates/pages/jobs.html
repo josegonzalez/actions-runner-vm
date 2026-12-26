@@ -22,7 +22,7 @@
 {{- else -}}
 <div class="table-responsive">
 <table class="table align-middle m-0">
-<thead><tr><th scope="col">Job ID</th><th scope="col">Provider</th><th scope="col">Repository</th><th scope="col">Job</th><th scope="col">Pool</th><th scope="col">Runner</th><th scope="col">Status</th><th scope="col">Result</th><th scope="col">Queued</th><th scope="col">Completed</th></tr></thead>
+<thead><tr><th scope="col">Job ID</th><th scope="col">Provider</th><th scope="col">Repository</th><th scope="col">Job</th><th scope="col">Pool</th><th scope="col">Runner</th><th scope="col">Status</th><th scope="col">Result</th><th scope="col">Queued</th><th scope="col">Completed</th><th scope="col">Resources</th></tr></thead>
 <tbody>
 {{range .Jobs -}}
 <tr data-job="{{.ID}}">
@@ -34,8 +34,9 @@
 <td>{{if .RunnerID.String}}<a id="job-{{.ID}}-runner" class="font-monospace small" href="/runners/{{.RunnerID.String}}">{{.RunnerID.String}}</a>{{end}}</td>
 <td>{{if eq .Status "completed"}}<span class="badge tint-neutral">completed</span>{{else if eq .Status "unknown"}}<span class="badge tint-warn">unknown</span>{{else}}<span class="badge text-bg-primary">{{.Status}}</span>{{end}}</td>
 <td>{{with .Result.String}}<span class="badge {{if eq . "succeeded"}}tint-ok{{else if eq . "failed"}}tint-danger{{else}}tint-warn{{end}}">{{.}}</span>{{end}}</td>
-<td class="text-nowrap">{{time .QueuedAt}}</td>
-<td class="text-nowrap">{{time .CompletedAt.Time}}</td>
+<td class="small text-nowrap">{{time .QueuedAt}}</td>
+<td class="small text-nowrap">{{time .CompletedAt.Time}}</td>
+<td class="small">{{range $i, $part := resources .Job}}{{if $i}}, <br>{{end}}{{$part}}{{end}}</td>
 </tr>
 {{- end}}
 </tbody>

@@ -25,7 +25,7 @@ func TestJobLogDetailsAreWired(t *testing.T) {
 for arg; do
   if [ "$arg" = inspect ]; then echo '[{"Name":"/x","State":{"Status":"running"}}]'; exit 0; fi
 done
-printf '%s\n' "$arg" >>'` + calls + `'
+printf '%s\n' "$@" >>'` + calls + `'
 `
 		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
@@ -65,9 +65,9 @@ printf '%s\n' "$arg" >>'` + calls + `'
 			t.Fatal(err)
 		}
 		got := strings.Split(strings.TrimSpace(string(output)), "\n")
-		last := got[len(got)-1]
-		if want := `[{"detail":"Pool: p1\nImage: team/image:1","group":"arvm"}]`; (last == want) != details {
-			t.Errorf("Expected details: %v, got the last argument %q", details, last)
+		info := got[max(0, len(got)-3)] // Before the user and the kind of the instance
+		if want := `[{"detail":"Pool: p1\nImage: team/image:1","group":"arvm"}]`; (info == want) != details {
+			t.Errorf("Expected details: %v, got the argument %q", details, info)
 		}
 		if !details && strings.Contains(string(output), "Pool: ") {
 			t.Errorf("Expected no details, got %s", output)

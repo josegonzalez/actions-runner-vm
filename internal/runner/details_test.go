@@ -40,9 +40,9 @@ func TestJobLogDetails(t *testing.T) {
 		details  bool
 		want     []string
 	}{
-		{"off", config.ProviderGitHub, false, []string{"bash", "-c", startScript, "start", "", "runner"}},
-		{"on", config.ProviderGitHub, true, []string{"bash", "-c", startScript, "start", `[{"detail":"Pool: test-pool\nImage: ubuntu:22.04","group":"arvm"}]`, "runner"}},
-		{"on for Gitea", config.ProviderGitea, true, []string{"bash", "-c", giteaStartScript, "start", "", "runner"}},
+		{"off", config.ProviderGitHub, false, []string{"bash", "-c", startScript, "start", "", "runner", "container"}},
+		{"on", config.ProviderGitHub, true, []string{"bash", "-c", startScript, "start", `[{"detail":"Pool: test-pool\nImage: ubuntu:22.04","group":"arvm"}]`, "runner", "container"}},
+		{"on for Gitea", config.ProviderGitea, true, []string{"bash", "-c", giteaStartScript, "start", "", "runner", "container"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			gt := newGiteaTest(t)

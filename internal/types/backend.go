@@ -141,6 +141,15 @@ type LocalCreator interface {
 	CreatesLocally() bool
 }
 
+// DiskMeter is implemented by backends that may know how much disk an instance uses,
+// since the instance itself does not.
+type DiskMeter interface {
+	// MeasuresDisk reports whether DiskUse works.
+	MeasuresDisk() bool
+	// DiskUse returns how many bytes an instance uses now.
+	DiskUse(ctx context.Context, id string) (int64, error)
+}
+
 // Machines that arvm clones runners from have names with these prefixes.
 const (
 	// BasePrefix starts the names of complete bases.

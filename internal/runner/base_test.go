@@ -114,6 +114,8 @@ func (b *fakeCloner) has(name string) bool {
 	return ok
 }
 
+func (v fakeClonerView) Type() types.BackendType { return types.BackendOrbstack }
+
 func (v fakeClonerView) Create(ctx context.Context, spec types.InstanceSpec) (*types.Instance, error) {
 	v.f.record("create %s cpus=%d memory=%d disk=%d", spec.Name, spec.CPUs, spec.MemoryMB, spec.DiskGB)
 	if v.f.onCreate != nil {

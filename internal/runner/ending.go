@@ -10,6 +10,7 @@ import (
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/hide"
+	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -81,15 +82,15 @@ func (m *Manager) setUntouched(id string, untouched bool) {
 }
 
 // endScript prints what is left of a runner before its instance is deleted: first a
-// line with numbers, and then the end of the runner's output and of its newest
-// Runner_ and Worker_ logs, without anything in between. The numbers are the position
-// and the size of the output, how many processes were killed for lack of memory, and
-// the position and the size of both logs. Its arguments are the file with the
-// output, the most bytes of it, the file with the counter of the kernel, the most
-// bytes of each log, and the directories in which the runner can be. Without any, it
-// does not read the logs.
-const endScript = `output=$1 most=$2 counter=$3 most_log=$4
-shift 4
+// line with numbers, then one with what the job used, which can be empty, and then the
+// end of the runner's output and of its newest Runner_ and Worker_ logs, without anything
+// in between. The numbers are the position and the size of the output, how many processes
+// were killed for lack of memory, and the position and the size of both logs. Its
+// arguments are the file with the output, the most bytes of it, the file with the counter
+// of the kernel, the most bytes of each log, the file with what the job used, and the
+// directories in which the runner can be. Without any, it does not read the logs.
+const endScript = `output=$1 most=$2 counter=$3 most_log=$4 usage_file=$5
+shift 5
 range() {
   start=0 size=0
   [ -f "$1" ] || return 0
@@ -123,6 +124,10 @@ range "$output" "$most"; output_start=$start output_size=$size
 newest Runner; runner=$file; range "$runner" "$most_log"; runner_start=$start runner_size=$size
 newest Worker; worker=$file; range "$worker" "$most_log"; worker_start=$start worker_size=$size
 echo "$output_start $output_size $killed $runner_start $runner_size $worker_start $worker_size"
+used=
+if [ -f "$usage_file" ]; then used=$(head -c 100 "$usage_file"); fi
+case $used in *[!0-9\ -]*) used= ;; esac
+echo "$used"
 show "$output" "$output_start" "$output_size"
 show "$runner" "$runner_start" "$runner_size"
 show "$worker" "$worker_start" "$worker_size"
@@ -144,9 +149,11 @@ func killCounter(t types.BackendType) string {
 // remains is what is left of a runner before its instance is deleted.
 type remains struct {
 	output  output
-	killed  int64  // Processes that were killed for lack of memory
-	diag    string // The end of the runner's own logs
-	stopped string // Says how the container of the runner stopped, if it did
+	killed  int64            // Processes that were killed for lack of memory
+	diag    string           // The end of the runner's own logs
+	stopped string           // Says how the container of the runner stopped, if it did
+	used    jobusage.Numbers // What the job used, as the instance says
+	usage   store.JobUsage   // The same with what the backend knows
 }
 
 // saveRemains stores the output of the Actions runner and what shows why it ended,
@@ -162,6 +169,11 @@ func (m *Manager) saveRemains(ctx context.Context, r *store.Runner) error {
 	}
 	if err != nil {
 		m.log.Warn().Err(err).Str("runner", r.ID).Msg("Failed to save the runner's output")
+	}
+	if left.usage != (store.JobUsage{}) {
+		if err := m.store.SetJobUsage(r.ID, left.usage); err != nil {
+			m.log.Error().Err(err).Str("runner", r.ID).Msg("Failed to save what a job used")
+		}
 	}
 
 	text := left.stopped
@@ -216,12 +228,14 @@ func (m *Manager) readRemains(ctx context.Context, r *store.Runner) (remains, er
 		return remains{}, err
 	}
 	cmd := []string{
-		"sh", "-c", endScript, "end", runnerLogPath, strconv.Itoa(maxLogBytes), killCounter(b.Type()), strconv.Itoa(maxDiagBytes),
+		"sh", "-c", endScript, "end", runnerLogPath, strconv.Itoa(maxLogBytes), killCounter(b.Type()), strconv.Itoa(maxDiagBytes), jobusage.Path,
 	}
 	if end.lost && r.Provider != config.ProviderGitea {
 		cmd = append(cmd, runnerDirs...)
 	}
-	return bounded(ctx, m.logTimeout, func(ctx context.Context) (remains, error) {
+	ctx, cancel := context.WithTimeout(ctx, m.logTimeout)
+	defer cancel()
+	left, err := bounded(ctx, m.logTimeout, func(ctx context.Context) (remains, error) {
 		result, err := b.Exec(ctx, r.InstanceID.String, cmd, nil)
 		if err == nil && result.ExitCode != 0 {
 			err = fmt.Errorf("exit code %d: %s", result.ExitCode, cleanOutput(result.Stderr, secrets...))
@@ -238,6 +252,10 @@ func (m *Manager) readRemains(ctx context.Context, r *store.Runner) (remains, er
 		}
 		return remains{stopped: stoppedText(instance)}, err
 	})
+	if err == nil {
+		left.usage = m.jobUsage(ctx, b, r, left.used)
+	}
+	return left, err
 }
 
 // stoppedText says how a container stopped, or nothing if it did not.
@@ -257,6 +275,7 @@ func stoppedText(i *types.Instance) string {
 func parseRemains(stdout string, secrets []string) (remains, error) {
 	errUnexpected := errors.New("unexpected answer from the instance")
 	header, rest, _ := strings.Cut(stdout, "\n")
+	used, rest, _ := strings.Cut(rest, "\n")
 	fields := strings.Split(header, " ")
 	var n [7]int64
 	if len(fields) != len(n) {
@@ -277,7 +296,7 @@ func parseRemains(stdout string, secrets []string) (remains, error) {
 		return remains{}, errUnexpected
 	}
 
-	left := remains{output: newOutput(rest[:outputSize], n[0], 0, secrets), killed: n[2]}
+	left := remains{output: newOutput(rest[:outputSize], n[0], 0, secrets), killed: n[2], used: jobusage.Parse(used)}
 	rest = rest[outputSize:]
 	for _, log := range []struct{ name, text string }{
 		{"Runner_*.log", cleanDiag(rest[:runnerSize], n[3], secrets)},

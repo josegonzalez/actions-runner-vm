@@ -328,6 +328,15 @@ func TestAPI_JobFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := s.SetJobUsage("r1", store.JobUsage{
+		CPUSeconds:      sql.NullFloat64{Float64: 312.4, Valid: true},
+		MemoryPeakBytes: sql.NullInt64{Int64: 2950 << 20, Valid: true},
+		DiskUsedBytes:   sql.NullInt64{Valid: true},
+		DiskEndBytes:    sql.NullInt64{Int64: 4100 << 20, Valid: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	jobs, err = c.ListJobs(context.Background(), time.Hour, "")
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
@@ -335,7 +344,7 @@ func TestAPI_JobFields(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("Expected 2 jobs, got %d", len(jobs))
 	}
-	checkJSON(t, jobs[0], fmt.Sprintf(`{"id":1,"provider":"github","github_job_id":1001,"github_run_id":2002,"run_url":"https://github.com/o/r/actions/runs/2002","runner_id":"r1","pool_id":"linux","repository":"o/r","workflow":"o/r/.github/workflows/ci.yml@refs/heads/main","job_name":"build","labels":["self-hosted","linux"],"status":"completed","result":"succeeded","queued_at":%q,"assigned_at":%q,"started_at":%q,"completed_at":%q}`,
+	checkJSON(t, jobs[0], fmt.Sprintf(`{"id":1,"provider":"github","github_job_id":1001,"github_run_id":2002,"run_url":"https://github.com/o/r/actions/runs/2002","runner_id":"r1","pool_id":"linux","repository":"o/r","workflow":"o/r/.github/workflows/ci.yml@refs/heads/main","job_name":"build","labels":["self-hosted","linux"],"status":"completed","result":"succeeded","queued_at":%q,"assigned_at":%q,"started_at":%q,"completed_at":%q,"resources":{"cpu_seconds":312.4,"memory_peak_mb":2950,"disk_used_mb":0,"disk_end_mb":4100}}`,
 		queued.Format(time.RFC3339),
 		full.AssignedAt.Time.Format(time.RFC3339),
 		full.StartedAt.Time.Format(time.RFC3339),
