@@ -100,7 +100,7 @@ Then delete the plain files, `private-key.pem` and `/etc/arvm/github-app.pem`. I
 
 - **To replace the key,** encrypt the new one to the same file and restart arvm. A [reload](#restart-and-update) does not read it again.
 - **Other secrets** work the same way, each with its own `LoadCredentialEncrypted=` line: the files at `gitea.token_path` and `api.tls.key_file`. If `config.yaml` has a secret itself, it can be a credential too, with a drop-in that [starts arvm](#change-the-service) with `--config /run/credentials/arvm.service/config.yaml`. A change of the configuration then needs a restart instead of a reload.
-- **If systemd cannot decrypt a file,** arvm does not start. `systemctl status arvm` shows `243/CREDENTIALS`, and systemd tries again every 5 seconds. `journalctl -u arvm` has the reason, but not always the name of the file. `Embedded credential name ... does not match` means that it was encrypted with another `--name`, and `Decryption failed` that it was encrypted on another server or before a new installation. A message with only `Failed to set up credentials` can mean that the file is missing.
+- **If systemd cannot decrypt a file,** arvm does not start. `systemctl status arvm` shows `243/CREDENTIALS`, and systemd tries again every 5 seconds. `journalctl -u arvm` has the reason, but not always the name of the file. The messages depend on the version of systemd. For example, `Embedded credential name ... does not match` or `Name in credential doesn't match expectations` means that it was encrypted with another `--name`, and `Decryption failed` that it was encrypted on another server or before a new installation. A message with only `Failed to set up credentials` can mean that the file is missing.
 
 ### Run a command that needs the key
 

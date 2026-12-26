@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io/fs"
 	"math/big"
 	"net"
@@ -337,5 +338,33 @@ func TestConfiguration_KeptMachines(t *testing.T) {
 	}
 	if o.problems != 0 {
 		t.Errorf("Expected no problem, got %d", o.problems)
+	}
+}
+
+func TestCredentialFix(t *testing.T) {
+	const guide = "systemd.md#run-a-command-that-needs-the-key"
+	for _, tt := range []struct {
+		path string
+		err  error
+		want bool
+	}{
+		{"/run/credentials/arvm.service/config.yaml", fs.ErrPermission, true},
+		{"/run/credentials/arvm.service/config.yaml", fs.ErrNotExist, true},
+		{"/run/credentials/../../etc/arvm/config.yaml", fs.ErrPermission, false},
+		{"/etc/arvm/config.yaml", fs.ErrPermission, false},
+	} {
+		err := fmt.Errorf("failed to read config file: %w", &fs.PathError{Op: "open", Path: tt.path, Err: tt.err})
+		if got := credentialFix(err); strings.Contains(got, guide) != tt.want || !tt.want && got != "" {
+			t.Errorf("Expected advice for %s (%v): %v, got %q", tt.path, tt.err, tt.want, got)
+		}
+		// The check of the configuration gives it instead of another user or --config
+		d := &doctor{Options: Options{Load: func() (*config.Config, string, error) { return nil, tt.path, err }}}
+		d.setDefaults()
+		if results := d.configuration(t.Context()); len(results) != 1 || strings.Contains(results[0].Fix, guide) != tt.want {
+			t.Errorf("Expected advice for %s (%v): %v, got %+v", tt.path, tt.err, tt.want, results)
+		}
+	}
+	if got := credentialFix(fs.ErrPermission); got != "" {
+		t.Errorf("Expected no advice for an error without a path, got %q", got)
 	}
 }
