@@ -1024,3 +1024,47 @@ func TestFastRefill(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_InstanceOptions(t *testing.T) {
+	for _, tt := range []struct {
+		backend  string
+		instance InstanceConfig
+		want     string // Part of the error, or empty if it is valid
+	}{
+		{"docker", InstanceConfig{Network: "runners", PidsLimit: 4096, ShmMB: 1024}, ""},
+		{"docker", InstanceConfig{Network: "a_b.c-1"}, ""},
+		{"docker", InstanceConfig{Network: "host"}, "instance.network"},
+		{"docker", InstanceConfig{Network: "none"}, "instance.network"},
+		{"docker", InstanceConfig{Network: "container:x"}, "instance.network"},
+		{"docker", InstanceConfig{Network: "name=host"}, "instance.network"},
+		{"docker", InstanceConfig{Network: "name=none,alias=x"}, "instance.network"},
+		{"docker", InstanceConfig{Network: "runners\n"}, "instance.network"},
+		{"docker", InstanceConfig{Network: "-x"}, "instance.network"},
+		{"docker", InstanceConfig{Network: "_x"}, "instance.network"},
+		{"incus-vm", InstanceConfig{Network: "host"}, ""},
+		{"lxd", InstanceConfig{Network: "_x", Profiles: []string{"default", "a,b", "a=b", "a b"}}, ""},
+		{"incus-container", InstanceConfig{Profiles: []string{}}, ""},
+		{"incus-container", InstanceConfig{Network: "-x"}, "instance.network"},
+		{"incus-container", InstanceConfig{Network: "a:b"}, "instance.network"},
+		{"incus-container", InstanceConfig{Profiles: []string{"default", "-x"}}, "instance.profiles"},
+		{"incus-container", InstanceConfig{Profiles: []string{"a:b"}}, "instance.profiles"},
+		{"incus-container", InstanceConfig{Profiles: []string{""}}, "instance.profiles"},
+		{"docker", InstanceConfig{PidsLimit: -1}, "instance.pids_limit"},
+		{"docker", InstanceConfig{ShmMB: -1}, "instance.shm_mb"},
+	} {
+		tt.instance.Image = "i"
+		cfg := &Config{
+			GitHub:   GitHubConfig{AppID: 1, InstallationID: 1, PrivateKey: "k", Scope: ScopeConfig{Type: "organization", Name: "o"}},
+			Backends: []BackendConfig{{Name: "b", Type: tt.backend}},
+			Pools:    []PoolConfig{{Name: "p", Backend: "b", Labels: []string{"linux"}, Instance: tt.instance}},
+		}
+		cfg.setDefaults()
+		err := cfg.Validate()
+		if tt.want == "" && err != nil {
+			t.Errorf("%s, %+v: unexpected error: %v", tt.backend, tt.instance, err)
+		}
+		if tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), `pool "p"`)) {
+			t.Errorf("%s, %+v: expected an error about %s, got %v", tt.backend, tt.instance, tt.want, err)
+		}
+	}
+}

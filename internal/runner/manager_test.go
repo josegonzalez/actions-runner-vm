@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,5 +251,14 @@ func TestCleanupStaleRunnersRemovesOldFailed(t *testing.T) {
 	}
 	if r, _ := s.GetRunner("new-failed"); r == nil {
 		t.Error("Expected recent failed runner to be kept")
+	}
+}
+
+func TestInstanceSpec_Options(t *testing.T) {
+	spec := instanceSpec("r", config.PoolConfig{Instance: config.InstanceConfig{
+		Network: "runners", Profiles: []string{"default", "gpu"}, PidsLimit: 4096, ShmMB: 1024,
+	}})
+	if spec.Network != "runners" || !slices.Equal(spec.Profiles, []string{"default", "gpu"}) || spec.PidsLimit != 4096 || spec.ShmMB != 1024 {
+		t.Errorf("Expected the options of the pool, got %+v", spec)
 	}
 }

@@ -122,6 +122,24 @@ func TestLaunchArgs(t *testing.T) {
 		t.Errorf("Expected %q, got %q", want, got)
 	}
 
+	// Settings come after the profiles and win
+	spec = types.InstanceSpec{Name: "runner", Image: "i", CPUs: 2, Profiles: []string{"default", "gpu"}, Network: "runners"}
+	got = strings.Join(c.launchArgs(spec), " ")
+	want = "launch i pi1:runner --profile default --profile gpu --network runners -c limits.cpu=2 " +
+		"-c boot.autostart=false -c security.privileged=false"
+	if got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+	got = strings.Join(vm.launchArgs(spec), " ")
+	if want = "launch i runner --vm --profile default --profile gpu --network runners -c limits.cpu=2"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+	spec.Profiles, spec.Network = []string{}, ""
+	got = strings.Join(vm.launchArgs(spec), " ")
+	if want = "launch i runner --vm -c limits.cpu=2"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+
 	// Without limits, the profile decides
 	got = strings.Join(vm.launchArgs(types.InstanceSpec{Name: "runner", Image: "images:ubuntu/22.04"}), " ")
 	if want = "launch images:ubuntu/22.04 runner --vm"; got != want {
