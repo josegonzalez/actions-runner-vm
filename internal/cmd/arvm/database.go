@@ -268,14 +268,14 @@ func printRestore(out io.Writer, backup string, c *store.Contents, changes store
 	if changes.Unreadable != nil {
 		fmt.Fprintln(out, "\nTokens that were revoked since the backup work again. Their number is unknown")
 		if errors.Is(changes.Unreadable, store.ErrUnfinished) {
-			_, err := fmt.Fprintln(out, "\nThe current database has an unfinished change, so arvm cannot compare it with the backup. Look for runners that are newer than the backup on the backends")
+			_, err := fmt.Fprintln(out, "\nThe current database has an unfinished change, so arvm cannot compare it with the backup. After the restore, look for runners that are newer than the backup with \"arvm instance prune\"")
 			return err
 		}
-		fmt.Fprintf(out, "\nThe current database cannot be read, so look for runners that are newer than the backup on the backends: %s\n", printable(changes.Unreadable.Error()))
+		fmt.Fprintf(out, "\nThe current database cannot be read, so look for runners that are newer than the backup with \"arvm instance prune\" after the restore: %s\n", printable(changes.Unreadable.Error()))
 		return nil
 	}
 	fmt.Fprintf(out, "\nTokens that were revoked since the backup work again: %d\n", changes.RevokedTokens)
-	if err := printRunners(out, "arvm will not know these runners or their instances. Delete the instances on the backend yourself:", changes.Unknown); err != nil {
+	if err := printRunners(out, "arvm will not know these runners or their instances. After the restore, \"arvm instance prune\" lists the instances and deletes those that are certainly from this server. Delete the others by name or on the backend yourself:", changes.Unknown); err != nil {
 		return err
 	}
 	return printRunners(out, "These runners were not set up yet in the backup, so arvm deletes them when it starts, even if they have a job:", changes.Interrupted)

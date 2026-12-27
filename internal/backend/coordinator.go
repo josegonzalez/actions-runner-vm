@@ -293,7 +293,8 @@ func (c *Coordinator) Get(name string) (types.Backend, error) {
 }
 
 // Configured is like Get, but also returns a backend that is unavailable. Only use it
-// for what does not ask the backend's host.
+// for what does not ask the backend's host, or in a command, which does not initialize
+// backends and so does not know whether they work.
 func (c *Coordinator) Configured(name string) (types.Backend, error) {
 	backend, ok := c.backends[name]
 	if !ok {

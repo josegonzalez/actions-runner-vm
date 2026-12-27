@@ -692,7 +692,7 @@ func TestPrintRestore_Runners(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?s)revoked since the backup work again: 4\n.*will not know.*  r2 +b\n.*deletes them when it starts, even if they have a job:.*  r1 +a\?\n$`).MatchString(out.String()) {
+	if !regexp.MustCompile(`(?s)revoked since the backup work again: 4\n.*will not know.*"arvm instance prune" lists the instances and deletes those that are certainly from this server\. Delete the others by name or on the backend yourself:\n.*  r2 +b\n.*deletes them when it starts, even if they have a job:.*  r1 +a\?\n$`).MatchString(out.String()) {
 		t.Errorf("Unexpected output %s", out.String())
 	}
 
@@ -700,7 +700,8 @@ func TestPrintRestore_Runners(t *testing.T) {
 	if err := printRestore(&out, "f", &store.Contents{}, store.Changes{Unreadable: errors.New("damaged")}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "revoked since the backup work again. Their number is unknown") {
+	if !strings.Contains(out.String(), "revoked since the backup work again. Their number is unknown") ||
+		!strings.Contains(out.String(), `with "arvm instance prune" after the restore: damaged`) {
 		t.Errorf("Unexpected output %s", out.String())
 	}
 
@@ -708,7 +709,8 @@ func TestPrintRestore_Runners(t *testing.T) {
 	if err := printRestore(&out, "f", &store.Contents{}, store.Changes{Unreadable: store.ErrUnfinished}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "The current database has an unfinished change") || strings.Contains(out.String(), "cannot be read") {
+	if !strings.Contains(out.String(), "The current database has an unfinished change") || strings.Contains(out.String(), "cannot be read") ||
+		!strings.Contains(out.String(), `After the restore, look for runners that are newer than the backup with "arvm instance prune"`) {
 		t.Errorf("Unexpected output %s", out.String())
 	}
 }
