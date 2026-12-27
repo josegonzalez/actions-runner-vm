@@ -104,6 +104,8 @@ type Options struct {
 	// BaseMaxAges has the backends whose runners are clones of a prepared base,
 	// and the age after which such a base is rebuilt.
 	BaseMaxAges map[string]time.Duration
+	// ServerID marks the instances of this server. If it is empty, they get no mark.
+	ServerID string
 	// Metrics records jobs and provisioning.
 	Metrics *metrics.Metrics
 	// OnFreed is called when a missing runner can be created earlier than at the next
