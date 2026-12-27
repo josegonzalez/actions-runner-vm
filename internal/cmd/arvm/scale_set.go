@@ -1,7 +1,6 @@
 package arvm
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -13,14 +12,12 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
-	"unicode"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/github"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/metrics"
 	"github.com/josegonzalez/actions-runner-vm/internal/pool"
-	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -83,12 +80,6 @@ func runScaleSetPrune(cmd *cobra.Command, args []string) error {
 	}.run(context.Background(), cfg)
 }
 
-// hasTerminal reports whether someone can read and answer a question. Tests
-// replace it.
-var hasTerminal = func() bool {
-	return isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd())
-}
-
 // pruner deletes the unused scale sets of a configuration.
 type pruner struct {
 	api      github.ScaleSetAPI
@@ -138,17 +129,9 @@ func (p pruner) prune(ctx context.Context, cfg *config.Config) error {
 		return nil
 	}
 
-	summary := summary(len(unused), waiting, scope, prefix)
-	if p.yes {
-		fmt.Fprintf(p.out, "\n%s\n", summary)
-	} else {
-		if !p.terminal {
-			return errors.New("nothing was deleted, since there is no terminal to confirm it: use --yes to delete without a question")
-		}
-		if !confirm(p.in, p.out, summary) {
-			fmt.Fprintln(p.out, "Nothing was deleted")
-			return nil
-		}
+	question := summary(len(unused), waiting, scope, prefix)
+	if ok, err := (prompt{p.in, p.out, p.terminal, p.yes}).approve(question, "use --yes to delete without a question"); !ok {
+		return err
 	}
 
 	// Ctrl-C must not leave a session open, unless it is pressed again
@@ -197,19 +180,6 @@ func (p pruner) list(sets []github.ScaleSet) error {
 	return w.Flush()
 }
 
-// confirm asks a question. Only y and yes count as a yes.
-func confirm(in io.Reader, out io.Writer, question string) bool {
-	fmt.Fprintf(out, "\n%s [y/N] ", question)
-	line, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil {
-		// Without a line break, the answer was not confirmed
-		fmt.Fprintln(out)
-		return false
-	}
-	answer := strings.ToLower(strings.TrimSpace(line))
-	return answer == "y" || answer == "yes"
-}
-
 // summary returns the question before a deletion. With --yes, it is only shown.
 func summary(sets, waiting int, scope, prefix string) string {
 	them := "them"
@@ -223,14 +193,6 @@ func summary(sets, waiting int, scope, prefix string) string {
 	return q + fmt.Sprintf(" Another arvm server with the prefix %q may use %s.", prefix, them)
 }
 
-// count returns a number with a noun.
-func count(n int, noun string) string {
-	if n != 1 {
-		noun += "s"
-	}
-	return fmt.Sprintf("%d %s", n, noun)
-}
-
 // quoted lists labels, so that none can look like another column.
 func quoted(labels []string) string {
 	list := make([]string, 0, len(labels))
@@ -238,25 +200,4 @@ func quoted(labels []string) string {
 		list = append(list, strconv.Quote(label))
 	}
 	return printable(strings.Join(list, ","))
-}
-
-// maxTextLength limits how many characters of a text from elsewhere are printed.
-const maxTextLength = 500
-
-// printable shortens a text and cleans it like cleanText.
-func printable(s string) string {
-	if text := []rune(s); len(text) > maxTextLength {
-		return cleanText(string(text[:maxTextLength])) + "..."
-	}
-	return cleanText(s)
-}
-
-// cleanText replaces characters that could control a terminal or break a table.
-func cleanText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if !unicode.IsPrint(r) {
-			return '?'
-		}
-		return r
-	}, s)
 }
