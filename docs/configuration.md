@@ -508,7 +508,7 @@ pools:
 - **Very short jobs on Gitea:** if a job starts and fails between two requests of arvm, its machine can be deleted, since arvm does not know of the job yet. A shorter [`gitea.poll_interval`](#gitea) makes that rarer.
 - **One for each pool:** the first machine stays. While a pool keeps one, arvm deletes the machines of other failed jobs.
 - **How long:** the time counts from the end of the job. arvm checks every minute. The machine stays longer while arvm is stopped or cannot reach its host. If arvm is not going to run any more, delete the machine first.
-- **Removed backend:** if the backend is removed from the configuration, the machine stays on its host with what is on its disk, so delete it by hand.
+- **Removed backend:** if the backend is removed from the configuration, the machine stays on its host with what is on its disk. Delete it by hand, or add the backend again and run [`arvm instance prune`](command-reference.md#leftover-instances).
 - **Find it:** the runner has the [state](architecture.md#runner-states) `kept`, and `kept_until` in the [HTTP API](http-api.md) and the [dashboard](dashboard.md) says when it is deleted. `arvmctl runner list --state kept` lists all of them. The log of arvm has the name of the instance, its backend and the command for a shell.
 - **Look into it:** [`arvm shell <id>`](command-reference.md#open-a-shell-in-a-runner) on the host of the server opens a shell as root. An open shell does not make arvm keep the machine longer. The job's files are in `_work` in the runner's directory. The runner does not start again, since GitHub or Gitea has removed it.
 - **Delete it early:** `arvmctl runner delete <id>`, or the dashboard. The next failed job is kept then.
@@ -694,7 +694,7 @@ sudo systemctl start arvm
 Afterwards, the server has the state of the backup:
 
 - **Tokens** are those of the backup. A token that was revoked since then works again, and newer tokens do not.
-- **Runners that are newer than the backup** are unknown to arvm. Their instances stay, and idle ones can still take a job. The command lists them with their backend, so that you can delete their instances there yourself. They disappear from GitHub by themselves. In Gitea, one that never had a job stays listed until you delete it there.
+- **Runners that are newer than the backup** are unknown to arvm. Their instances stay, and idle ones can still take a job. The command lists them with their backend. [`arvm instance prune`](command-reference.md#leftover-instances) then lists their instances and deletes those that are certainly from this server. Delete the others by name or on the backend yourself. A backup from a version of arvm without `arvm instance prune` has no [ID](multiple-hosts.md#servers-that-share-a-host), so after restoring it, the command does not know any instance as its own. Make a new backup after the update. They disappear from GitHub by themselves. In Gitea, one that never had a job stays listed until you delete it there.
 - **Runners that were not set up yet in the backup** are deleted when arvm starts, even if they have a job by now. The command lists them too. If the backup does not have their instance, they are in the list of unknown runners instead.
 - **Runners of the backup that are gone** are deleted from the database after the start.
 - **Jobs** since the backup are missing in the history.

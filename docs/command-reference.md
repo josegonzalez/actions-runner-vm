@@ -15,6 +15,7 @@ Run `arvm` on the machine that has access to your backends.
 | `arvm shell <runner>` | [Open a shell](#open-a-shell-in-a-runner) or run a command in the instance of a runner, given by its ID or name. |
 | `arvm webhook test` | Send one test message to the [webhook for problems](notifications.md). The server can be running. |
 | `arvm scale-set prune` | Delete the [scale sets](#unused-scale-sets) on GitHub that no pool uses, after a question. |
+| `arvm instance prune [name...]` | Delete [leftover instances](#leftover-instances) on the backends, after a question. The server can be running. |
 | `arvm database backup <file>` | Copy the server's database to a new file. The server can be running. See [Back up and restore the database](#back-up-and-restore-the-database). |
 | `arvm database restore <file>` | Replace the server's database by a backup, after a question. Stop the server first. |
 | `arvm version` | Print the version, commit, build date and Go version. |
@@ -22,12 +23,12 @@ Run `arvm` on the machine that has access to your backends.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `doctor`, `token create`, `token list`, `shell`, `webhook test`, `scale-set prune`, `database backup` and `database restore`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
+| `--config`, `-c` | The file in `$XDG_CONFIG_HOME/arvm` or `~/.config/arvm`, then in `/etc/arvm` | Path to the configuration file, for `serve`, `doctor`, `token create`, `token list`, `shell`, `webhook test`, `scale-set prune`, `instance prune`, `database backup` and `database restore`. See [where arvm looks for it](configuration.md#where-arvm-looks-for-the-file). |
 | `--name`, `-n` | None | Name of the token, for `token create`. |
 | `--scope` | `read` | What the token [allows](http-api.md#scopes), for `token create`: `read`, `write` or `admin`. |
 | `--expires-in` | None | How long the token is valid, for `token create`, as a duration such as `90m`, `12h`, `7d` or `1d12h`. The command prints the exact end. Without the flag, the token does not [expire](http-api.md#use-a-token). An empty value is an error. |
 | `--print` | `false` | Print the command that opens the shell instead of running it, for `shell`. |
-| `--yes`, `-y` | `false` | Delete or restore without a question, for `scale-set prune` and `database restore`. |
+| `--yes`, `-y` | `false` | Delete or restore without a question, for `scale-set prune`, `database restore` and `instance prune`, which also needs names then. |
 | `--version`, `-v` | | Same as `arvm version`. |
 | `--help`, `-h` | | Show help for any command. |
 
@@ -126,6 +127,49 @@ Run it as a user that can read the configuration and the private key, such as `s
 - None of this shows a server that is stopped at the moment. If another server has the same prefix, check that it does not need the listed scale sets.
 
 Without a terminal, for example in a script, the command deletes nothing unless you add `--yes`. The exit code is 1 if GitHub could not be asked, if a deletion failed, or if there was something to delete but no terminal. Otherwise it is 0, also if you answer no or if scale sets are kept.
+
+### Leftover instances
+
+arvm can [forget an instance](architecture.md#when-arvm-forgets-an-instance), for example after a restored backup. The instance then runs on, but no runner in the database has it. `arvm instance prune` lists such instances on all backends of the configuration, and asks once whether to delete those that this server created. Only `y` or `yes` does. Jobs that still run on them fail.
+
+```
+$ arvm instance prune
+BACKEND         NAME                       CREATED           CREATED BY
+incus-vms       arvm-linux-x64-1a2b3c4d    2026-12-23 14:05  this server
+incus-vms       arvm-linux-x64-5e6f7a8b    2026-12-26 09:30  another arvm server
+incus-vms       web                        2026-12-24 11:12  copy of arvm-linux-x64-1a2b3c4d
+orbstack-local  arvm-linux-arm64-9c0d1e2f  -                 unknown
+
+Those created by "unknown" are only deleted by name: arvm instance prune <name>
+arvm does not delete those of another server, copies, or those with an unknown mark. Use the tool of their backend.
+
+Delete 1 instance that this server created? A job that still runs on it fails. [y/N]
+```
+
+The times are in UTC. arvm marks each instance with the ID of its server and with its name, except with Orbstack, which has no place for that. The column `CREATED BY` says what the mark tells:
+
+| Created by | Meaning | Deleted |
+|------------|---------|---------|
+| `this server` | It has the mark of this server and the name of a runner. | After the question, or by name |
+| `another arvm server` | It has the mark of another server, or of this one with [another ID](multiple-hosts.md#servers-that-share-a-host). | Never |
+| `copy of <name>` | Someone copied an instance of arvm. | Never |
+| `unknown` | It has the name of a runner, but no mark. It is on Orbstack, or from a version of arvm without marks. | Only by name |
+| `unknown mark` | arvm does not make such marks, for example with a name that no instance of arvm can have. | Never |
+
+With names, the command deletes exactly these, also after a question. If one of them cannot be deleted, it says why and deletes nothing:
+
+```bash
+arvm instance prune arvm-linux-arm64-9c0d1e2f
+```
+
+Check first that no other arvm server uses an instance whose creator is unknown. For those that arvm never deletes, use the tool of their backend: `docker rm -f -v <name>`, `incus delete --force <name>` or `lxc delete --force <name>`.
+
+- Run it as the user that runs the server, such as `sudo -u arvm arvm instance prune` for the [service](systemd.md), or as root with [Firecracker](firecracker.md#running-under-systemd). It needs neither the private key nor GitHub or Gitea.
+- Machines of failed jobs that a pool [keeps](configuration.md#keep-the-machine-of-a-failed-job) still have a runner, so they are not listed. Neither are [bases](architecture.md#bases).
+- Just before each deletion, arvm looks at the instance and the database again. It keeps the instance if a runner has it by now, or if the instance or the database has changed.
+- If a backend does not answer within 30 seconds, the command says so and goes on with the others.
+
+Without a terminal, for example in a script, the command deletes nothing unless you add `--yes` and the names. The exit code is 1 if a backend could not be searched completely, if a deletion failed, if a name cannot be deleted, or if there was something to delete but no terminal. Otherwise it is 0, also if you answer no or if instances are kept.
 
 ### Back up and restore the database
 

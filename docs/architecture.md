@@ -159,7 +159,7 @@ A missed message or a crash must not leave instances behind, so arvm does not re
 
 Instances are deleted in the background, at most five at a time for each backend, so a host that does not answer does not delay the others. Each attempt may take 5 minutes, and counts as failed after that. An instance that is still being created is deleted as soon as it runs, or once its creation has ended.
 
-If creating an instance is stopped at its time limit, the backend may still go on with it, for example with the download of an image. If the instance does not exist by then, arvm keeps looking for it for 30 minutes, or until arvm is restarted. Until then, its runner stays listed and counts towards the limits. This does not apply to Firecracker, which creates its VMs without a server.
+If creating an instance is stopped at its time limit, the backend may still go on with it, for example with the download of an image. If the instance does not exist by then, arvm keeps looking for it for 30 minutes, or until arvm is restarted. Until then, its runner stays listed and counts towards the limits. If the instance only appears after a restart, [`arvm instance prune`](command-reference.md#leftover-instances) finds it. This does not apply to Firecracker, which creates its VMs without a server.
 
 ### Jobs that run too long
 
@@ -218,7 +218,13 @@ arvmctl runner delete <runner-id>
 
 ### When arvm forgets an instance
 
-arvm only forgets a runner whose instance it could not delete if the backend says that the instance does not exist, or if the backend is no longer in the configuration. Before you remove a backend, delete its runners. Otherwise look for leftover instances on its host whose names start with `arvm-`, or `arvm.build.` for bases.
+arvm only forgets a runner whose instance it could not delete if the backend says that the instance does not exist, or if the backend is no longer in the configuration. Before you remove a backend, delete its runners. A database that was lost or restored from an older backup does not know newer instances either.
+
+[`arvm instance prune`](command-reference.md#leftover-instances) finds these leftover instances on the backends in the configuration, and deletes them after a question. To know which ones are its own, arvm has a random ID in its database and marks each instance with this ID and the name of the instance: with the label `arvm.server` in Docker, the config key `user.arvm.server` in Incus and LXD, and in `meta.json` with Firecracker. Orbstack has no place for a mark. The ID is no secret, and jobs in Incus and LXD may be able to read it.
+
+When arvm starts, it looks for leftover instances with its own mark, and logs a warning with their names if there are some, or with the backend if it cannot search one. It never deletes them by itself.
+
+The command does not list bases. Look for unfinished ones yourself on the host of a backend that you removed. Their names start with `arvm.build.`.
 
 arvm also deletes old runner logs, jobs and events from the database, at startup and every hour. The [retention settings](configuration.md#storage) say how long it keeps them.
 
