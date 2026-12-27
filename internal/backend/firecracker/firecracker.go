@@ -130,6 +130,8 @@ type meta struct {
 	PID       int       `json:"pid"`
 	CreatedAt time.Time `json:"created_at"`
 	StartedAt time.Time `json:"started_at"`
+	// Server is the mark of the server that created the VM, see naming.Mark
+	Server string `json:"server,omitempty"`
 }
 
 // New creates a new Firecracker backend.
@@ -301,7 +303,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Firecracker VM")
 
-	m, err := b.allocate(spec.Name)
+	m, err := b.allocate(spec.Name, naming.Mark(spec.Server, spec.Name))
 	if err != nil {
 		return nil, err
 	}
@@ -360,8 +362,8 @@ func (b *Backend) provision(ctx context.Context, spec types.InstanceSpec, m *met
 }
 
 // allocate reserves the lowest free subnet index and creates the instance
-// directory with its meta.json while holding the lock.
-func (b *Backend) allocate(name string) (*meta, error) {
+// directory with its meta.json, which has the mark, while holding the lock.
+func (b *Backend) allocate(name, mark string) (*meta, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -397,6 +399,8 @@ func (b *Backend) allocate(name string) (*meta, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	m.Server = mark
 
 	dir := b.instanceDir(name)
 	if err := os.Mkdir(dir, 0o700); err != nil {

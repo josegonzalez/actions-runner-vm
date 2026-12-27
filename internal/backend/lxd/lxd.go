@@ -138,7 +138,8 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	args = append(args, lxc.DeviceArgs(spec)...)
 
 	// Pass backend settings through as instance config, overriding the above
-	return append(args, lxc.SettingsArgs(b.cfg.Settings)...)
+	args = append(args, lxc.SettingsArgs(b.cfg.Settings)...)
+	return append(args, lxc.MarkArgs(spec)...)
 }
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {

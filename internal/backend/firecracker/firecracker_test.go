@@ -591,7 +591,7 @@ func TestAllocate(t *testing.T) {
 	writeTestMeta(t, b, "a", 0)
 	writeTestMeta(t, b, "b", 1)
 
-	m, err := b.allocate("c")
+	m, err := b.allocate("c", "aaaaaaaaaaaaaaaa/c")
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -602,8 +602,8 @@ func TestAllocate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Expected meta.json to be written: %v", err)
 	}
-	if stored.Index != 2 {
-		t.Errorf("Expected stored index 2, got %d", stored.Index)
+	if stored.Index != 2 || stored.Server != "aaaaaaaaaaaaaaaa/c" {
+		t.Errorf("Expected stored index 2 and the mark, got %+v", stored)
 	}
 }
 
@@ -617,7 +617,7 @@ func TestAllocateBadMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := b.allocate("b"); err == nil {
+	if _, err := b.allocate("b", ""); err == nil {
 		t.Error("Expected error for unparseable meta.json")
 	}
 	if _, err := os.Stat(b.instanceDir("b")); !os.IsNotExist(err) {
@@ -631,7 +631,7 @@ func TestAllocateSkipsDirWithoutMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m, err := b.allocate("b")
+	m, err := b.allocate("b", "")
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}

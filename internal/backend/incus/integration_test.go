@@ -156,3 +156,44 @@ func TestIntegrationUserDataVM(t *testing.T) {
 	initialize(t, b)
 	backendtest.CheckUserData(t, b, types.InstanceSpec{Name: "arvm-it-vm-ud", Image: image, CPUs: 2, MemoryMB: 2048})
 }
+
+// Restricted projects refuse many config keys, but must accept the server's mark.
+func TestIntegrationRestrictedProjectContainer(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_INCUS_IMAGE")
+	incus := func(args ...string) string {
+		t.Helper()
+		output, err := exec.Command("incus", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("incus %q: %v, output: %s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+
+	const project = "arvm-it-restricted"
+	pool := incus("profile", "device", "get", "default", "root", "pool")
+	// Its profiles must be its own, but the images can be those of the default project
+	incus("project", "create", project, "-c", "restricted=true", "-c", "features.images=false")
+	t.Cleanup(func() { incus("project", "delete", project) })
+	incus("--project", project, "profile", "device", "add", "default", "root", "disk", "path=/", "pool="+pool)
+	incus("--project", project, "profile", "device", "add", "default", "eth0", "nic", "name=eth0", "network=incusbr0")
+
+	b, err := NewContainer(config.BackendConfig{Name: "incus-it", Type: "incus-container", Project: project}, logging.New("debug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialize(t, b)
+	const name = "arvm-it-restricted"
+	t.Cleanup(func() {
+		if err := b.Delete(context.Background(), name, true); err != nil {
+			t.Errorf("Delete: %v", err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	if _, err := b.Create(ctx, types.InstanceSpec{Name: name, Image: image, Server: "0123456789abcdef"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got := incus("--project", project, "config", "get", name, "user.arvm.server"); got != "0123456789abcdef/"+name {
+		t.Errorf("Expected the server's mark, got %q", got)
+	}
+}

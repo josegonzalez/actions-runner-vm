@@ -18,6 +18,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cloudinit"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -225,7 +226,7 @@ func LaunchError(err error, output []byte, spec types.InstanceSpec) error {
 // SettingsArgs returns the launch arguments that pass a backend's settings
 // through as instance config, sorted by key for stable arguments. They go last,
 // since both CLIs keep the last value given for a key, so a setting overrides
-// the config that arvm sets itself.
+// the config that arvm sets itself, except for MarkArgs.
 func SettingsArgs(settings map[string]string) []string {
 	keys := make([]string, 0, len(settings))
 	for k := range settings {
@@ -238,6 +239,19 @@ func SettingsArgs(settings map[string]string) []string {
 		args = append(args, "-c", fmt.Sprintf("%s=%s", k, settings[k]))
 	}
 	return args
+}
+
+// markKey is the config key with the mark of the server that created an instance.
+const markKey = "user.arvm.server"
+
+// MarkArgs returns the launch arguments that mark an instance with its server. They go
+// after those of SettingsArgs, so that no setting can replace the mark.
+func MarkArgs(spec types.InstanceSpec) []string {
+	mark := naming.Mark(spec.Server, spec.Name)
+	if mark == "" {
+		return nil
+	}
+	return []string{"-c", markKey + "=" + mark}
 }
 
 // IsLocal reports whether a remote is the server of this host, which both CLIs call

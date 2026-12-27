@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -119,6 +120,9 @@ func (b *Backend) Find(ctx context.Context, _ types.InstanceSetting, name string
 	return err
 }
 
+// markLabel is the label with the mark of the server that created a container.
+const markLabel = "arvm.server"
+
 // runArgs builds the docker run arguments for an instance.
 func (b *Backend) runArgs(spec types.InstanceSpec) []string {
 	args := []string{"run", "-d", "--name", spec.Name, "--hostname", spec.Name, "--runtime", b.runtime}
@@ -138,6 +142,10 @@ func (b *Backend) runArgs(spec types.InstanceSpec) []string {
 	}
 	if spec.ShmMB > 0 {
 		args = append(args, "--shm-size", fmt.Sprintf("%dm", spec.ShmMB))
+	}
+
+	if mark := naming.Mark(spec.Server, spec.Name); mark != "" {
+		args = append(args, "--label", markLabel+"="+mark)
 	}
 
 	// Keep the image entrypoint so its init and inner dockerd start

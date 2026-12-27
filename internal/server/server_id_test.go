@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -31,6 +32,9 @@ func TestNew_ServerID(t *testing.T) {
 		_, stored, err = srv.store.GetSetting(store.SettingServerID)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if got := reflect.ValueOf(srv.runnerMgr).Elem().FieldByName("serverID").String(); got != srv.serverID {
+			t.Errorf("Expected the runner manager to have the ID %q, got %q", srv.serverID, got)
 		}
 		return srv.serverID, stored
 	}

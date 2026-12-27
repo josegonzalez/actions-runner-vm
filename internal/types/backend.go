@@ -45,6 +45,9 @@ type InstanceSpec struct {
 	// DockerMirror is the registry mirror for Docker in the instance. It does not concern
 	// backends either
 	DockerMirror string
+	// Server is the ID of the arvm server that creates the instance. Backends that can
+	// store it mark the instance with it. Empty means no mark.
+	Server string
 }
 
 // InstanceSetting is an optional instance setting of a pool, named as in the

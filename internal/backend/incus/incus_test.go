@@ -368,3 +368,12 @@ func TestFind_KeepsConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// No setting can replace the mark, since the tool keeps the last value of a key.
+func TestLaunchArgs_Mark(t *testing.T) {
+	b, _ := NewVM(config.BackendConfig{Name: "test", Remote: "pi1", Settings: map[string]string{"user.arvm.server": "x", "user.z": "1"}}, logging.New("debug"))
+	got := strings.Join(b.launchArgs(types.InstanceSpec{Name: "runner", Image: "images:i", Server: "aaaaaaaaaaaaaaaa"}), " ")
+	if want := "launch images:i pi1:runner --vm -c user.arvm.server=x -c user.z=1 -c user.arvm.server=aaaaaaaaaaaaaaaa/runner"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
