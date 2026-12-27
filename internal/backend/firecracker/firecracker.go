@@ -965,6 +965,46 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	}, nil
 }
 
+// List looks for VMs on disk. It leaves out those whose meta.json cannot be read, and names
+// them in the error.
+func (b *Backend) List(ctx context.Context) ([]types.ListedInstance, error) {
+	entries, err := os.ReadDir(b.instancesDir())
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("failed to list instances: %w", err)
+	}
+	var instances []types.ListedInstance
+	var errs []error
+	for _, e := range entries {
+		// Delete refuses other names
+		if !e.IsDir() || !validName(e.Name()) {
+			continue
+		}
+		instance, err := b.listed(e.Name())
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to read meta for %s: %w", e.Name(), err))
+		} else if instance != nil {
+			instances = append(instances, *instance)
+		}
+	}
+	return instances, errors.Join(errs...)
+}
+
+// listed returns the entry of List for a VM. It is nil if the VM is gone.
+func (b *Backend) listed(name string) (*types.ListedInstance, error) {
+	m, err := readMeta(b.instanceDir(name))
+	if os.IsNotExist(err) {
+		if _, statErr := os.Lstat(b.instanceDir(name)); os.IsNotExist(statErr) {
+			return nil, nil
+		}
+		// Without its meta.json, an instance is only partly removed
+		return &types.ListedInstance{ID: name, Name: name}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &types.ListedInstance{ID: name, Name: name, Mark: m.Server, CreatedAt: m.CreatedAt}, nil
+}
+
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Firecracker VM")
 

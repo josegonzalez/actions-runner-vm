@@ -157,6 +157,11 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	return instance, nil
 }
 
+// List returns containers and VMs, whatever the type of the backend is.
+func (b *Backend) List(ctx context.Context) ([]types.ListedInstance, error) {
+	return lxc.List(ctx, b.lxcCmd, b.remote)
+}
+
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting LXD instance")
 

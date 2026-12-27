@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -309,5 +310,30 @@ func TestDeviceArgs_LowestLimits(t *testing.T) {
 	got := strings.Join(DeviceArgs(types.InstanceSpec{DiskMBPerSecond: 1, NetworkMbitPerSecond: 1}), " ")
 	if want := "-d root,limits.max=1MB -d eth0,limits.max=1Mbit"; got != want {
 		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+func TestParseInstances(t *testing.T) {
+	const mark = "aaaaaaaaaaaaaaaa/a"
+	got, err := parseInstances([]byte(`[
+		{"name": "offline", "status": "Error", "config": null, "created_at": "0001-01-01T00:00:00Z"},
+		{"name": "a", "status": "Running", "config": {"user.arvm.server": "` + mark + `"}, "created_at": "2026-12-23T14:05:06+05:30"},
+		{"name": "failed", "status": "Error", "config": {"user.arvm.server": "` + mark + `"}},
+		{"name": "profile", "status": "Running", "config": {"limits.cpu": "2"}, "expanded_config": {"user.arvm.server": "` + mark + `"}}
+	]`))
+	if err == nil || !strings.HasSuffix(err.Error(), ": offline") {
+		t.Errorf("Expected an error that only names the unreadable instance, got %v", err)
+	}
+	backendtest.CheckListed(t, got, []types.ListedInstance{
+		{ID: "a", Name: "a", Mark: mark, CreatedAt: time.Date(2026, 12, 23, 8, 35, 6, 0, time.UTC)},
+		{ID: "failed", Name: "failed", Mark: mark},
+		{ID: "profile", Name: "profile"},
+	})
+
+	if got, err := parseInstances([]byte("[]")); err != nil || len(got) != 0 {
+		t.Errorf("Expected nothing, got %v and %v", got, err)
+	}
+	if _, err := parseInstances([]byte("x")); err == nil {
+		t.Error("Expected an error")
 	}
 }

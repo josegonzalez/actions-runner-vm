@@ -197,3 +197,25 @@ func TestIntegrationRestrictedProjectContainer(t *testing.T) {
 		t.Errorf("Expected the server's mark, got %q", got)
 	}
 }
+
+// The mark must win over a setting with its key.
+func TestIntegrationMarkContainer(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_INCUS_IMAGE")
+	b, err := NewContainer(config.BackendConfig{Name: "mark-it", Type: "incus-container", Settings: map[string]string{"user.arvm.server": "x"}}, logging.New("debug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialize(t, b)
+	const name = "arvm-it-mark"
+	t.Cleanup(func() {
+		if err := b.Delete(context.Background(), name, true); err != nil {
+			t.Errorf("Delete: %v", err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	defer cancel()
+	if _, err := b.Create(ctx, types.InstanceSpec{Name: name, Image: image, Server: backendtest.ServerID}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	backendtest.CheckMark(t, b, name, backendtest.ServerID+"/"+name)
+}

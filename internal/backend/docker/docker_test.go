@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -257,6 +258,7 @@ func TestStoppedCommandsReturn(t *testing.T) {
 			return err
 		},
 		"Get":    func(ctx context.Context) error { _, err := b.Get(ctx, "vm"); return err },
+		"List":   func(ctx context.Context) error { _, err := b.List(ctx); return err },
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
@@ -273,6 +275,7 @@ func TestOutputLimits(t *testing.T) {
 	}
 	backendtest.CheckLimit(t, "docker", "info", 1, b.Initialize)
 	backendtest.CheckLimit(t, "docker", "inspect", 16, func(ctx context.Context) error { _, err := b.Get(ctx, "vm"); return err })
+	backendtest.CheckLimit(t, "docker", "ps", 64, func(ctx context.Context) error { _, err := b.List(ctx); return err })
 }
 
 // The client says which server it uses, whether a remote, a context or a variable chose it.
@@ -299,5 +302,51 @@ func TestOnThisHost(t *testing.T) {
 		if got := b.OnThisHost(t.Context()); got != tt.want {
 			t.Errorf("Expected %v for %q and %s", tt.want, tt.remote, tt.script)
 		}
+	}
+}
+
+func TestList(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	b, _ := New(config.BackendConfig{Name: "test", Remote: "ssh://pi@pi1"}, logging.New("error"))
+	created := time.Date(2026, 12, 23, 8, 35, 6, 0, time.UTC)
+	for _, tt := range []struct {
+		name, output string
+		want         []types.ListedInstance // nil for an error
+	}{
+		{"marked and not", `{"id":"0a","names":"arvm-l-11111111","mark":"aaaaaaaaaaaaaaaa/arvm-l-11111111","created":"2026-12-23 14:05:06 +0530 IST"}
+{"id":"0b","names":"other/alias,web","mark":"","created":"2026-12-23 08:35:06 +0000 UTC"}
+{"id":"0c","names":"db","mark":"","created":"2026-12-23 05:35:06 -0300 -03"}
+`, []types.ListedInstance{
+			{ID: "0a", Name: "arvm-l-11111111", Mark: "aaaaaaaaaaaaaaaa/arvm-l-11111111", CreatedAt: created},
+			{ID: "0b", Name: "web", CreatedAt: created},
+			{ID: "0c", Name: "db", CreatedAt: created},
+		}},
+		{"none", "", []types.ListedInstance{}},
+		{"no JSON", "x\n", nil},
+		{"JSON and more", `{"id":"0a","names":"n","mark":"","created":"2026-12-23 14:05:06 +0530 IST"}` + "\nx\n", nil},
+		{"no time", `{"id":"0a","names":"n","mark":"","created":""}` + "\n", nil},
+		{"no ID", `{"id":"","names":"n","mark":"","created":"2026-12-23 14:05:06 +0530 IST"}` + "\n", nil},
+	} {
+		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >'" + dir + "/args'\ncat <<'EOF'\n" + tt.output + "EOF\n"
+		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := b.List(t.Context())
+		if (err != nil) != (tt.want == nil) {
+			t.Errorf("%s: unexpected error: %v", tt.name, err)
+		}
+		backendtest.CheckListed(t, got, tt.want)
+	}
+	args, err := os.ReadFile(filepath.Join(dir, "args"))
+	const reason = "permission denied while trying to connect to the Docker daemon socket"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho '"+reason+"' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.List(t.Context()); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Errorf("Expected the reason in the error, got %v", err)
+	}
+	if want := "-H\nssh://pi@pi1\nps\n--all\n--no-trunc\n--format\n" + listFormat + "\n"; err != nil || string(args) != want {
+		t.Errorf("Expected the arguments %q, got %q and %v", want, args, err)
 	}
 }

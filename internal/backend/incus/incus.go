@@ -225,6 +225,11 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	return lxc.ParseList(output, id)
 }
 
+// List returns containers and VMs, whatever the type of the backend is.
+func (b *Backend) List(ctx context.Context) ([]types.ListedInstance, error) {
+	return lxc.List(ctx, b.incusCmd, b.remote)
+}
+
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Incus instance")
 

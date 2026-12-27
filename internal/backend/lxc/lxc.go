@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -59,6 +60,49 @@ func ParseList(output []byte, name string) (*types.Instance, error) {
 		}
 	}
 	return nil, fmt.Errorf("%w: %s", types.ErrInstanceNotFound, name)
+}
+
+// List returns all instances of a remote. command and remote are those of CheckAccess.
+func List(ctx context.Context, command func(ctx context.Context, args ...string) *exec.Cmd, remote string) ([]types.ListedInstance, error) {
+	args := []string{"list"}
+	if remote != "" {
+		args = append(args, remote+":")
+	}
+	// The default columns need the state of each instance, whose size a job can choose, for
+	// example with many addresses. JSON has the fields of an instance with any column
+	output, err := cli.Output(ctx, command(ctx, append(args, "-c", "n", "--format", "json")...), cli.ListAnswer)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list instances: %w", withStderr(err))
+	}
+	return parseInstances(output)
+}
+
+// parseInstances returns all instances from the output of `list --format json`. If a
+// member of a cluster is offline, its instances are listed without their config. They are
+// left out and named in the error, since they would look like instances without a mark.
+func parseInstances(output []byte) ([]types.ListedInstance, error) {
+	var instances []struct {
+		Name      string            `json:"name"`
+		Status    string            `json:"status"`
+		Config    map[string]string `json:"config"`
+		CreatedAt time.Time         `json:"created_at"`
+	}
+	if err := json.Unmarshal(output, &instances); err != nil {
+		return nil, fmt.Errorf("failed to parse instance list: %w", err)
+	}
+	var listed []types.ListedInstance
+	var unreadable []string
+	for _, i := range instances {
+		if len(i.Config) == 0 && strings.EqualFold(i.Status, "error") {
+			unreadable = append(unreadable, i.Name)
+			continue
+		}
+		listed = append(listed, types.ListedInstance{ID: i.Name, Name: i.Name, Mark: i.Config[markKey], CreatedAt: i.CreatedAt})
+	}
+	if len(unreadable) > 0 {
+		return listed, fmt.Errorf("the server could not read these instances: %s", strings.Join(unreadable, ", "))
+	}
+	return listed, nil
 }
 
 func (i instance) status() types.InstanceStatus {
@@ -304,11 +348,14 @@ func Find(ctx context.Context, command func(ctx context.Context, args ...string)
 	return check(ctx, command(ctx, kind, "show", name))
 }
 
-// check runs a command without its output, which can have a line for each instance. The
-// error has the end of what the command printed to stderr, without characters that could
-// control a terminal, since it can come from the server.
+// check runs a command without its output, which can have a line for each instance.
 func check(ctx context.Context, cmd *exec.Cmd) error {
-	err := cli.Discard(ctx, cmd, cli.ListAnswer)
+	return withStderr(cli.Discard(ctx, cmd, cli.ListAnswer))
+}
+
+// withStderr adds the end of what a command printed to stderr to its error, without
+// characters that could control a terminal, since it can come from the server.
+func withStderr(err error) error {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return fmt.Errorf("%w: %s", err, printable(exitErr.Stderr))

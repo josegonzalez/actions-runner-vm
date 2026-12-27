@@ -346,6 +346,7 @@ func TestStoppedCommandsReturn(t *testing.T) {
 			return err
 		},
 		"Get":    func(ctx context.Context) error { _, err := b.Get(ctx, "vm"); return err },
+		"List":   func(ctx context.Context) error { _, err := b.List(ctx); return err },
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
@@ -357,4 +358,34 @@ func TestStoppedCommandsReturn(t *testing.T) {
 
 func TestOutputLimits(t *testing.T) {
 	backendtest.CheckLimit(t, "orb", "version", 1, func(ctx context.Context) error { _, err := InstalledVersion(ctx); return err })
+}
+
+func TestList(t *testing.T) {
+	const base = "arvm.base.0123456789ab.202612251134"
+	o := newOrbTest(t, "arvm-p1-01234567", base)
+	got, err := o.b.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckListed(t, got, []types.ListedInstance{
+		{ID: "arvm-p1-01234567", Name: "arvm-p1-01234567"},
+		{ID: base, Name: base},
+	})
+
+	o.write("fail", "list")
+	if _, err := o.b.List(t.Context()); err == nil {
+		t.Error("Expected an error")
+	}
+}
+
+// Orbstack has no place for a mark.
+func TestCreate_NoMark(t *testing.T) {
+	o := newOrbTest(t)
+	if _, err := o.b.Create(t.Context(), types.InstanceSpec{Name: "m1", Image: "ubuntu", Server: "aaaaaaaaaaaaaaaa"}); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(filepath.Join(o.dir, "calls"))
+	if err != nil || strings.Contains(string(calls), "aaaaaaaaaaaaaaaa") {
+		t.Errorf("Expected calls without the ID, got %s and %v", calls, err)
+	}
 }

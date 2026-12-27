@@ -37,6 +37,9 @@ func (b *stubBackend) Create(context.Context, types.InstanceSpec) (*types.Instan
 func (b *stubBackend) Get(context.Context, string) (*types.Instance, error) {
 	return b.instance, b.err
 }
+func (b *stubBackend) List(context.Context) ([]types.ListedInstance, error) {
+	return []types.ListedInstance{{ID: "i"}}, b.err
+}
 func (b *stubBackend) Exec(context.Context, string, []string, io.Reader) (*types.ExecResult, error) {
 	return b.result, b.err
 }

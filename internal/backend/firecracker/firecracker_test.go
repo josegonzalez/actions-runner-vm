@@ -1315,3 +1315,44 @@ func TestExportTo_LongError(t *testing.T) {
 		t.Errorf("Expected at most %d bytes of the output, got %d", cli.MaxOutput, len(text))
 	}
 }
+
+func TestList(t *testing.T) {
+	b := newTestBackend(t)
+	if got, err := b.List(t.Context()); err != nil || len(got) != 0 {
+		t.Errorf("Expected nothing without a directory, got %v and %v", got, err)
+	}
+
+	const mark = "aaaaaaaaaaaaaaaa/marked"
+	m, err := b.allocate("marked", mark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestMeta(t, b, "other", 1)
+	other, err := readMeta(b.instanceDir("other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"partly", "unreadable", "Invalid_name"} {
+		if err := os.Mkdir(b.instanceDir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(b.instanceDir("unreadable"), "meta.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := b.List(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "unreadable") || strings.Contains(err.Error(), "partly") {
+		t.Errorf("Expected an error that only names the unreadable VM, got %v", err)
+	}
+	backendtest.CheckListed(t, got, []types.ListedInstance{
+		{ID: "marked", Name: "marked", Mark: mark, CreatedAt: m.CreatedAt},
+		{ID: "other", Name: "other", CreatedAt: other.CreatedAt},
+		{ID: "partly", Name: "partly"},
+	})
+
+	// It disappeared after its directory was listed
+	if got, err := b.listed("gone"); got != nil || err != nil {
+		t.Errorf("Expected nothing, got %v and %v", got, err)
+	}
+}
