@@ -63,6 +63,9 @@ type Server struct {
 	answers []answers
 	// serverID marks the instances of this server. It is empty if there is none
 	serverID string
+	// leftoverBackends returns the backends that are searched for leftover instances. If
+	// it is nil, there is no search
+	leftoverBackends func() map[string]types.Backend
 }
 
 // refill makes the listeners look for missing runners when a runner is deleted, while
@@ -290,6 +293,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 		refill:     fast,
 		serverID:   id,
 
+		leftoverBackends:   func() map[string]types.Backend { return workingBackends(coord) },
 		watchRunnerVersion: watchRunnerVersion,
 		watchRateLimits:    watchRateLimits,
 	}, nil
@@ -459,7 +463,7 @@ func (s *Server) Run(ctx context.Context) error {
 	stopCleanup := s.startCleanup(ctx, cleanupInterval)
 	defer stopCleanup()
 
-	for _, watch := range []func(context.Context){s.watchRunnerVersion, s.watchRateLimits, s.watchProblems} {
+	for _, watch := range []func(context.Context){s.watchRunnerVersion, s.watchRateLimits, s.watchProblems, s.warnLeftovers} {
 		if watch != nil {
 			stopWatch := startBackground(ctx, watch)
 			defer stopWatch()

@@ -213,6 +213,7 @@ func newTestServer(t *testing.T, listen string) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { srv.store.Close() })
+	srv.leftoverBackends = nil // Run must not ask Docker
 	return srv
 }
 
