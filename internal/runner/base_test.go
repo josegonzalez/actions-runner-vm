@@ -124,7 +124,9 @@ func (v fakeClonerView) Create(ctx context.Context, spec types.InstanceSpec) (*t
 			return nil, err
 		}
 	}
-	v.f.add(spec.Name)
+	v.f.mu.Lock()
+	defer v.f.mu.Unlock()
+	v.f.machines[spec.Name] = spec
 	return &types.Instance{ID: spec.Name}, nil
 }
 
@@ -274,7 +276,9 @@ func (v fakeClonerView) Clone(ctx context.Context, base string, spec types.Insta
 	if !v.f.has(base) {
 		return nil, fmt.Errorf("base %s was deleted", base)
 	}
-	v.f.add(spec.Name)
+	v.f.mu.Lock()
+	defer v.f.mu.Unlock()
+	v.f.machines[spec.Name] = spec
 	return &types.Instance{ID: spec.Name}, nil
 }
 
@@ -313,6 +317,7 @@ type baseOptions struct {
 	pools       []config.PoolConfig
 	maxAges     map[string]time.Duration // 7 days for backend b1 by default
 	concurrency int                      // 10 by default
+	serverID    string
 }
 
 func clonePool(name, backend string) config.PoolConfig {
@@ -351,6 +356,7 @@ func newBaseTest(t *testing.T, opts baseOptions) *baseTest {
 		RunnerVersion:        "9.9.9",
 		ProvisionConcurrency: opts.concurrency,
 		BaseMaxAges:          opts.maxAges,
+		ServerID:             opts.serverID,
 	}, log)
 	bt.m.connectInterval = time.Millisecond
 	bt.m.bases.now = bt.now
@@ -1698,6 +1704,31 @@ func TestBase_DeleteWhileWaiting(t *testing.T) {
 	bt.wantCount("clone", 0)
 	bt.wantCount("delete", 0)
 	bt.wantCount("register", 0)
+}
+
+// The ID of the server goes to the backend, but does not make another base necessary.
+func TestServerIDInSpec(t *testing.T) {
+	const id = "aaaaaaaaaaaaaaaa"
+	server := func(bt *baseTest, name string) string {
+		bt.b.mu.Lock()
+		defer bt.b.mu.Unlock()
+		return bt.b.machines[name].Server
+	}
+
+	bt := newBaseTest(t, baseOptions{serverID: id})
+	// The hash is that of a server without an ID
+	base := newBaseTest(t, baseOptions{}).base(0)
+	bt.b.add(base)
+	if r := bt.run("p1"); server(bt, r.Name) != id {
+		t.Errorf("Expected a clone for %s, got %q", id, server(bt, r.Name))
+	}
+	bt.wantCount("clone ", 1)
+	bt.wantCount("create ", 0)
+
+	bt = newBaseTest(t, baseOptions{serverID: id, maxAges: map[string]time.Duration{}})
+	if r := bt.run("p1"); server(bt, r.Name) != id {
+		t.Errorf("Expected an instance for %s, got %q", id, server(bt, r.Name))
+	}
 }
 
 func TestBase_RestartWhileCloning(t *testing.T) {

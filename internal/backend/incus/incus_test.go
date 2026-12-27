@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
@@ -234,6 +235,7 @@ func TestStoppedCommandsReturn(t *testing.T) {
 			return err
 		},
 		"Get":    func(ctx context.Context) error { _, err := b.Get(ctx, "vm"); return err },
+		"List":   func(ctx context.Context) error { _, err := b.List(ctx); return err },
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
@@ -249,6 +251,7 @@ func TestOutputLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	backendtest.CheckLimit(t, "incus", "list", 16, func(ctx context.Context) error { _, err := b.Get(ctx, "vm"); return err })
+	backendtest.CheckLimit(t, "incus", "list", 64, func(ctx context.Context) error { _, err := b.List(ctx); return err })
 }
 
 func TestInitialize(t *testing.T) {
@@ -366,5 +369,55 @@ func TestFind_KeepsConfiguration(t *testing.T) {
 		if _, err := os.Stat(tmp); !os.IsNotExist(err) {
 			t.Errorf("Expected %s to be deleted, got %v", tmp, err)
 		}
+	}
+}
+
+// No setting can replace the mark, since the tool keeps the last value of a key.
+func TestLaunchArgs_Mark(t *testing.T) {
+	b, _ := NewVM(config.BackendConfig{Name: "test", Remote: "pi1", Settings: map[string]string{"user.arvm.server": "x", "user.z": "1"}}, logging.New("debug"))
+	got := strings.Join(b.launchArgs(types.InstanceSpec{Name: "runner", Image: "images:i", Server: "aaaaaaaaaaaaaaaa"}), " ")
+	if want := "launch images:i pi1:runner --vm -c user.arvm.server=x -c user.z=1 -c user.arvm.server=aaaaaaaaaaaaaaaa/runner"; got != want {
+		t.Errorf("Expected %q, got %q", want, got)
+	}
+}
+
+func TestList(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	write := func(script string) {
+		if err := os.WriteFile(filepath.Join(dir, "incus"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`echo "$*" >'` + dir + `/args'
+echo '[{"name": "arvm-l-11111111", "status": "Running", "created_at": "2026-12-23T14:05:06Z", "config": {"user.arvm.server": "aaaaaaaaaaaaaaaa/arvm-l-11111111"}},
+{"name": "web", "status": "Stopped", "created_at": "2026-12-23T14:05:06Z", "config": {}}]'`)
+	created := time.Date(2026, 12, 23, 14, 5, 6, 0, time.UTC)
+	want := []types.ListedInstance{
+		{ID: "arvm-l-11111111", Name: "arvm-l-11111111", Mark: "aaaaaaaaaaaaaaaa/arvm-l-11111111", CreatedAt: created},
+		{ID: "web", Name: "web", CreatedAt: created},
+	}
+	for _, tt := range []struct {
+		cfg  config.BackendConfig
+		args string
+	}{
+		{config.BackendConfig{Name: "test"}, "list -c n --format json"},
+		{config.BackendConfig{Name: "test", Remote: "pi1", Project: "ci"}, "--project ci list pi1: -c n --format json"},
+	} {
+		b, _ := NewVM(tt.cfg, logging.New("error"))
+		got, err := b.List(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		backendtest.CheckListed(t, got, want)
+		if args, err := os.ReadFile(filepath.Join(dir, "args")); err != nil || string(args) != tt.args+"\n" {
+			t.Errorf("Expected the arguments %q, got %q and %v", tt.args, args, err)
+		}
+	}
+
+	write("echo 'not authorized' >&2; exit 1")
+	b, _ := NewVM(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if _, err := b.List(t.Context()); err == nil || !strings.Contains(err.Error(), "not authorized") {
+		t.Errorf("Expected the reason in the error, got %v", err)
 	}
 }

@@ -316,6 +316,20 @@ func (b *Backend) DiskUse(ctx context.Context, id string) (int64, error) {
 	return size << 10, nil
 }
 
+// List returns all machines on this Mac. Orbstack has no place for a mark, and does not say
+// when a machine was created.
+func (b *Backend) List(ctx context.Context) ([]types.ListedInstance, error) {
+	machines, err := listMachines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	instances := make([]types.ListedInstance, 0, len(machines))
+	for _, m := range machines {
+		instances = append(instances, types.ListedInstance{ID: m.Name, Name: m.Name})
+	}
+	return instances, nil
+}
+
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	b.log.Info().Str("name", id).Bool("force", force).Msg("Deleting Orbstack machine")
 

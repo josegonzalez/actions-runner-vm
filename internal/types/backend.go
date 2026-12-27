@@ -45,6 +45,9 @@ type InstanceSpec struct {
 	// DockerMirror is the registry mirror for Docker in the instance. It does not concern
 	// backends either
 	DockerMirror string
+	// Server is the ID of the arvm server that creates the instance. Backends that can
+	// store it mark the instance with it. Empty means no mark.
+	Server string
 }
 
 // InstanceSetting is an optional instance setting of a pool, named as in the
@@ -103,6 +106,14 @@ type Instance struct {
 	OutOfMemory bool
 }
 
+// ListedInstance is an instance on a backend, which arvm may not have created.
+type ListedInstance struct {
+	ID        string // What Get and Delete take
+	Name      string
+	Mark      string    // As naming.Mark returns it, empty without one
+	CreatedAt time.Time // Zero if the backend does not say
+}
+
 // ExecResult contains the result of executing a command.
 type ExecResult struct {
 	Stdout   string
@@ -131,6 +142,10 @@ type Backend interface {
 	// Get retrieves instance information. The error wraps ErrInstanceNotFound
 	// only if the backend answered that the instance does not exist.
 	Get(ctx context.Context, id string) (*Instance, error)
+
+	// List returns all instances that the backend can see, also those of others. With an
+	// error it can still return the instances that it could read.
+	List(ctx context.Context) ([]ListedInstance, error)
 
 	// Delete removes an instance.
 	Delete(ctx context.Context, id string, force bool) error

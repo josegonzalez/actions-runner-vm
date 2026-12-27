@@ -15,6 +15,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -184,4 +185,37 @@ func TestIntegrationKata(t *testing.T) {
 			backendtest.CheckUsage(t, b, name, true)
 		},
 	})
+}
+
+// A container from an image of a runner has the runner's mark, but another name.
+func TestIntegrationMark(t *testing.T) {
+	image := backendtest.RequireEnv(t, "ARVM_IT_DOCKER_IMAGE")
+	b := integrationBackend(t, "runc")
+	docker := func(args ...string) {
+		t.Helper()
+		if output, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
+			t.Fatalf("docker %q: %v, output: %s", args, err, output)
+		}
+	}
+	const name, copied, copiedImage = "arvm-it-mark", "arvm-it-web", "arvm-it-copy"
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "rm", "-f", "-v", name, copied).Run()
+		_ = exec.Command("docker", "rmi", copiedImage).Run()
+	})
+	if _, err := b.Create(t.Context(), types.InstanceSpec{Name: name, Image: image, Server: backendtest.ServerID}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	docker("commit", name, copiedImage)
+	docker("run", "-d", "--name", copied, "--entrypoint", "sleep", copiedImage, "300")
+
+	const mark = backendtest.ServerID + "/" + name
+	backendtest.CheckMark(t, b, name, mark)
+	web := backendtest.CheckMark(t, b, copied, mark)
+	if err := b.Delete(t.Context(), web.ID, true); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := b.Get(t.Context(), web.ID); !errors.Is(err, types.ErrInstanceNotFound) {
+		t.Errorf("Expected the copy to be gone, got %v", err)
+	}
+	backendtest.CheckMark(t, b, name, mark)
 }

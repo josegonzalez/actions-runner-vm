@@ -15,6 +15,15 @@ If you run one server per host in the same repository or organization:
 
 On a Mac, arvm's API needs a token by default with the backends on this page, also for the `arvmctl` commands here. See [Jobs on a Mac](http-api.md#jobs-on-a-mac).
 
+## Servers that share a host
+
+Several arvm servers can use the same Docker, Incus or LXD server, each with its own database. Each has an ID, with which it marks its instances, so that [`arvm instance prune`](command-reference.md#leftover-instances) does not delete those of another server.
+
+- **A new ID:** the ID belongs to the name of the host and the path of the database. If one of them changes, arvm gets a new ID at its next start, and leftover instances from before are listed as those of `another arvm server`.
+- **Copies of a database:** two servers with the same host name, the same path and a copy of the same database have the same ID, for example in two containers. Each then takes the other's runners for its own leftover instances. Give them different host names, or delete the ID in the copy while its server is stopped: `sqlite3 state.db "DELETE FROM settings WHERE key = 'server_id'"`.
+- **Copies of an instance:** if you copy the instance of a runner, give the copy another name. With the same name, for example in another project, arvm cannot tell it from the original and deletes it with its own leftover instances.
+- **Orbstack:** arvm cannot mark its machines, so the creator of a leftover one is always `unknown`.
+
 ## Separate Incus servers
 
 This suits hosts that should stay independent. If one fails, the others continue. arvm also [starts without it](#hosts-that-are-down).

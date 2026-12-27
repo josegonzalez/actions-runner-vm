@@ -16,11 +16,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -484,6 +486,7 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 		}
 	})
 
+	opts.Spec.Server = ServerID
 	createCtx, cancel := context.WithTimeout(ctx, opts.CreateTimeout)
 	_, err := b.Create(createCtx, opts.Spec)
 	cancel()
@@ -495,6 +498,8 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 	if got := Status(t, b, name); got != types.StatusRunning {
 		t.Fatalf("Expected running, got %s", got)
 	}
+
+	t.Run("list", func(t *testing.T) { CheckMark(t, b, name, naming.Mark(ServerID, name)) })
 
 	t.Run("ip address", func(t *testing.T) {
 		// DHCP may finish shortly after the instance is ready
@@ -648,4 +653,44 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 			opts.AfterDelete(t)
 		}
 	})
+}
+
+// CheckListed compares what a backend lists, in any order.
+func CheckListed(t *testing.T, got, want []types.ListedInstance) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("Expected %d instances, got %+v", len(want), got)
+		return
+	}
+	for _, w := range want {
+		if !slices.ContainsFunc(got, func(g types.ListedInstance) bool {
+			// Equal times can have different zones
+			return g.ID == w.ID && g.Name == w.Name && g.Mark == w.Mark && g.CreatedAt.Equal(w.CreatedAt)
+		}) {
+			t.Errorf("Expected %+v, got %+v", w, got)
+		}
+	}
+}
+
+// ServerID is the ID of the server in integration tests.
+const ServerID = "0123456789abcdef"
+
+// CheckMark checks that a backend lists an instance with a mark, and returns its entry.
+func CheckMark(t *testing.T, b types.Backend, name, mark string) types.ListedInstance {
+	t.Helper()
+	instances, err := b.List(t.Context())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	i := slices.IndexFunc(instances, func(i types.ListedInstance) bool { return i.Name == name })
+	if i < 0 {
+		t.Fatalf("Expected %s to be listed, got %+v", name, instances)
+	}
+	if instances[i].Mark != mark {
+		t.Errorf("Expected the mark %q for %s, got %q", mark, name, instances[i].Mark)
+	}
+	if age := time.Since(instances[i].CreatedAt); age < -time.Minute || age > time.Hour {
+		t.Errorf("Expected %s to be created a short time ago, got %s", name, instances[i].CreatedAt)
+	}
+	return instances[i]
 }

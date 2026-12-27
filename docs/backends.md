@@ -573,7 +573,7 @@ pools:
 ```
 
 - `image` is anything `incus launch` accepts, including the image server's name.
-- Each entry in `settings` is passed to `incus launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb`, `security.nesting` from `nested` and `cloud-init.user-data` from `user_data`.
+- Each entry in `settings` is passed to `incus launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb`, `security.nesting` from `nested` and `cloud-init.user-data` from `user_data`. Only `user.arvm.server` cannot be set, since arvm [marks its instances](architecture.md#when-arvm-forgets-an-instance) with it.
 - `remote` selects an Incus remote. See [Multiple hosts](multiple-hosts.md).
 - `disk_gb` sets the size of the root disk. See [Disk size on Incus and LXD](#disk-size-on-incus-and-lxd).
 - `disk_mb_per_second` and `network_mbit_per_second` limit the speed of each runner. See [Disk and network speed](#disk-and-network-speed).
@@ -608,7 +608,7 @@ pools:
 - `disk_mb_per_second` and `network_mbit_per_second` limit the speed of each runner. See [Disk and network speed](#disk-and-network-speed).
 - `network` and `profiles` select a network and profiles for a pool. See [Networks and profiles](#networks-and-profiles).
 - `user_data` needs an image with cloud-init. See [Installing packages with cloud-init](#installing-packages-with-cloud-init).
-- Each entry in `settings` is passed to `lxc launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb` and `cloud-init.user-data` from `user_data`.
+- Each entry in `settings` is passed to `lxc launch` as `-c key=value`. A setting overrides the config that arvm sets itself, such as `limits.cpu` from `cpus`, `limits.memory` from `memory_mb` and `cloud-init.user-data` from `user_data`. Only `user.arvm.server` cannot be set, since arvm [marks its instances](architecture.md#when-arvm-forgets-an-instance) with it.
 
 ## When an instance is ready
 

@@ -138,7 +138,8 @@ func (b *Backend) launchArgs(spec types.InstanceSpec) []string {
 	args = append(args, lxc.DeviceArgs(spec)...)
 
 	// Pass backend settings through as instance config, overriding the above
-	return append(args, lxc.SettingsArgs(b.cfg.Settings)...)
+	args = append(args, lxc.SettingsArgs(b.cfg.Settings)...)
+	return append(args, lxc.MarkArgs(spec)...)
 }
 
 func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
@@ -154,6 +155,11 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	}
 	instance.BackendRef = b.instanceName(id)
 	return instance, nil
+}
+
+// List returns containers and VMs, whatever the type of the backend is.
+func (b *Backend) List(ctx context.Context) ([]types.ListedInstance, error) {
+	return lxc.List(ctx, b.lxcCmd, b.remote)
 }
 
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {

@@ -67,6 +67,30 @@ func RunnerIDPrefix(name string) string {
 	return name[len(name)-suffixLen:]
 }
 
+// Mark returns what an instance is marked with, so that arvm knows later which server
+// created it. It has the name too, since a copy of the instance keeps the mark. It is
+// empty without a server.
+func Mark(server, instance string) string {
+	if server == "" {
+		return ""
+	}
+	return server + "/" + instance
+}
+
+// markRe has the characters and the length of the longest names in rules. Others could make
+// a mark look like more than a name where it is printed.
+var markRe = regexp.MustCompile(`^([0-9a-f]{16})/([A-Za-z0-9._-]{1,64})$`)
+
+// ParseMark returns the parts of a mark. ok is false if it is not one that Mark makes with
+// the ID of a server and the name of an instance of arvm.
+func ParseMark(mark string) (server, instance string, ok bool) {
+	parts := markRe.FindStringSubmatch(mark)
+	if parts == nil {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
 // ValidInstanceName reports whether a backend of the given type accepts name
 // as an instance name. Unknown types accept any name.
 func ValidInstanceName(backendType types.BackendType, name string) bool {

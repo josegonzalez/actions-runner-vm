@@ -66,6 +66,7 @@ func startSlowReloads(t *testing.T, parts *recorder, slow time.Duration) *reload
 		t.Fatal(err)
 	}
 	rt.srv = srv
+	srv.leftoverBackends = nil
 	parts.use(srv)
 	loaded := *like.cfg
 	srv.ReloadOn(rt.signals, &loaded, func() (*config.Config, error) { return (<-rt.files)() })

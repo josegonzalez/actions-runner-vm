@@ -130,6 +130,8 @@ type meta struct {
 	PID       int       `json:"pid"`
 	CreatedAt time.Time `json:"created_at"`
 	StartedAt time.Time `json:"started_at"`
+	// Server is the mark of the server that created the VM, see naming.Mark
+	Server string `json:"server,omitempty"`
 }
 
 // New creates a new Firecracker backend.
@@ -301,7 +303,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 
 	b.log.Info().Str("name", spec.Name).Str("image", spec.Image).Msg("Creating Firecracker VM")
 
-	m, err := b.allocate(spec.Name)
+	m, err := b.allocate(spec.Name, naming.Mark(spec.Server, spec.Name))
 	if err != nil {
 		return nil, err
 	}
@@ -360,8 +362,8 @@ func (b *Backend) provision(ctx context.Context, spec types.InstanceSpec, m *met
 }
 
 // allocate reserves the lowest free subnet index and creates the instance
-// directory with its meta.json while holding the lock.
-func (b *Backend) allocate(name string) (*meta, error) {
+// directory with its meta.json, which has the mark, while holding the lock.
+func (b *Backend) allocate(name, mark string) (*meta, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -397,6 +399,8 @@ func (b *Backend) allocate(name string) (*meta, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	m.Server = mark
 
 	dir := b.instanceDir(name)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -959,6 +963,46 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 		StartedAt:  m.StartedAt,
 		BackendRef: id,
 	}, nil
+}
+
+// List looks for VMs on disk. It leaves out those whose meta.json cannot be read, and names
+// them in the error.
+func (b *Backend) List(ctx context.Context) ([]types.ListedInstance, error) {
+	entries, err := os.ReadDir(b.instancesDir())
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("failed to list instances: %w", err)
+	}
+	var instances []types.ListedInstance
+	var errs []error
+	for _, e := range entries {
+		// Delete refuses other names
+		if !e.IsDir() || !validName(e.Name()) {
+			continue
+		}
+		instance, err := b.listed(e.Name())
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to read meta for %s: %w", e.Name(), err))
+		} else if instance != nil {
+			instances = append(instances, *instance)
+		}
+	}
+	return instances, errors.Join(errs...)
+}
+
+// listed returns the entry of List for a VM. It is nil if the VM is gone.
+func (b *Backend) listed(name string) (*types.ListedInstance, error) {
+	m, err := readMeta(b.instanceDir(name))
+	if os.IsNotExist(err) {
+		if _, statErr := os.Lstat(b.instanceDir(name)); os.IsNotExist(statErr) {
+			return nil, nil
+		}
+		// Without its meta.json, an instance is only partly removed
+		return &types.ListedInstance{ID: name, Name: name}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &types.ListedInstance{ID: name, Name: name, Mark: m.Server, CreatedAt: m.CreatedAt}, nil
 }
 
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {

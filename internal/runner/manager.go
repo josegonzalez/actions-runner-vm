@@ -104,6 +104,8 @@ type Options struct {
 	// BaseMaxAges has the backends whose runners are clones of a prepared base,
 	// and the age after which such a base is rebuilt.
 	BaseMaxAges map[string]time.Duration
+	// ServerID marks the instances of this server. If it is empty, they get no mark.
+	ServerID string
 	// Metrics records jobs and provisioning.
 	Metrics *metrics.Metrics
 	// OnFreed is called when a missing runner can be created earlier than at the next
@@ -145,6 +147,7 @@ type Manager struct {
 	downloads          *downloads   // Nil if every instance downloads the runner
 	actions            *actionCache // Nil if no actions are kept
 	lastOldJob         int64
+	serverID           string // Marks instances, may be empty
 	jobLogDetails      bool
 	onFreed            func()
 	provisionSem       chan struct{}
@@ -252,6 +255,7 @@ func NewManager(
 		downloads:          newDownloads(opts.DataDir),
 		actions:            newActionCache(opts.DataDir, opts.CachedActions),
 		lastOldJob:         opts.LastOldJob,
+		serverID:           opts.ServerID,
 		jobLogDetails:      opts.JobLogDetails,
 		onFreed:            opts.OnFreed,
 		provisionSem:       make(chan struct{}, max(1, opts.ProvisionConcurrency)),
@@ -735,6 +739,7 @@ func instanceSpec(name string, p config.PoolConfig) types.InstanceSpec {
 // createInstance creates the instance of a runner and waits until it is ready.
 func (m *Manager) createInstance(ctx context.Context, b types.Backend, id, name string, created time.Time, p config.PoolConfig) (*types.Instance, error) {
 	spec := instanceSpec(name, p)
+	spec.Server = m.serverID
 	if m.bases.enabled(p.Backend) {
 		instance, err := m.bases.create(ctx, b, p.Backend, id, created, baseSpec{spec, p.Provider})
 		if err != nil {

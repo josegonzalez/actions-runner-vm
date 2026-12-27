@@ -3,11 +3,9 @@ package arvm
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/api"
 	"github.com/josegonzalez/actions-runner-vm/internal/cmd/jsonoutput"
-	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -35,26 +33,11 @@ func runTokenList(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
-	// Listing must not create a database, which could belong to the wrong user.
-	if _, err := os.Stat(cfg.Database.Path); err != nil {
-		return fmt.Errorf("failed to open %s: %w", cfg.Database.Path, err)
-	}
-	// Opening it can still create -wal and -shm files.
-	files, err := databaseOwnership.prepare(cfg.Database.Path)
+	s, closeStore, err := openExisting(cfg.Database.Path)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if ferr := files.finish(); ferr != nil {
-			err = errors.Join(err, ferr)
-		}
-	}()
-
-	s, err := store.NewUnlocked(cfg.Database.Path)
-	if err != nil {
-		return fmt.Errorf("failed to open %s: %w", cfg.Database.Path, err)
-	}
-	defer s.Close()
+	defer func() { err = errors.Join(err, closeStore()) }()
 
 	tokens, err := s.ListTokens()
 	if err != nil {

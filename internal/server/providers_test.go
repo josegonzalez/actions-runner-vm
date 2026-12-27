@@ -197,6 +197,7 @@ func TestRun_Gitea(t *testing.T) {
 	}
 	rec := &recorder{}
 	srv.backends, srv.runnerMgr = recordingBackends{rec}, recordingRunners{rec}
+	srv.leftoverBackends = nil
 	srv.listeners = append(srv.listeners, recordingListener{rec})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -242,6 +243,7 @@ func TestRun_OnlyGiteaKeepsGitHubRunners(t *testing.T) {
 	addRunners(t, srv.store, []store.Runner{r})
 	rec := &recorder{listenerErr: errors.New("stop here")}
 	srv.backends = recordingBackends{rec}
+	srv.leftoverBackends = nil
 	srv.listeners = []jobListener{checkingListener{recordingListener{rec}, func() { checkRunners(t, srv.store, []store.Runner{r}) }}}
 	if err := run(t, srv); !errors.Is(err, rec.listenerErr) {
 		t.Errorf("Expected %v, got %v", rec.listenerErr, err)

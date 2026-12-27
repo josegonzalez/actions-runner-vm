@@ -84,6 +84,12 @@ func (b *instrumented) Get(ctx context.Context, id string) (*types.Instance, err
 	return instance, err
 }
 
+func (b *instrumented) List(ctx context.Context) ([]types.ListedInstance, error) {
+	instances, err := b.Backend.List(ctx)
+	b.record("list", err)
+	return instances, err
+}
+
 func (b *instrumented) Delete(ctx context.Context, id string, force bool) error {
 	err := b.Backend.Delete(ctx, id, force)
 	b.record("delete", err)

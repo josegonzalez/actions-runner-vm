@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/naming"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -112,12 +113,20 @@ func (b *Backend) Find(ctx context.Context, _ types.InstanceSetting, name string
 		return nil
 	}
 	_, err := cli.Output(ctx, b.dockerCmd(ctx, "network", "inspect", "--format", "{{.Name}}", name), cli.ShortAnswer)
+	return withStderr(err)
+}
+
+// withStderr adds what a command printed to stderr to its error.
+func withStderr(err error) error {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
 	}
 	return err
 }
+
+// markLabel is the label with the mark of the server that created a container.
+const markLabel = "arvm.server"
 
 // runArgs builds the docker run arguments for an instance.
 func (b *Backend) runArgs(spec types.InstanceSpec) []string {
@@ -138,6 +147,10 @@ func (b *Backend) runArgs(spec types.InstanceSpec) []string {
 	}
 	if spec.ShmMB > 0 {
 		args = append(args, "--shm-size", fmt.Sprintf("%dm", spec.ShmMB))
+	}
+
+	if mark := naming.Mark(spec.Server, spec.Name); mark != "" {
+		args = append(args, "--label", markLabel+"="+mark)
 	}
 
 	// Keep the image entrypoint so its init and inner dockerd start
@@ -240,6 +253,58 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 		return nil, fmt.Errorf("failed to get container: %w", err)
 	}
 	return parseInspect(output)
+}
+
+// listFormat prints a line of JSON for each container. .Labels is no alternative to .Label,
+// since it joins all of them with commas.
+const listFormat = `{"id":{{json .ID}},"names":{{json .Names}},"mark":{{json (.Label "` + markLabel + `")}},"created":{{json .CreatedAt}}}`
+
+// List returns containers with their full ID, so that Delete cannot hit another one that
+// got the name later.
+func (b *Backend) List(ctx context.Context) ([]types.ListedInstance, error) {
+	output, err := cli.Output(ctx, b.dockerCmd(ctx, "ps", "--all", "--no-trunc", "--format", listFormat), cli.ListAnswer)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list containers: %w", withStderr(err))
+	}
+	return parseContainers(output)
+}
+
+// parseContainers reads what docker ps prints with listFormat.
+func parseContainers(output []byte) ([]types.ListedInstance, error) {
+	var instances []types.ListedInstance
+	for decoder := json.NewDecoder(bytes.NewReader(output)); ; {
+		var c struct {
+			ID      string `json:"id"`
+			Names   string `json:"names"`
+			Mark    string `json:"mark"`
+			Created string `json:"created"`
+		}
+		if err := decoder.Decode(&c); errors.Is(err, io.EOF) {
+			return instances, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("failed to parse container list: %w", err)
+		}
+		created, err := parseCreated(c.Created)
+		if err != nil || c.ID == "" {
+			return nil, fmt.Errorf("failed to parse container list: unexpected container %q created %q", c.ID, c.Created)
+		}
+		// A link of another container adds a name such as other/alias
+		name := c.Names
+		for _, n := range strings.Split(c.Names, ",") {
+			if !strings.Contains(n, "/") {
+				name = n
+				break
+			}
+		}
+		instances = append(instances, types.ListedInstance{ID: c.ID, Name: name, Mark: c.Mark, CreatedAt: created})
+	}
+}
+
+// parseCreated reads a time that Go printed, such as 2026-12-23 14:05:06 +0530 IST. The
+// name of the zone is left out, since not every one can be parsed.
+func parseCreated(s string) (time.Time, error) {
+	fields := strings.Fields(s)
+	return time.Parse("2006-01-02 15:04:05 -0700", strings.Join(fields[:min(3, len(fields))], " "))
 }
 
 func (b *Backend) Delete(ctx context.Context, id string, force bool) error {

@@ -46,6 +46,7 @@ func versionServer(t *testing.T, version string, tokens bool) (srv *Server, aske
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { srv.store.Close() })
+	srv.leftoverBackends = nil
 	return srv, asked
 }
 

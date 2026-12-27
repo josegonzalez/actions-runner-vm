@@ -119,3 +119,56 @@ func TestRunnerIDPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestParseMark(t *testing.T) {
+	const id = "aaaaaaaaaaaaaaaa"
+	if got := Mark(id, "n1"); got != id+"/n1" {
+		t.Errorf("Unexpected mark %q", got)
+	}
+	if got := Mark("", "n1"); got != "" {
+		t.Errorf("Expected no mark without a server, got %q", got)
+	}
+	long := strings.Repeat("a", 64)
+	for mark, want := range map[string][2]string{
+		id + "/n1":            {id, "n1"},
+		id + "/a.b_C-9":       {id, "a.b_C-9"},
+		id + "/" + long:       {id, long},
+		id + "/" + long + "a": {},
+		id + "/a/b":           {},
+		id + "/a\nb":          {},
+		id + "/n1\n":          {},
+		id + "/a\x1b[2J":      {},
+		id + "/ä":             {},
+		id + "/x          a        arvm-l-22222222  2026-12-23 08:35  this server": {},
+		"":                     {},
+		id:                     {},
+		id + "/":               {},
+		"/n1":                  {},
+		"AAAAAAAAAAAAAAAA/n1":  {},
+		"aaaaaaaaaaaaaaa/n1":   {},
+		"aaaaaaaaaaaaaaaaa/n1": {},
+		"x" + id + "/n1":       {},
+	} {
+		server, instance, ok := ParseMark(mark)
+		if got := [2]string{server, instance}; got != want || ok != (want[0] != "") {
+			t.Errorf("Expected %q for %q, got %q and %t", want, mark, got, ok)
+		}
+	}
+}
+
+// The longest name of each backend must be valid in a mark, with all of its characters.
+func TestParseMark_OwnNames(t *testing.T) {
+	const id = "aaaaaaaaaaaaaaaa"
+	for backend, r := range rules {
+		for _, c := range "aZ09-_." {
+			pool := strings.Repeat(string(c), r.maxLen-extraLen)
+			if CheckPoolName(backend, pool) != nil {
+				continue
+			}
+			name := RunnerName(pool, "1a2b3c4d")
+			if server, instance, ok := ParseMark(Mark(id, name)); !ok || server != id || instance != name {
+				t.Errorf("%s: expected a valid mark for %s, got %q, %q and %t", backend, name, server, instance, ok)
+			}
+		}
+	}
+}
