@@ -556,6 +556,30 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 		}
 	})
 
+	t.Run("output after input", func(t *testing.T) {
+		// Setup scripts are sent as an input and print for a long time after its end
+		var numbers strings.Builder
+		for i := 1; i <= 100000; i++ {
+			fmt.Fprintln(&numbers, i)
+		}
+		for _, tt := range []struct{ name, script, want string }{
+			{"slow", "for i in a b c; do echo $i; echo $i >&2; sleep 1; done", "a\nb\nc\n"},
+			{"a lot", "seq 100000; seq 100000 >&2", numbers.String()},
+		} {
+			limited, cancel := context.WithTimeout(ctx, time.Minute)
+			result, err := b.Exec(limited, name, []string{"sh", "-c", "cat; " + tt.script + "; exit 3"}, strings.NewReader("input\n"))
+			cancel()
+			if err != nil {
+				t.Errorf("Exec with %s output: %v", tt.name, err)
+				continue
+			}
+			if result.ExitCode != 3 || result.Stdout != "input\n"+tt.want || result.Stderr != tt.want {
+				t.Errorf("Expected exit 3 and all of the %s output, got %d with %d bytes on stdout and %d on stderr",
+					tt.name, result.ExitCode, len(result.Stdout), len(result.Stderr))
+			}
+		}
+	})
+
 	t.Run("large input", func(t *testing.T) {
 		// Runners that arvm keeps on its host are sent like this
 		checkLargeInput(t, b, name)

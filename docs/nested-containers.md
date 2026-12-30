@@ -111,19 +111,39 @@ Then load the change:
 sudo apparmor_parser -r /etc/apparmor.d/fusermount3
 ```
 
+### Commands that never end
+
+Docker can lose the end of an empty input of `docker exec -i`. A command that reads its input to the end then waits forever. In our tests with Docker 29.4.2, that happened to 3 of 2400 commands with Sysbox 0.7.2, and to 49 of 14200 with `runc`. arvm avoids it: its own commands without input read `/dev/null` in the container. Two cases are left:
+
+- [`arvm shell`](command-reference.md#open-a-shell-in-a-runner) without a terminal and with an empty input.
+- A `setup_script` that removes or replaces `/dev/null`. The installation can then wait until its time limit.
+
 ## Docker with Kata Containers
 
 [Kata Containers](https://katacontainers.io/) runs each container in its own VM. It suits hosts that already run Docker and have KVM, when isolation matters more than nesting. Nested containers do not work here: with `nested: true` Docker is installed, but its daemon is not started.
 
-Install a [Kata release](https://github.com/kata-containers/kata-containers/releases) and make its `containerd-shim-kata-v2` available in `PATH`, for example with a link in `/usr/local/bin`. Register it in `/etc/docker/daemon.json` and restart Docker:
+You need Docker 26 or later, and the kernel modules `vhost_vsock` and `vhost_net`, also after a restart of the host. [Kata's prerequisites](https://github.com/kata-containers/kata-containers/blob/main/docs/installation.md#prerequisites) show how to load them.
 
-```json
-{
-  "runtimes": {
-    "kata": { "runtimeType": "io.containerd.kata.v2" }
-  }
-}
-```
+1. **Only if arvm already uses this Docker:** run [`arvmctl pause --wait`](command-reference.md#pause), and go on once it has succeeded. It does not wait for [kept machines](configuration.md#keep-the-machine-of-a-failed-job) of failed jobs, which step 5 can stop.
+2. Install Kata 4.0 or later from its [`kata-static` archive](https://github.com/kata-containers/kata-containers/blob/main/docs/installation.md#install-from-a-pre-built-release-tarball).
+3. **Only if you have your own Kata settings:** put them in a `.toml` file in `/opt/kata/share/defaults/kata-containers/runtime-rs/config.d/`, which a new archive does not overwrite. This runtime uses none of the settings made for the [older one](#katas-older-go-runtime), not even those for security. [Some have another name or are gone](https://github.com/kata-containers/kata-containers/blob/main/docs/migrating-config-go-runtime-to-runtime-rs.md).
+4. Add the runtime to `/etc/docker/daemon.json`. Replace an existing `kata` entry as a whole, and keep the rest of the file:
+
+   ```json
+   {
+     "runtimes": {
+       "kata": {
+         "runtimeType": "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2",
+         "options": {
+           "ConfigPath": "/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml"
+         }
+       }
+     }
+   }
+   ```
+
+5. Restart Docker, which can stop running containers.
+6. **Only if you paused arvm:** run `arvmctl resume`.
 
 Then select the runtime:
 
@@ -138,7 +158,17 @@ backends:
 - The image must keep running on its own, since the container has no init. An entrypoint such as `sleep infinity` works. It also needs `bash`, `curl` and `tar`, should contain `sudo`, and can [contain the Actions runner](backends.md#images-that-contain-the-runner).
 - `pids_limit` and `shm_mb` have no effect. In a test with Kata 4.5.0, a runner could start more processes than allowed, and `/dev/shm` had about half of the VM's memory. The processes of a job still only fill its own VM.
 - Do not include Docker in the image. arvm would wait for a daemon that never starts.
-- Use Kata's default QEMU configuration. Docker 26 and later add the network after the VM has started, which Firecracker does not support, so containers have no network with Kata's Firecracker configuration. For Firecracker, use the [`firecracker` backend](firecracker.md).
+- Use the QEMU configuration, as above. Docker 26 and later add the network after the VM has started, which Firecracker does not support, so containers have no network with Kata's Firecracker configuration. For Firecracker, use the [`firecracker` backend](firecracker.md).
+
+### Kata's older Go runtime
+
+Before Kata 4.0, the default was another runtime, usually at `/opt/kata/bin/containerd-shim-kata-v2`. Kata calls it deprecated, and arvm is not tested with it. You use it if `runtimeType` in `daemon.json` is its path, or a name such as `io.containerd.kata.v2` for which containerd finds it in `PATH`. In our tests with version 4.5.0:
+
+- **Output is missing:** of a setup script that printed three lines with pauses, only the first one was in the runner's log. Error messages can be missing in the same way.
+- **A setup script that prints a lot does not end:** one that printed 1.3 MB hung, so its runner fails at the time limit.
+- **A command with an empty input blocks its container:** nothing else can run in the container until that command ends, and `docker rm -f` waits too. arvm avoids this for its own commands without input by keeping their input open. It can still happen if arvm stops a command right after its start, or with [`arvm shell`](command-reference.md#open-a-shell-in-a-runner) without a terminal.
+
+None of this happened with the runtime above. To switch to it, follow the steps above.
 
 ## Registry mirror
 
