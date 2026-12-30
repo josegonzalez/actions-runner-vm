@@ -19,7 +19,7 @@ These docs assume you are comfortable with GitHub Actions workflows and the Linu
 - [Workflows](workflows.md) - switching to GitHub's runners when arvm is off, and public repositories
 - [Backends](backends.md) - choosing where runners run, and setting up Orbstack, Incus and LXD
 - [Multiple hosts](multiple-hosts.md) - spreading runners over several machines
-- [Nested containers](nested-containers.md) - running Docker inside runners with Incus, Sysbox or Kata Containers
+- [Nested containers](nested-containers.md) - running Docker inside runners with Incus or Sysbox, and isolating runners with Kata Containers
 - [Firecracker](firecracker.md) - running each runner in a Firecracker microVM
 - [Running as a service](systemd.md) - keeping arvm running with systemd
 - [Messages about problems](notifications.md) - a message to a chat when runners fail or GitHub does not answer

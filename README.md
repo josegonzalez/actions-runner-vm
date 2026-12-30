@@ -77,7 +77,7 @@ See the [command reference](docs/command-reference.md) for all flags and options
 - [Workflows](docs/workflows.md) - switching to GitHub's runners when arvm is off, and public repositories
 - [Backends](docs/backends.md) - choosing where runners run, and setting up Orbstack, Incus and LXD
 - [Multiple hosts](docs/multiple-hosts.md) - spreading runners over several machines
-- [Nested containers](docs/nested-containers.md) - running Docker inside runners with Incus, Sysbox or Kata Containers
+- [Nested containers](docs/nested-containers.md) - running Docker inside runners with Incus or Sysbox, and isolating runners with Kata Containers
 - [Firecracker](docs/firecracker.md) - running each runner in a Firecracker microVM
 - [Running as a service](docs/systemd.md) - keeping arvm running with systemd
 - [HTTP API](docs/http-api.md) - endpoints, authentication and metrics

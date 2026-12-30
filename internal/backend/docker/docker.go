@@ -362,9 +362,9 @@ const nullScript = `[ -c /dev/null ] && command exec </dev/null; exec "$@"`
 //
 // The end of an empty input can get lost, and the command then waits for it forever. So
 // without input, the command reads /dev/null, and docker gets an input that only ends after
-// docker. With Kata Containers, output would be lost after the end. The line break keeps
-// the input from being empty if docker is stopped. Without -i, the command could reach the
-// /dev/null of the Docker host.
+// docker. With the older Go runtime of Kata Containers, output would be lost after the end.
+// The line break keeps the input from being empty if docker is stopped. Without -i, the
+// command could reach the /dev/null of the Docker host.
 func Run(ctx context.Context, docker func(args ...string) *exec.Cmd, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
 	args := []string{"exec", "-i", id}
 	if sized, ok := stdin.(interface{ Len() int }); stdin == nil || ok && sized.Len() == 0 {

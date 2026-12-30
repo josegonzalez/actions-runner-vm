@@ -68,7 +68,7 @@ make test-integration INTEGRATION_BACKENDS=firecracker
 
 ### Kata Containers
 
-The setup script installs Kata, changes `/etc/docker/daemon.json` and restarts Docker, so do not run it on a machine whose containers must keep running:
+The setup script installs Kata, changes `/etc/docker/daemon.json` after saving a copy next to it, and restarts Docker, so do not run it on a machine whose containers must keep running:
 
 ```bash
 sudo scripts/kata-setup.sh
