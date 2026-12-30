@@ -156,7 +156,9 @@ type Backend interface {
 	// Stop stops a running instance.
 	Stop(ctx context.Context, id string, force bool) error
 
-	// Exec executes a command inside the instance.
+	// Exec executes a command inside the instance. Without stdin, or with a reader whose Len
+	// is 0, the command reads an empty input. With Docker, that needs /dev/null in the
+	// instance, and an empty reader without Len can make the command wait forever.
 	Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*ExecResult, error)
 
 	// Command returns the program and the arguments that run a command as root inside the

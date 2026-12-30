@@ -311,6 +311,65 @@ func TestInstallFromHost_Again(t *testing.T) {
 	install("ask input", 3)
 }
 
+// With an empty input, the install script could wait forever.
+func TestInstallFromHost_Emptied(t *testing.T) {
+	h := newHostTest(t)
+	install := func(steps string, requests int) {
+		t.Helper()
+		b := newHostBackend(t)
+		if _, err := h.install(t, b, config.ProviderGitHub); err != nil || !b.installed(config.ProviderGitHub) {
+			t.Fatalf("Expected a runner, got %v", err)
+		}
+		if strings.Join(b.steps, " ") != steps || h.count() != requests {
+			t.Errorf("Expected %q and %d requests, got %q and %v", steps, requests, b.steps, h.requests)
+		}
+	}
+	install("ask input", 1)
+	if err := os.Truncate(filepath.Join(h.dir, h.m.software(config.ProviderGitHub).file("x64")), 0); err != nil {
+		t.Fatal(err)
+	}
+	install("ask download", 1)
+	if !strings.Contains(h.logs.String(), "it is empty") {
+		t.Errorf("Expected the reason, got:\n%s", h.logs.String())
+	}
+	install("ask download", 1)
+	start := time.Now()
+	h.m.now = func() time.Time { return start.Add(2 * downloadRetry) }
+	install("ask input", 2)
+}
+
+// The instance must get an input and then notice that the file is not complete.
+func TestInstallFromHost_EmptiedMeanwhile(t *testing.T) {
+	h, b := newHostTest(t), newHostBackend(t)
+	archive := "an archive\n" + strings.Repeat("x", 1<<20)
+	h.answer = func(*http.Request) (*http.Response, error) { return reply(http.StatusOK, archive), nil }
+	h.m.lookUpChecksums = func(context.Context, string) (map[string]string, error) {
+		return map[string]string{"x64": sumOf(archive)}, nil
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(b.it.bin), "build-archive"), []byte(archive), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.input = func(r io.Reader) io.Reader {
+		if err := os.Truncate(filepath.Join(h.dir, h.m.software(config.ProviderGitHub).file("x64")), 0); err != nil {
+			t.Fatal(err)
+		}
+		received, err := io.ReadAll(r)
+		if err != nil || len(received) == 0 || len(received) == len(archive) {
+			t.Errorf("Expected a part of the runner, got %d bytes, %v", len(received), err)
+		}
+		return bytes.NewReader(received)
+	}
+	if _, err := h.install(t, b, config.ProviderGitHub); err != nil || !b.installed(config.ProviderGitHub) {
+		t.Fatalf("Expected a runner, got %v", err)
+	}
+	if got := strings.Join(b.steps, " "); got != "ask input download" {
+		t.Errorf("Expected the instance to download the runner, got %q", got)
+	}
+	if !strings.Contains(h.logs.String(), "it has a wrong checksum: expected "+sumOf(archive)+", got "+sumOf("")) {
+		t.Errorf("Expected the reason, got:\n%s", h.logs.String())
+	}
+}
+
 // An instance must not choose what is downloaded.
 func TestInstallFromHost_WrongAnswer(t *testing.T) {
 	h := newHostTest(t)

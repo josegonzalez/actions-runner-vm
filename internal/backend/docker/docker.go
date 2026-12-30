@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -348,9 +349,36 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 }
 
 func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin io.Reader) (*types.ExecResult, error) {
-	args := append([]string{"exec", "-i", id}, cmdArgs...)
-	cmd := b.dockerCmd(ctx, args...)
-	return cli.Run(ctx, cmd, stdin)
+	return Run(ctx, func(args ...string) *exec.Cmd { return b.dockerCmd(ctx, args...) }, id, cmdArgs, stdin)
+}
+
+// nullScript runs its arguments as a command that reads /dev/null. A job can have removed or
+// replaced that file. The command still has to run then: command keeps sh from ending if it
+// cannot open the file.
+const nullScript = `[ -c /dev/null ] && command exec </dev/null; exec "$@"`
+
+// Run runs a command in a container. docker returns a docker command with these arguments,
+// created with ctx.
+//
+// The end of an empty input can get lost, and the command then waits for it forever. So
+// without input, the command reads /dev/null, and docker gets an input that only ends after
+// docker. With Kata Containers, output would be lost after the end. The line break keeps
+// the input from being empty if docker is stopped. Without -i, the command could reach the
+// /dev/null of the Docker host.
+func Run(ctx context.Context, docker func(args ...string) *exec.Cmd, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
+	args := []string{"exec", "-i", id}
+	if sized, ok := stdin.(interface{ Len() int }); stdin == nil || ok && sized.Len() == 0 {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _, _ = r.Close(), w.Close() }()
+		if _, err := w.WriteString("\n"); err != nil {
+			return nil, err
+		}
+		stdin, args = r, append(args, "sh", "-c", nullScript, "sh")
+	}
+	return cli.Run(ctx, docker(append(args, cmd...)...), stdin)
 }
 
 // Command returns the docker command that runs another one for a person.
@@ -416,13 +444,12 @@ func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst st
 	}
 
 	// Write content via exec
-	args := []string{"exec", "-i", id, "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
-	cmd := b.dockerCmd(ctx, args...)
-	cmd.Stdin = bytes.NewReader(content)
-
-	output, err := cli.CombinedOutput(ctx, cmd)
+	result, err := b.Exec(ctx, id, []string{"sh", "-c", `cat >"$1" && chmod "$2" "$1"`, "sh", dst, fmt.Sprintf("%o", mode)}, bytes.NewReader(content))
+	if err == nil && result.ExitCode != 0 {
+		err = fmt.Errorf("exit code %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
+	}
 	if err != nil {
-		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to copy file: %w", err)
 	}
 	return nil
 }

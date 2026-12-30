@@ -11,13 +11,16 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend/docker"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/jobusage"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
@@ -30,6 +33,9 @@ const (
 	itFedoraImage = "fedora:43"
 )
 
+// itExecLimit is the time that a command in an instance has.
+const itExecLimit = 3 * time.Minute
+
 // itContainer is a backend with one instance, which is a container.
 type itContainer struct {
 	types.Backend
@@ -40,15 +46,26 @@ type itContainer struct {
 func (c itContainer) Type() types.BackendType { return types.BackendDocker }
 
 func (c itContainer) Exec(ctx context.Context, id string, cmd []string, stdin io.Reader) (*types.ExecResult, error) {
-	var stdout, stderr strings.Builder
-	command := exec.CommandContext(ctx, "docker", append(append([]string{"exec", "-i"}, c.exec...), append([]string{id}, cmd...)...)...)
-	command.Stdin, command.Stdout, command.Stderr = stdin, &stdout, &stderr
-	err := command.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		return nil, err
+	limited, cancel := context.WithTimeout(ctx, itExecLimit)
+	defer cancel()
+	result, err := docker.Run(limited, func(args ...string) *exec.Cmd {
+		return exec.CommandContext(limited, "docker", slices.Insert(args, 1, c.exec...)...)
+	}, id, cmd, stdin)
+	if limited.Err() != nil && ctx.Err() == nil {
+		return nil, fmt.Errorf("%w after %s, processes:\n%s", limited.Err(), itExecLimit, c.processes(ctx, id))
 	}
-	return &types.ExecResult{ExitCode: command.ProcessState.ExitCode(), Stdout: stdout.String(), Stderr: stderr.String()}, nil
+	return result, err
+}
+
+// processes returns the processes of a container, and what each of them waits for.
+func (c itContainer) processes(ctx context.Context, id string) string {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "docker", "top", id, "-eo", "pid,user,stat,wchan:20,args").CombinedOutput()
+	if err != nil {
+		return fmt.Sprintf("docker top failed: %v: %s", err, output)
+	}
+	return string(output)
 }
 
 // sh runs a script as root and returns its output.
@@ -329,7 +346,8 @@ chmod 0755 /usr/local/bin/apt-get
 			sw := tt.m.software(tc.provider)
 			err := tt.m.prepareInstance(t.Context(), c, c.name, "r1", sw, cfg, func(err error) error { return err })
 			if tc.fails != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.fails) {
+				// The list of processes can have the expected text too, in the source of a script
+				if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.fails) {
 					t.Fatalf("Expected the error %q, got %v", tc.fails, err)
 				}
 				if strings.HasPrefix(tc.fails, "cannot run jobs") && c.sh(t, owned) != before {

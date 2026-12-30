@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -187,8 +188,18 @@ func (m *Manager) installFromHost(ctx context.Context, b types.Backend, instance
 		return false, nil
 	}
 	defer func() { _ = file.Close() }()
+	// With an empty input, the install script could wait forever. The reader keeps what it
+	// has read, so the input is also not empty if the file is emptied from now on.
+	input := bufio.NewReader(file)
+	if _, err := input.Peek(1); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = errors.New("it is empty")
+		}
+		m.dropDownload(sw.file(arch), err)
+		return false, nil
+	}
 	args[3] = arch + ":" + sum
-	result, err = m.runScript(ctx, b, instanceID, "install script", installCommand(sw, args, inputStep), file, logOutput)
+	result, err = m.runScript(ctx, b, instanceID, "install script", installCommand(sw, args, inputStep), input, logOutput)
 	if err != nil {
 		if result == nil || result.ExitCode != notReceived && result.ExitCode != notStored {
 			return false, err
