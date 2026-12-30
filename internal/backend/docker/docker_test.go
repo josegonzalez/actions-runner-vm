@@ -3,15 +3,20 @@ package docker
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
 
@@ -266,6 +271,167 @@ func TestStoppedCommandsReturn(t *testing.T) {
 			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
 		},
 	})
+}
+
+// fakeDocker returns a backend whose docker command is this script.
+func fakeDocker(t *testing.T, script string) *Backend {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestExecInput(t *testing.T) {
+	dir := t.TempDir()
+	calls, dst := filepath.Join(dir, "calls"), filepath.Join(dir, "it's a copy")
+	// Runs the command on this host
+	b := fakeDocker(t, "printf '<%s>' \"$@\" >"+shell.Join(calls)+"\nshift 3\nexec \"$@\"\n")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	const plain = "<exec><-i><vm>"
+	const null = plain + "<sh><-c><" + nullScript + "><sh>"
+	checkArgs := func(name, want string) {
+		t.Helper()
+		if args, err := os.ReadFile(calls); err != nil || string(args) != want {
+			t.Errorf("%s: expected %s, got %s, %v", name, want, args, err)
+		}
+	}
+	for _, tt := range []struct {
+		name         string
+		stdin        io.Reader
+		args, stdout string
+	}{
+		{"nil", nil, null, "it's a\n"},
+		{"empty", strings.NewReader(""), null, "it's a\n"},
+		{"input", strings.NewReader("x"), plain, "xit's a\n"},
+		{"unknown size", io.MultiReader(strings.NewReader("x")), plain, "xit's a\n"},
+	} {
+		result, err := b.Exec(ctx, "vm", []string{"sh", "-c", `cat; echo "$1"; exit 3`, "sh", "it's a"}, tt.stdin)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tt.name, err)
+		}
+		checkArgs(tt.name, tt.args+`<sh><-c><cat; echo "$1"; exit 3><sh><it's a>`)
+		if result.ExitCode != 3 || result.Stdout != tt.stdout {
+			t.Errorf("%s: expected exit 3 and stdout %q, got %d and %q", tt.name, tt.stdout, result.ExitCode, result.Stdout)
+		}
+	}
+	for _, tt := range []struct{ name, content, args string }{
+		{"empty file", "", null},
+		{"file", "x", plain},
+	} {
+		_ = os.Remove(dst)
+		if err := b.CopyFile(ctx, "vm", strings.NewReader(tt.content), dst, 0o640); err != nil {
+			t.Fatalf("%s: unexpected error: %v", tt.name, err)
+		}
+		checkArgs(tt.name, tt.args+`<sh><-c><cat >"$1" && chmod "$2" "$1"><sh><`+dst+"><640>")
+		info, err := os.Stat(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(dst); err != nil || string(got) != tt.content || info.Mode() != 0o640 {
+			t.Errorf("%s: expected %q with mode 640, got %q with %v, %v", tt.name, tt.content, got, info.Mode(), err)
+		}
+	}
+	missing := filepath.Join(dir, "missing", "file")
+	if err := b.CopyFile(ctx, "vm", strings.NewReader("x"), missing, 0o600); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("Expected an error with the message of the command, got %v", err)
+	}
+}
+
+// Without input, docker must get one that is not empty and that ends after docker.
+func TestExecInput_Open(t *testing.T) {
+	// The garbage collection would close an input that Run forgets
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	for _, tt := range []struct {
+		name, end string
+		stop      bool
+	}{
+		// The pause gives an input that ends too early the time to show
+		{"docker ends", `until [ -s "$input" ]; do sleep 0.01; done; sleep 0.2; cat "$input"`, false},
+		{"docker is stopped", "exec sleep 60", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := filepath.Join(t.TempDir(), "input")
+			// In some shells, a command in the background can only get the input through another file
+			b := fakeDocker(t, "input="+shell.Join(input)+"\nexec 3<&0\n{ cat; echo ended; } <&3 >\"$input\" 2>&1 &\nexec 3<&-\n"+tt.end+"\n")
+			// wait waits until the file has this content, and returns what it has
+			wait := func(want string) string {
+				for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					if got, _ := os.ReadFile(input); string(got) == want || time.Now().After(end) {
+						return string(got)
+					}
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			if tt.stop {
+				go func() {
+					wait("\n")
+					cancel()
+				}()
+			}
+			result, err := b.Exec(ctx, "vm", []string{"true"}, nil)
+			if tt.stop && err == nil {
+				t.Error("Expected an error")
+			}
+			if !tt.stop && (err != nil || result.Stdout != "\n") {
+				t.Errorf("Expected an input with a line break that has not ended, got %+v, %v", result, err)
+			}
+			if got := wait("\nended\n"); got != "\nended\n" {
+				t.Errorf("Expected the end of an input with a line break, got %q", got)
+			}
+		})
+	}
+}
+
+// If docker cannot start, nothing else closes the input.
+func TestRun_StartError(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), filepath.Join(t.TempDir(), "missing"))
+	_, err := Run(t.Context(), func(...string) *exec.Cmd { return cmd }, "vm", []string{"true"}, nil)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Expected a missing program, got %v", err)
+	}
+	if _, err := cmd.Stdin.(*os.File).Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("Expected a closed input, got %v", err)
+	}
+}
+
+// A job can have removed or replaced /dev/null, and arvm still has to stop the job and read
+// its output. The shell of this host runs the script with another path instead.
+func TestNullScript(t *testing.T) {
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, path, stdout string
+		quiet              bool
+	}{
+		{"as usual", "/dev/null", "it's a\n", true},
+		{"missing", filepath.Join(dir, "missing"), "input it's a\n", true},
+		{"pipe", pipe, "input it's a\n", true},
+		// Without a terminal, this device exists but cannot be opened
+		{"cannot be opened", "/dev/tty", "input it's a\n", false},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, "sh", "-c", strings.ReplaceAll(nullScript, "/dev/null", shell.Join(tt.path)), "sh", "sh", "-c", `cat; echo "$1"; exit 3`, "sh", "it's a")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		var stdout, stderr strings.Builder
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader("input "), &stdout, &stderr
+		err := cmd.Run()
+		cancel()
+		if cmd.ProcessState.ExitCode() != 3 || stdout.String() != tt.stdout || (stderr.String() == "") != tt.quiet {
+			t.Errorf("%s: expected exit 3 and stdout %q, got %v, %q and stderr %q", tt.name, tt.stdout, err, stdout.String(), stderr.String())
+		}
+	}
 }
 
 func TestOutputLimits(t *testing.T) {

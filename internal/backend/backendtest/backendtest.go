@@ -3,6 +3,7 @@
 package backendtest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -450,7 +451,7 @@ func checkLargeInput(t *testing.T, b types.Backend, name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	start := time.Now()
-	result, err := b.Exec(ctx, name, []string{"sha256sum"}, file)
+	result, err := b.Exec(ctx, name, []string{"sha256sum"}, bufio.NewReader(file))
 	if err != nil {
 		t.Fatalf("Exec: %v", err)
 	}
@@ -538,6 +539,20 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 		}
 		if result.ExitCode != 3 || result.Stdout != "hello" {
 			t.Errorf("Expected exit 3 and stdout hello, got %d and %q", result.ExitCode, result.Stdout)
+		}
+	})
+
+	t.Run("no input", func(t *testing.T) {
+		for input, stdin := range map[string]io.Reader{"nil": nil, "empty": strings.NewReader("")} {
+			limited, cancel := context.WithTimeout(ctx, time.Minute)
+			result, err := b.Exec(limited, name, []string{"sh", "-c", `cat; echo "$1"; exit 3`, "sh", "it's a"}, stdin)
+			cancel()
+			if err != nil {
+				t.Fatalf("Exec with %s: %v", input, err)
+			}
+			if result.ExitCode != 3 || result.Stdout != "it's a\n" {
+				t.Errorf("Expected exit 3 and stdout %q with %s, got %d and %q", "it's a\n", input, result.ExitCode, result.Stdout)
+			}
 		}
 	})
 
