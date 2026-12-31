@@ -200,7 +200,7 @@ func TestReadyCommand(t *testing.T) {
 func TestDeleteRemovesVolumes(t *testing.T) {
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >> "+calls+"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >>"+shell.Join(calls)+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -479,7 +479,7 @@ func TestList(t *testing.T) {
 		{"no time", `{"id":"0a","names":"n","mark":"","created":""}` + "\n", nil},
 		{"no ID", `{"id":"","names":"n","mark":"","created":"2026-12-23 14:05:06 +0530 IST"}` + "\n", nil},
 	} {
-		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >'" + dir + "/args'\ncat <<'EOF'\n" + tt.output + "EOF\n"
+		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >" + shell.Join(filepath.Join(dir, "args")) + "\ncat <<'EOF'\n" + tt.output + "EOF\n"
 		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}

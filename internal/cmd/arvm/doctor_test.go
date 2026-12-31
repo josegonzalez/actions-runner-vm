@@ -7,6 +7,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 )
 
 // doctorConfig has a backend that needs no program of this machine, and a key that
@@ -79,7 +81,7 @@ func TestDoctor_Signals(t *testing.T) {
 		home := isolate(t)
 		bin, tmp := t.TempDir(), t.TempDir()
 		started := filepath.Join(bin, "started")
-		if err := os.WriteFile(filepath.Join(bin, "incus"), []byte("#!/bin/sh\necho x >"+started+"\nexec /bin/sleep 30\n"), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(bin, "incus"), []byte("#!/bin/sh\necho x >"+shell.Join(started)+"\nexec /bin/sleep 30\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", bin)

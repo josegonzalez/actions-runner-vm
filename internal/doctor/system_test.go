@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend"
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 )
 
@@ -23,7 +24,7 @@ func TestBackends(t *testing.T) {
 	o.expect(Warning, "backend unused", "arvm starts without this backend: ", "incus", "Install incus")
 	o.only("backend unused")
 
-	s.tool("incus", `echo "$*" >>`+filepath.Join(s.home, "args"))
+	s.tool("incus", `echo "$*" >>`+shell.Join(filepath.Join(s.home, "args")))
 	s.check().only()
 	want := "--project p list pi1: --format csv -c n\n--project p project show pi1:p\n"
 	if args, err := os.ReadFile(filepath.Join(s.home, "args")); err != nil || string(args) != want {
@@ -60,7 +61,7 @@ func TestBackends_Unreachable(t *testing.T) {
 				start = "arvm starts without this backend, so there are no runners for the pool p1: "
 			}
 			args := filepath.Join(s.home, "args")
-			s.tool(tt.tool, `echo "$*" >>`+args+`; echo "Error: The daemon is not started" >&2; exit 1`)
+			s.tool(tt.tool, `echo "$*" >>`+shell.Join(args)+`; echo "Error: The daemon is not started" >&2; exit 1`)
 			o := s.run()
 			found := o.expect(status, "backend local", "Find the reason with: "+tt.reason+". ")
 			if !strings.HasPrefix(found.text, start) || strings.Count(found.text, "The daemon is not started") != 1 {
@@ -150,7 +151,7 @@ func TestBackends_Resources(t *testing.T) {
 				missing = "nothing"
 			}
 			s.tool(tt.tool, `case "$*" in
-*" show "*|*" inspect "*) case "$*" in *"project show"*) ;; *) echo "$*" >>`+args+` ;; esac ;;
+*" show "*|*" inspect "*) case "$*" in *"project show"*) ;; *) echo "$*" >>`+shell.Join(args)+` ;; esac ;;
 *info*) echo '{"sysbox-runc":{}}' ;;
 esac
 case "$*" in *`+missing+`) echo "Error: not found" >&2; exit 1 ;; esac`)
@@ -219,7 +220,7 @@ func TestBackends_SameTime(t *testing.T) {
 	s.backends = dockerBackend + "  - {name: other, type: lxd}\n"
 	// Each one waits until the other one has started
 	wait := func(me, other string) string {
-		return "echo >" + filepath.Join(s.home, me) + "; until [ -e " + filepath.Join(s.home, other) + " ]; do /bin/sleep 0.1; done; "
+		return "echo >" + shell.Join(filepath.Join(s.home, me)) + "; until [ -e " + shell.Join(filepath.Join(s.home, other)) + " ]; do /bin/sleep 0.1; done; "
 	}
 	s.tool("docker", wait("a", "b")+`echo '{"sysbox-runc":{}}'`)
 	s.tool("lxc", wait("b", "a")+"echo 5.0")
@@ -253,7 +254,7 @@ func TestBackends_IncusConfiguration(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	s.backends = "  - {name: local, type: incus-vm}\n"
-	s.tool("incus", `echo "$HOME ${INCUS_CONF:-none}" >`+filepath.Join(s.bin, "env")+`; /bin/mkdir -p "$HOME/.cache/incus"; echo 6.0`)
+	s.tool("incus", `echo "$HOME ${INCUS_CONF:-none}" >`+shell.Join(filepath.Join(s.bin, "env"))+`; /bin/mkdir -p "$HOME/.cache/incus"; echo 6.0`)
 	env := func() string {
 		t.Helper()
 		text, err := os.ReadFile(filepath.Join(s.bin, "env"))
@@ -298,7 +299,7 @@ func TestFirecracker(t *testing.T) {
 	called := filepath.Join(s.home, "called")
 	s.tool("firecracker", "echo Firecracker v1.13.0")
 	for _, name := range []string{"sysctl", "iptables", "ssh-keygen"} {
-		s.tool(name, "echo "+name+" >>"+called)
+		s.tool(name, "echo "+name+" >>"+shell.Join(called))
 	}
 	if err := os.MkdirAll(filepath.Join(s.home, ".local/share/arvm"), 0o700); err != nil {
 		t.Fatal(err)
@@ -425,7 +426,7 @@ func TestRun_DeletesTemporaryFiles(t *testing.T) {
 		t.Setenv("TMPDIR", tmp)
 		started := filepath.Join(s.bin, "started")
 		s.backends = "  - {name: local, type: incus-vm}\n"
-		s.tool("incus", "/bin/sleep 20 &\necho x >"+started+"\nexec /bin/sleep 20")
+		s.tool("incus", "/bin/sleep 20 &\necho x >"+shell.Join(started)+"\nexec /bin/sleep 20")
 		ctx, cancel := context.WithCancel(t.Context())
 		if stopped {
 			go func() {
