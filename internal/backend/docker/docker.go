@@ -1,5 +1,5 @@
 // Package docker implements the Docker backend, which runs runners as
-// containers using a runtime that supports nested containers such as Sysbox.
+// containers with a runtime such as Sysbox or Kata Containers.
 package docker
 
 import (
@@ -27,7 +27,7 @@ const DefaultRuntime = "sysbox-runc"
 
 var runtimeSetting = types.BackendSetting{
 	Name:        "runtime",
-	Description: "Container runtime, which must support nested containers, such as Sysbox or Kata Containers.",
+	Description: "Container runtime, such as Sysbox or Kata Containers. Docker runs inside the runners with Sysbox, but not with Kata Containers.",
 	Default:     DefaultRuntime,
 }
 

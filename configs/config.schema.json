@@ -494,7 +494,7 @@
                 "settings": {
                   "properties": {
                     "runtime": {
-                      "description": "Container runtime, which must support nested containers, such as Sysbox or Kata Containers.",
+                      "description": "Container runtime, such as Sysbox or Kata Containers. Docker runs inside the runners with Sysbox, but not with Kata Containers.",
                       "default": "sysbox-runc",
                       "type": [
                         "string",
