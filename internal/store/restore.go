@@ -414,17 +414,23 @@ const creationWait = 100 * time.Millisecond
 // CheckEmpty returns an error if the database at path is empty, but has files of an earlier
 // one. SQLite takes it for a new database and deletes them, even if it only reads. A new
 // database also has a -journal file at first, so CheckEmpty then looks again after a while.
+// It looks at each file before the database, which never gets empty again: if it is empty
+// after the file was there, the file is not one of its own. The -wal and -shm files come
+// last, since a restore that fails puts them back.
 func CheckEmpty(path string) error {
-	if isEmpty(path) && hasContent(path+"-journal") {
+	lost := hasContent(path+"-journal") && isEmpty(path)
+	if lost {
 		time.Sleep(creationWait)
+		lost = hasContent(path+"-journal") && isEmpty(path)
 	}
-	if isEmpty(path) && (hasContent(path+"-journal") || missing(path+"-wal") != nil || missing(path+"-shm") != nil) {
+	if lost || (missing(path+"-wal") != nil || missing(path+"-shm") != nil) && isEmpty(path) {
 		return fmt.Errorf("%w: %s is empty, but has a -wal, -shm or -journal file", errDamaged, path)
 	}
 	return nil
 }
 
-func isEmpty(path string) bool {
+// isEmpty can be replaced in tests.
+var isEmpty = func(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Size() == 0
 }
