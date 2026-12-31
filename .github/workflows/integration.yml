@@ -216,6 +216,13 @@ jobs:
           echo "$SYSBOX_SHA256  $RUNNER_TEMP/$deb" | sha256sum -c --strict -
           sudo apt-get install -y jq "$RUNNER_TEMP/$deb"
           docker info --format '{{json .Runtimes}}'
+          # sysbox-fs sometimes hangs when it starts (nestybox/sysbox#1047)
+          for _ in 1 2 3; do
+            if systemctl is-active sysbox; then break; fi
+            echo "::warning::Sysbox did not start, starting it again"
+            sudo systemctl restart sysbox || true
+          done
+          systemctl is-active -q sysbox || { echo "::error::Sysbox does not start"; exit 1; }
 
       - name: Pull image
         run: docker pull "$IMAGE"
