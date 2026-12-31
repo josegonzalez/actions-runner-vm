@@ -30,6 +30,12 @@ updates:
     schedule:
       interval: weekly
 
+  # golangci-lint in CI
+  - package-ecosystem: docker
+    directory: /.github/golangci-lint
+    schedule:
+      interval: weekly
+
   # Default Actions runner version
   - package-ecosystem: docker
     directory: /internal/runner/version

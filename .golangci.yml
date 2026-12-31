@@ -1,0 +1,41 @@
+version: "2"
+
+run:
+  build-tags:
+    - integration
+
+linters:
+  settings:
+    errcheck:
+      # The rules below need the types
+      verbose: true
+      exclude-functions:
+        # Only used for reading, so closing it cannot lose anything
+        - (io.ReadCloser).Close
+        # A listener has no data
+        - (net.Listener).Close
+        # Rows.Err has the errors of reading
+        - (*database/sql.Rows).Close
+        # It is deferred, and always fails after Commit
+        - (*database/sql.Tx).Rollback
+        # Writing an answer fails if the client is gone
+        - (net/http.ResponseWriter).Write
+        - io.WriteString(net/http.ResponseWriter)
+        - fmt.Fprint(net/http.ResponseWriter)
+        - fmt.Fprintf(net/http.ResponseWriter)
+  exclusions:
+    rules:
+      # What the commands print, as with fmt.Printf. Tables return the error of Flush
+      - path: ^internal/cmd/
+        linters: [errcheck]
+        text: value of `fmt\.Fprint(f|ln)?` is not checked
+      # The end of a test, and the answers of its servers
+      - path: _test\.go$
+        linters: [errcheck]
+        text: value of `\(\*(.+/internal/store\.(Store\)\.Close|FileLock\)\.Release)|encoding/json\.Encoder\)\.Encode)` is not checked
+
+issues:
+  # Show all findings
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
