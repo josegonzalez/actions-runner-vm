@@ -622,8 +622,9 @@ func TestDatabaseRestore_ClosedPipe(t *testing.T) {
 	_ = cmd.Wait()
 
 	want := "the database was restored, but not all messages about it could be written"
-	if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(stderr.String(), want) {
-		t.Errorf("Expected exit code 1 and %q, got %s and %s", want, cmd.ProcessState, stderr.String())
+	// With coverage, the exit code is 2, since Go cannot print the report. A signal gives -1
+	if cmd.ProcessState.ExitCode() < 1 || !strings.Contains(stderr.String(), want) {
+		t.Errorf("Expected a failure and %q, got %s and %s", want, cmd.ProcessState, stderr.String())
 	}
 	if names := dt.runnerNames(); len(names) != 0 {
 		t.Errorf("Expected the database of the backup, got %v", names)
