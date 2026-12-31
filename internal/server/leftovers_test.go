@@ -82,7 +82,7 @@ func TestWarnLeftovers(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := newTestServer(t, "")
 			var log bytes.Buffer
-			srv.log = logging.NewWithOutput("info", &log)
+			srv.log = logging.NewWithOutput("warn", &log)
 			b := &listedBackend{instances: []types.ListedInstance{
 				instance(n1, srv.serverID+"/"+n1), instance(n2, "bbbbbbbbbbbbbbbb/"+n2), instance("web", srv.serverID+"/"+n1),
 			}}

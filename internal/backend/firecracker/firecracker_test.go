@@ -1003,6 +1003,8 @@ func soon(t *testing.T, f func()) {
 }
 
 func TestStoppedCommandsReturn(t *testing.T) {
+	// A failed creation deletes the network device of this name, which can be a real one
+	backendtest.StandIn(t, map[string]string{"ip": "exit 0"})
 	spec := types.InstanceSpec{Name: "vm", Image: filepath.Join(t.TempDir(), "image.ext4")}
 	if err := os.WriteFile(spec.Image, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -1275,7 +1277,8 @@ func TestDeleteWithoutMount(t *testing.T) {
 
 // The tools can cause errors of any length.
 func TestLongErrors(t *testing.T) {
-	const long = "{ head -c 100000 /dev/zero | tr '\\0' x; echo ' the reason'; } >&2; exit 8"
+	// More than arvm keeps while a command runs
+	const long = "{ head -c 3000000 /dev/zero | tr '\\0' x; echo ' the reason'; } >&2; exit 8"
 	image := filepath.Join(t.TempDir(), "image")
 	if err := os.WriteFile(image, nil, 0o600); err != nil {
 		t.Fatal(err)
