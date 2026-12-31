@@ -2,7 +2,6 @@
 package orbstack
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,7 +126,7 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("orb CLI not available: %w", err)
 	}
-	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("Orbstack initialized")
+	b.log.Info().Str("version", cli.Printable(output)).Msg("Orbstack initialized")
 	return nil
 }
 
@@ -136,7 +135,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 
 	// Create the machine using orb create
 	if _, err := orb(ctx, b.createArgs(spec)...); err != nil {
-		if strings.Contains(err.Error(), "unknown flag") {
+		if strings.Contains(err.Error(), "unknown flag: --") {
 			return nil, fmt.Errorf("failed to create machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later, and isolation needs 2.1.2 or later unless the backend sets isolated to false: %w", err)
 		}
 		return nil, fmt.Errorf("failed to create machine: %w", err)
@@ -223,7 +222,7 @@ func orbCommand(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 // orb runs an orb command and returns its standard output. If the command fails,
-// the error has all of its output. The command ends with ctx, even if it left a
+// the error has the end of its output. The command ends with ctx, even if it left a
 // child behind that keeps its output open.
 func orb(ctx context.Context, args ...string) (string, error) {
 	result, err := cli.Run(ctx, orbCommand(ctx, args...), nil)
@@ -231,7 +230,12 @@ func orb(ctx context.Context, args ...string) (string, error) {
 		return "", err
 	}
 	if result.ExitCode != 0 {
-		return "", fmt.Errorf("exit status %d, output: %s%s", result.ExitCode, result.Stdout, result.Stderr)
+		output := result.Stdout + result.Stderr
+		// Create looks for this. It comes before a long description of all flags
+		if i := strings.Index(output, "unknown flag: --"); i >= 0 && args[0] == "create" {
+			output, _, _ = strings.Cut(output[i:], "\n")
+		}
+		return "", fmt.Errorf("exit status %d, output: %s", result.ExitCode, cli.Printable([]byte(output)))
 	}
 	return result.Stdout, nil
 }
@@ -404,25 +408,6 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
 	// Orbstack doesn't have a native log streaming, return empty reader
 	return io.NopCloser(strings.NewReader("")), nil
-}
-
-func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
-	// Read content
-	content, err := io.ReadAll(src)
-	if err != nil {
-		return fmt.Errorf("failed to read source: %w", err)
-	}
-
-	// Use cat to write the file via stdin
-	script := fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)
-	cmd := orbCommand(ctx, runArgs(id, "sh", "-c", script)...)
-	cmd.Stdin = bytes.NewReader(content)
-
-	output, err := cli.CombinedOutput(ctx, cmd)
-	if err != nil {
-		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
-	}
-	return nil
 }
 
 // BaseKey covers the user data's contents, so that changing the file leads to a

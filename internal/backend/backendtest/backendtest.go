@@ -4,7 +4,6 @@ package backendtest
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -611,15 +610,6 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 		}
 	})
 
-	t.Run("copy file", func(t *testing.T) {
-		if err := b.CopyFile(ctx, name, bytes.NewReader([]byte("copied\n")), "/root/copied.txt", 0o640); err != nil {
-			t.Fatalf("CopyFile: %v", err)
-		}
-		if got := MustExec(t, b, name, "stat", "-c", "%a %s", "/root/copied.txt"); got != "640 7" {
-			t.Errorf("Expected mode 640 and size 7, got %q", got)
-		}
-	})
-
 	if opts.CheckNetwork {
 		t.Run("outbound network", func(t *testing.T) {
 			// Opens a TCP connection without needing curl in the instance
@@ -655,6 +645,7 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 	})
 
 	t.Run("stop and start", func(t *testing.T) {
+		MustExec(t, b, name, "sh", "-c", "echo kept >/root/kept.txt")
 		stopCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
 		if err := b.Stop(stopCtx, name, false); err != nil {
@@ -669,7 +660,9 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 		}
 		WaitReady(t, b, name, opts.ReadyTimeout)
 		// Files written before the stop survive it
-		MustExec(t, b, name, "test", "-f", "/root/copied.txt")
+		if got := MustExec(t, b, name, "cat", "/root/kept.txt"); got != "kept" {
+			t.Errorf("Expected the file to survive the stop, got %q", got)
+		}
 
 		if err := b.Stop(stopCtx, name, true); err != nil {
 			t.Fatalf("Stop force: %v", err)

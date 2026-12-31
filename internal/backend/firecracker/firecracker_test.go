@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/backendtest"
-	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -191,26 +190,18 @@ func TestConvertImageRemovesVolumes(t *testing.T) {
 		{"export fails", "tar -cf - -C \"$dir/content\" .; echo broken >&2; exit 1", "failed to export container"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, "content"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for name, script := range map[string]string{
+			dir := backendtest.StandIn(t, map[string]string{
 				"docker": `
 case "$1" in
 create) echo c1d2 ;;
 export) ` + tc.export + ` ;;
 rm) echo "$*" >> "$dir/removed" ;;
-esac
-`,
-				"mkfs.ext4": "exit 0\n",
-			} {
-				script = "#!/bin/sh\ndir='" + dir + "'\n" + script
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-					t.Fatal(err)
-				}
+esac`,
+				"mkfs.ext4": "exit 0",
+			})
+			if err := os.Mkdir(filepath.Join(dir, "content"), 0o755); err != nil {
+				t.Fatal(err)
 			}
-			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 
 			b := newTestBackend(t)
 			err := b.convertImage(context.Background(), "image", filepath.Join(b.imagesDir(), "image.ext4"))
@@ -999,21 +990,6 @@ func TestCloudInitFiles(t *testing.T) {
 	}
 }
 
-// standIn puts shell scripts that stand in for commands into the PATH, and returns
-// their directory, which they find in $dir.
-func standIn(t *testing.T, scripts map[string]string) string {
-	t.Helper()
-	dir := t.TempDir()
-	for name, script := range scripts {
-		script = "#!/bin/sh\ndir='" + dir + "'\n" + script + "\n"
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	return dir
-}
-
 // soon fails the test if f does not return long before a hanging command ends.
 func soon(t *testing.T, f func()) {
 	t.Helper()
@@ -1027,6 +1003,8 @@ func soon(t *testing.T, f func()) {
 }
 
 func TestStoppedCommandsReturn(t *testing.T) {
+	// A failed creation deletes the network device of this name, which can be a real one
+	backendtest.StandIn(t, map[string]string{"ip": "exit 0"})
 	spec := types.InstanceSpec{Name: "vm", Image: filepath.Join(t.TempDir(), "image.ext4")}
 	if err := os.WriteFile(spec.Image, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -1073,7 +1051,7 @@ func TestOutputLimits(t *testing.T) {
 // Waiting for another runner's conversion of an image ends with the runner's own
 // limit.
 func TestWaitingForConversionEnds(t *testing.T) {
-	dir := standIn(t, map[string]string{"docker": `
+	dir := backendtest.StandIn(t, map[string]string{"docker": `
 case "$1" in
 image) echo sha256:abc ;;
 create) touch "$dir/converting"; exec sleep 60 ;;
@@ -1117,7 +1095,7 @@ esac`})
 }
 
 func TestCleanupIsLimited(t *testing.T) {
-	standIn(t, map[string]string{
+	backendtest.StandIn(t, map[string]string{
 		"docker": `
 case "$1" in
 image) echo sha256:abc ;;
@@ -1146,7 +1124,7 @@ esac`,
 
 // A creation that reached its limit still cleans up.
 func TestCleanupAfterContextEnded(t *testing.T) {
-	dir := standIn(t, map[string]string{
+	dir := backendtest.StandIn(t, map[string]string{
 		"docker": `
 case "$1" in
 image) echo sha256:abc ;;
@@ -1194,7 +1172,7 @@ func TestInjectFilesUnmounts(t *testing.T) {
 		"stopped":      {`touch "$dir/mounting"; exec sleep 60`, "exit 0", "failed to mount rootfs"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := standIn(t, map[string]string{"mount": tc.mount, "umount": `touch "$dir/unmounted"; ` + tc.umount})
+			dir := backendtest.StandIn(t, map[string]string{"mount": tc.mount, "umount": `touch "$dir/unmounted"; ` + tc.umount})
 			b := newTestBackend(t)
 			b.cleanupLimit = 5 * time.Second
 			if err := os.WriteFile(b.keyPath()+".pub", []byte("key"), 0o600); err != nil {
@@ -1241,7 +1219,7 @@ func TestDeleteUnmounts(t *testing.T) {
 	} {
 		for _, meta := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s meta=%v", name, meta), func(t *testing.T) {
-				dir := standIn(t, map[string]string{
+				dir := backendtest.StandIn(t, map[string]string{
 					"umount": `for arg; do [ "$arg" = -l ] && lazy="-l "; done; echo "umount ${lazy}mnt" >>"$dir/calls"; ` + tc.umount,
 					"ip":     "exit 0",
 				})
@@ -1283,7 +1261,7 @@ func TestDeleteUnmounts(t *testing.T) {
 
 // An empty mount point needs no umount, since nothing is mounted there.
 func TestDeleteWithoutMount(t *testing.T) {
-	dir := standIn(t, map[string]string{"umount": `touch "$dir/called"`, "ip": "exit 0"})
+	dir := backendtest.StandIn(t, map[string]string{"umount": `touch "$dir/called"`, "ip": "exit 0"})
 	b := newTestBackend(t)
 	writeTestMeta(t, b, "vm", 0)
 	if err := os.Mkdir(mountPoint(b.instanceDir("vm")), 0o700); err != nil {
@@ -1297,22 +1275,27 @@ func TestDeleteWithoutMount(t *testing.T) {
 	}
 }
 
-// A broken Docker server can cause errors of any length.
-func TestExportTo_LongError(t *testing.T) {
-	standIn(t, map[string]string{
-		"docker": "echo 'the start' >&2; head -c 3000000 /dev/zero | tr '\\0' x >&2; echo ' the end' >&2; exit 3",
-		"tar":    "cat >/dev/null",
-	})
-	err := exportTo(t.Context(), "cid", t.TempDir())
-	if err == nil {
-		t.Fatal("Expected an error")
+// The tools can cause errors of any length.
+func TestLongErrors(t *testing.T) {
+	// More than arvm keeps while a command runs
+	const long = "{ head -c 3000000 /dev/zero | tr '\\0' x; echo ' the reason'; } >&2; exit 8"
+	image := filepath.Join(t.TempDir(), "image")
+	if err := os.WriteFile(image, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	text := err.Error()
-	if !strings.HasPrefix(text, "failed to export container: exit status 3, output: xxx") || !strings.HasSuffix(text, "xxx the end") {
-		t.Errorf("Expected the exit code and the end of the output, got %q ... %q", text[:min(len(text), 80)], text[max(0, len(text)-20):])
-	}
-	if len(text) > cli.MaxOutput+100 {
-		t.Errorf("Expected at most %d bytes of the output, got %d", cli.MaxOutput, len(text))
+	for name, call := range map[string]func() error{
+		"docker": func() error { return exportTo(t.Context(), "cid", t.TempDir()) },
+		"tar":    func() error { return exportTo(t.Context(), "cid", t.TempDir()) },
+		"e2fsck": func() error { return growRootfs(t.Context(), image, 1) },
+		"ip":     func() error { return deleteTap(t.Context(), "tap") },
+		"mount":  func() error { return run(t.Context(), "mount") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			scripts := map[string]string{"docker": "exit 0", "tar": "cat >/dev/null"}
+			scripts[name] = long
+			backendtest.StandIn(t, scripts)
+			backendtest.CheckLongError(t, name, 8, call())
+		})
 	}
 }
 

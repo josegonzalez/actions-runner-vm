@@ -8,6 +8,7 @@ import (
 
 	"github.com/josegonzalez/actions-runner-vm/internal/config"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
+	"github.com/josegonzalez/actions-runner-vm/internal/shell"
 )
 
 func TestCheck(t *testing.T) {
@@ -43,7 +44,7 @@ func TestCheck(t *testing.T) {
 			}
 			files := map[string]string{"kvm": "", "vmlinux": "", "ip_forward": "0", "bin/firecracker": "#!/bin/sh\necho Firecracker v1.13.0\n"}
 			for _, name := range []string{"ssh-keygen", "iptables", "sysctl"} {
-				files["bin/"+name] = "#!/bin/sh\necho " + name + " >>" + called + "\n"
+				files["bin/"+name] = "#!/bin/sh\necho " + name + " >>" + shell.Join(called) + "\n"
 			}
 			delete(files, tt.missing)
 			for name, text := range files {

@@ -320,6 +320,9 @@ func TestCheckEmpty_NewDatabase(t *testing.T) {
 		}, creationWait, false},
 		{"creation undone", "-journal", func(path string) error { return os.Remove(path + "-journal") }, creationWait, false},
 		{"left", "-journal", nil, creationWait, true},
+		{"-wal put back", "-journal", func(path string) error {
+			return errors.Join(os.Remove(path+"-journal"), os.WriteFile(path+"-wal", []byte("left"), 0o600))
+		}, creationWait, true},
 		{"-wal", "-wal", nil, 0, true},
 		{"-shm", "-shm", nil, 0, true},
 		{"nothing", "", nil, 0, false},
@@ -357,6 +360,46 @@ func TestCheckEmpty_NewDatabase(t *testing.T) {
 			t.Errorf("Expected no error and no wait, got %v after %s", err, time.Since(start))
 		}
 	})
+}
+
+// A server can create the database at any time while CheckEmpty looks at the files. These
+// are the times before and after each look at the database.
+func TestCheckEmpty_CreatedMeanwhile(t *testing.T) {
+	saved := isEmpty
+	t.Cleanup(func() { isEmpty = saved })
+	for _, tc := range []struct {
+		journal bool // Whether the creation started before
+		created int
+	}{{true, 1}, {true, 2}, {true, 3}, {false, 2}, {false, 4}} {
+		synctest.Test(t, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.db")
+			writeTestFile(t, path, nil)
+			if tc.journal {
+				writeTestFile(t, path+"-journal", []byte("new"))
+			}
+			times := 0
+			create := func() {
+				if times++; times == tc.created {
+					writeTestFile(t, path, []byte("content"))
+					_ = os.Remove(path + "-journal")
+					writeTestFile(t, path+"-wal", []byte("new"))
+				}
+			}
+			isEmpty = func(path string) bool {
+				create()
+				empty := saved(path)
+				create()
+				return empty
+			}
+			if err := CheckEmpty(path); err != nil {
+				t.Errorf("%+v: expected no error, got %v", tc, err)
+			}
+			// Without a file, it does not need to look at the database at all
+			if times < tc.created && (tc.journal || times > 0) {
+				t.Errorf("%+v: expected that the database was created, got %d", tc, times)
+			}
+		})
+	}
 }
 
 func TestLeftovers_EmptyDatabase(t *testing.T) {

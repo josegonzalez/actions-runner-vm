@@ -48,7 +48,6 @@ func (b *stubBackend) WaitForReady(context.Context, string, time.Duration) error
 func (b *stubBackend) GetLogs(context.Context, string, time.Time) (io.ReadCloser, error) {
 	return b.logs, b.err
 }
-func (b *stubBackend) CopyFile(context.Context, string, io.Reader, string, int) error { return b.err }
 
 // stubLocal is a stubBackend that creates instances without a server.
 type stubLocal struct{ *stubBackend }

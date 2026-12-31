@@ -239,10 +239,15 @@ func TestStoppedCommandsReturn(t *testing.T) {
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
-		"CopyFile": func(ctx context.Context) error {
-			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
-		},
 	})
+}
+
+func TestLongErrors(t *testing.T) {
+	b, err := NewVM(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckLongErrors(t, b, "incus")
 }
 
 func TestOutputLimits(t *testing.T) {
@@ -263,7 +268,7 @@ func TestInitialize(t *testing.T) {
 	const script = `#!/bin/sh
 echo "$*" >>"$(dirname "$0")/calls"
 case "$*" in
-  *version*) echo "Server version: unreachable"; exit "$VERSION" ;;
+  *version*) head -c 100000 /dev/zero | tr '\0' x; echo "Server version: unreachable"; exit "$VERSION" ;;
   *project\ show*) [ "$PROJECT" = 0 ] || echo "Error: Project not found" >&2; exit "$PROJECT" ;;
   *) echo secret-name; [ "$LIST" = 0 ] || echo "Error: connection refused" >&2; exit "$LIST" ;;
 esac
@@ -304,6 +309,9 @@ esac
 			}
 			if got, err := os.ReadFile(calls); err != nil || string(got) != tt.calls {
 				t.Errorf("Expected %q, got %q, %v", tt.calls, got, err)
+			}
+			if log.Len() > 5000 {
+				t.Errorf("Expected a short log, got %d bytes", log.Len())
 			}
 			if strings.Contains(log.String(), "secret-name") || strings.Contains(fmt.Sprint(err), "secret-name") {
 				t.Errorf("Expected the names of instances to stay out of the log and the error, got %s, %v", log.String(), err)

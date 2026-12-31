@@ -215,6 +215,10 @@ func TestManagerCleanupLoop(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	// Many tests put a path into a script in the place of one without such characters
+	if strings.ContainsAny(os.TempDir(), " '") {
+		_ = os.Setenv("TMPDIR", "/tmp")
+	}
 	os.Exit(m.Run())
 }
 

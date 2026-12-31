@@ -126,12 +126,6 @@ func (b *instrumented) GetLogs(ctx context.Context, id string, since time.Time) 
 	return logs, err
 }
 
-func (b *instrumented) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
-	err := b.Backend.CopyFile(ctx, id, src, dst, mode)
-	b.record("copy_file", err)
-	return err
-}
-
 // BaseKey is not counted, since it does not use the backend.
 func (b *instrumentedCloner) BaseKey(spec types.InstanceSpec) (string, error) {
 	return b.cloner.BaseKey(spec)

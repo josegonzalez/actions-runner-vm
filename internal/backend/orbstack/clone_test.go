@@ -90,7 +90,6 @@ func TestOrbVariables(t *testing.T) {
 			_, err := o.b.Exec(ctx, "m1", []string{"true"}, nil)
 			return err
 		},
-		"copy":       func(ctx context.Context) error { return o.b.CopyFile(ctx, "m1", strings.NewReader("a"), "/a", 0o600) },
 		"initialize": o.b.Initialize,
 		"version": func(ctx context.Context) error {
 			_, _ = InstalledVersion(ctx) // The stand-in has none
@@ -350,10 +349,39 @@ func TestStoppedCommandsReturn(t *testing.T) {
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
-		"CopyFile": func(ctx context.Context) error {
-			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
-		},
 	})
+}
+
+func TestLongErrors(t *testing.T) {
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckLongErrors(t, b, "orb")
+}
+
+// An older Orbstack prints the reason first, and then a long description of all flags.
+func TestCreate_UnknownFlag(t *testing.T) {
+	backendtest.StandIn(t, map[string]string{"orb": "{ echo 'Error: unknown flag: --cpus'; head -c 5000 /dev/zero | tr '\\0' x; echo ' the reason'; } >&2\nexit 1"})
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Create(t.Context(), types.InstanceSpec{Name: "vm", Image: "ubuntu", CPUs: 1})
+	if err == nil || !strings.Contains(err.Error(), "need Orbstack 2.2.0 or later") || !strings.HasSuffix(err.Error(), "output: unknown flag: --cpus") {
+		t.Errorf("Expected the needed version and the flag, got %v", err)
+	}
+	// Other commands do not have such a description
+	backendtest.CheckLongError(t, "Start", 1, b.Start(t.Context(), "vm"))
+
+	// The path of a file can have these words too
+	for _, output := range []string{"Error: open /tmp/unknown flag.yaml: permission denied", "Reading /tmp/unknown flag.yaml\nError: disk full"} {
+		backendtest.StandIn(t, map[string]string{"orb": "echo '" + output + "' >&2\nexit 1"})
+		_, err := b.Create(t.Context(), types.InstanceSpec{Name: "vm", Image: "ubuntu"})
+		if err == nil || strings.Contains(err.Error(), "need Orbstack") || !strings.HasSuffix(err.Error(), "output: "+output) {
+			t.Errorf("Expected only the output %q, got %v", output, err)
+		}
+	}
 }
 
 func TestOutputLimits(t *testing.T) {

@@ -452,7 +452,7 @@ A failed runner stays listed for about five minutes, but its instance is deleted
 curl "http://localhost:8443/api/v1/runners?state=failed"
 ```
 
-The reason is in each runner's `error_message`, which only has a part of a long output. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone.
+The reason is in each runner's `error_message`, which only has a part of a long output. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone. If a tool on arvm's host failed, such as `docker` or `incus`, both only have [the end of its output](backends.md).
 
 While a runner still has its instance, you can look into it with [`arvm shell`](command-reference.md#open-a-shell-in-a-runner) on the host of the server. The API cannot do that.
 

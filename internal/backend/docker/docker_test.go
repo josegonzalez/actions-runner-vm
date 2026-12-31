@@ -200,7 +200,7 @@ func TestReadyCommand(t *testing.T) {
 func TestDeleteRemovesVolumes(t *testing.T) {
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >> "+calls+"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"$*\" >>"+shell.Join(calls)+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -267,9 +267,6 @@ func TestStoppedCommandsReturn(t *testing.T) {
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
-		"CopyFile": func(ctx context.Context) error {
-			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
-		},
 	})
 }
 
@@ -290,7 +287,7 @@ func fakeDocker(t *testing.T, script string) *Backend {
 
 func TestExecInput(t *testing.T) {
 	dir := t.TempDir()
-	calls, dst := filepath.Join(dir, "calls"), filepath.Join(dir, "it's a copy")
+	calls := filepath.Join(dir, "calls")
 	// Runs the command on this host
 	b := fakeDocker(t, "printf '<%s>' \"$@\" >"+shell.Join(calls)+"\nshift 3\nexec \"$@\"\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -322,27 +319,6 @@ func TestExecInput(t *testing.T) {
 			t.Errorf("%s: expected exit 3 and stdout %q, got %d and %q", tt.name, tt.stdout, result.ExitCode, result.Stdout)
 		}
 	}
-	for _, tt := range []struct{ name, content, args string }{
-		{"empty file", "", null},
-		{"file", "x", plain},
-	} {
-		_ = os.Remove(dst)
-		if err := b.CopyFile(ctx, "vm", strings.NewReader(tt.content), dst, 0o640); err != nil {
-			t.Fatalf("%s: unexpected error: %v", tt.name, err)
-		}
-		checkArgs(tt.name, tt.args+`<sh><-c><cat >"$1" && chmod "$2" "$1"><sh><`+dst+"><640>")
-		info, err := os.Stat(dst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, err := os.ReadFile(dst); err != nil || string(got) != tt.content || info.Mode() != 0o640 {
-			t.Errorf("%s: expected %q with mode 640, got %q with %v, %v", tt.name, tt.content, got, info.Mode(), err)
-		}
-	}
-	missing := filepath.Join(dir, "missing", "file")
-	if err := b.CopyFile(ctx, "vm", strings.NewReader("x"), missing, 0o600); err == nil || !strings.Contains(err.Error(), missing) {
-		t.Errorf("Expected an error with the message of the command, got %v", err)
-	}
 }
 
 // Without input, docker must get one that is not empty and that ends after docker.
@@ -373,13 +349,14 @@ func TestExecInput_Open(t *testing.T) {
 			defer cancel()
 			if tt.stop {
 				go func() {
-					wait("\n")
-					cancel()
+					if wait("\n") == "\n" {
+						cancel()
+					}
 				}()
 			}
 			result, err := b.Exec(ctx, "vm", []string{"true"}, nil)
-			if tt.stop && err == nil {
-				t.Error("Expected an error")
+			if tt.stop && !errors.Is(err, context.Canceled) {
+				t.Errorf("Expected the test to stop docker after the line break, got %v", err)
 			}
 			if !tt.stop && (err != nil || result.Stdout != "\n") {
 				t.Errorf("Expected an input with a line break that has not ended, got %+v, %v", result, err)
@@ -432,6 +409,14 @@ func TestNullScript(t *testing.T) {
 			t.Errorf("%s: expected exit 3 and stdout %q, got %v, %q and stderr %q", tt.name, tt.stdout, err, stdout.String(), stderr.String())
 		}
 	}
+}
+
+func TestLongErrors(t *testing.T) {
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckLongErrors(t, b, "docker")
 }
 
 func TestOutputLimits(t *testing.T) {
@@ -494,7 +479,7 @@ func TestList(t *testing.T) {
 		{"no time", `{"id":"0a","names":"n","mark":"","created":""}` + "\n", nil},
 		{"no ID", `{"id":"","names":"n","mark":"","created":"2026-12-23 14:05:06 +0530 IST"}` + "\n", nil},
 	} {
-		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >'" + dir + "/args'\ncat <<'EOF'\n" + tt.output + "EOF\n"
+		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >" + shell.Join(filepath.Join(dir, "args")) + "\ncat <<'EOF'\n" + tt.output + "EOF\n"
 		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -506,11 +491,11 @@ func TestList(t *testing.T) {
 	}
 	args, err := os.ReadFile(filepath.Join(dir, "args"))
 	const reason = "permission denied while trying to connect to the Docker daemon socket"
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho '"+reason+"' >&2\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n{ head -c 100000 /dev/zero | tr '\\0' x; echo '"+reason+"'; } >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.List(t.Context()); err == nil || !strings.Contains(err.Error(), reason) {
-		t.Errorf("Expected the reason in the error, got %v", err)
+	if _, err := b.List(t.Context()); err == nil || !strings.HasSuffix(err.Error(), reason) || len(err.Error()) > 2500 {
+		t.Errorf("Expected a short error with the reason, got %v", err)
 	}
 	if want := "-H\nssh://pi@pi1\nps\n--all\n--no-trunc\n--format\n" + listFormat + "\n"; err != nil || string(args) != want {
 		t.Errorf("Expected the arguments %q, got %q and %v", want, args, err)

@@ -2,7 +2,6 @@
 package lxd
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -93,7 +92,7 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	if err != nil {
 		b.log.Warn().Err(err).Msg("Failed to get the version of LXD")
 	}
-	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("LXD initialized")
+	b.log.Info().Str("version", cli.Printable(output)).Msg("LXD initialized")
 	return nil
 }
 
@@ -173,7 +172,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	cmd := b.lxcCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to delete instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to delete instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -182,7 +181,7 @@ func (b *Backend) Start(ctx context.Context, id string) error {
 	cmd := b.lxcCmd(ctx, "start", b.instanceName(id))
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to start instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to start instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -196,7 +195,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 	cmd := b.lxcCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to stop instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to stop instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -253,21 +252,4 @@ func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.R
 		return nil, fmt.Errorf("failed to get console log: %w", err)
 	}
 	return logs, nil
-}
-
-func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
-	content, err := io.ReadAll(src)
-	if err != nil {
-		return fmt.Errorf("failed to read source: %w", err)
-	}
-
-	args := []string{"exec", b.instanceName(id), "--", "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
-	cmd := b.lxcCmd(ctx, args...)
-	cmd.Stdin = bytes.NewReader(content)
-
-	output, err := cli.CombinedOutput(ctx, cmd)
-	if err != nil {
-		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
-	}
-	return nil
 }

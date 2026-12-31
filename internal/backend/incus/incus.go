@@ -2,7 +2,6 @@
 package incus
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
@@ -105,7 +103,7 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	if err != nil {
 		b.log.Warn().Err(err).Msg("Failed to get the version of Incus")
 	}
-	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("Incus initialized")
+	b.log.Info().Str("version", cli.Printable(output)).Msg("Incus initialized")
 	return nil
 }
 
@@ -241,7 +239,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	cmd := b.incusCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to delete instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to delete instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -250,7 +248,7 @@ func (b *Backend) Start(ctx context.Context, id string) error {
 	cmd := b.incusCmd(ctx, "start", b.instanceName(id))
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to start instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to start instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -264,7 +262,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 	cmd := b.incusCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to stop instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to stop instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -322,22 +320,4 @@ func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.R
 		return nil, fmt.Errorf("failed to get console log: %w", err)
 	}
 	return logs, nil
-}
-
-func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
-	content, err := io.ReadAll(src)
-	if err != nil {
-		return fmt.Errorf("failed to read source: %w", err)
-	}
-
-	// Write content via exec
-	args := []string{"exec", b.instanceName(id), "--", "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
-	cmd := b.incusCmd(ctx, args...)
-	cmd.Stdin = bytes.NewReader(content)
-
-	output, err := cli.CombinedOutput(ctx, cmd)
-	if err != nil {
-		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
-	}
-	return nil
 }

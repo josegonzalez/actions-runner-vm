@@ -42,9 +42,9 @@ func TestStartScript_PoolVariables(t *testing.T) {
 			st := newStartTest(t, provider)
 			st.env = []string{"PATH=/usr/bin:/bin", "X=1", "Y=1", "Z=1"}
 			st.variables = jobVariables(config.InstanceConfig{Env: env, JobStartedHook: "/host/a"})
-			writeFile(t, filepath.Join(st.dir, "environment"), "Y=2\nZ=2\nPATH=/opt/file\nACTIONS_RUNNER_HOOK_JOB_STARTED=/x\n")
+			writeFile(t, filepath.Join(st.dir, "environment"), "Y=2\nZ=2\nPath=/opt/other\nPATH=/opt/file\nACTIONS_RUNNER_HOOK_JOB_STARTED=/x\n")
 			vars, log := st.run(t)
-			want := map[string]string{"X": "1", "Y": "2", "ACTIONS_RUNNER_HOOK_JOB_STARTED": startedHookPath}
+			want := map[string]string{"X": "1", "Y": "2", "Path": "/opt/other", "ACTIONS_RUNNER_HOOK_JOB_STARTED": startedHookPath}
 			for name, value := range env {
 				want[name] = value
 			}
