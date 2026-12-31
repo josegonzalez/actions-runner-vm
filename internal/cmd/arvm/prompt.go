@@ -43,9 +43,12 @@ func (p prompt) approve(summary, hint string) (bool, error) {
 	return true, nil
 }
 
-// confirm asks a question. Only y and yes count as a yes.
+// confirm asks a question. Only y and yes count as a yes, and only if the question could be
+// shown.
 func confirm(in io.Reader, out io.Writer, question string) bool {
-	fmt.Fprintf(out, "\n%s [y/N] ", question)
+	if _, err := fmt.Fprintf(out, "\n%s [y/N] ", question); err != nil {
+		return false
+	}
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil {
 		// Without a line break, the answer was not confirmed

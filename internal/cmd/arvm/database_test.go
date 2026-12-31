@@ -557,6 +557,16 @@ func TestDatabaseRestore_OutputFails(t *testing.T) {
 	}
 }
 
+// An answer does not count if its question could not be shown.
+func TestConfirm_QuestionFails(t *testing.T) {
+	if confirm(strings.NewReader("yes\n"), &fullDisk{}, "Delete it?") {
+		t.Error("Expected no confirmation without a question")
+	}
+	if !confirm(strings.NewReader("yes\n"), io.Discard, "Delete it?") {
+		t.Error("Expected a confirmation")
+	}
+}
+
 // closedPipe waits after the first write until the other end of the pipe is closed.
 type closedPipe struct{ first bool }
 
@@ -576,9 +586,9 @@ func TestDatabaseRestore_ClosedPipe(t *testing.T) {
 		rootCmd.SetOut(&closedPipe{})
 		rootCmd.SetArgs([]string{"database", "restore", "--yes", "--config", config, os.Getenv("ARVM_TEST_BACKUP")})
 		if Execute() != nil {
-			os.Exit(1)
+			t.Fail()
 		}
-		os.Exit(0)
+		return // TestMain then deletes the temporary home
 	}
 
 	dt := newDatabaseTest(t)
