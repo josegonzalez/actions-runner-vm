@@ -127,7 +127,7 @@ global:
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `fatal`, in lowercase. `warning` is the same as `warn`. |
 | `data_dir` | [Depends on the file](#data-directory) | Where arvm keeps its state, [downloaded runners](backends.md#downloads-of-the-runner) and [actions](#actions-on-the-host). |
 | `max_concurrent_runners` | `50` | Maximum runners across all pools, of GitHub and [Gitea](gitea.md#the-shared-limit) together. Jobs above the limit wait on GitHub or Gitea. |
-| `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](backends.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
+| `dispatch_concurrency` | `50` | How many runners are provisioned at once. Lower it if many instances booting together overload the host. Runners that wait for a [base](orbstack.md#cloning-runners-from-a-base) to be built count too, so a low value can delay other pools. |
 | `fast_refill` | `true` | Create a missing runner [as soon as another one is deleted](#replacing-runners), instead of up to 10 seconds later. |
 | `runner_version` | Pinned per release | The [Actions runner](https://github.com/actions/runner/releases) version to install, such as `2.339.1`. GitHub stops sending jobs to [versions that are too old](#old-runner-versions), so prefer updating arvm over pinning this for long. A runner in the image is only used if it [has this version](backends.md#images-that-contain-the-runner). |
 | `job_log_details` | `false` | Show the pool and the image of a runner in the [log of its job](#details-in-the-log-of-a-job) on GitHub. |
@@ -333,7 +333,7 @@ backends:
 | `remote` | Local host | Where to connect to. An Incus or LXD remote, or a Docker host such as `ssh://pi@pi1`. |
 | `project` | None | Incus or LXD project. |
 | `settings` | None | Options that depend on the type. See [Backends](backends.md). |
-| `clone.enabled` | `false` | Clone runners from a prepared base, so that they start faster. Only for `orbstack`. See [Cloning runners from a base](backends.md#cloning-runners-from-a-base). |
+| `clone.enabled` | `false` | Clone runners from a prepared base, so that they start faster. Only for `orbstack`. See [Cloning runners from a base](orbstack.md#cloning-runners-from-a-base). |
 | `clone.base_max_age` | `7d` | Age after which a base is rebuilt, such as `12h` or `7d`. |
 
 ## Pools
@@ -372,10 +372,10 @@ pools:
 | `instance.disk_gb` | Backend default | Disk size in GB. Docker ignores it. See [Resource limits](backends.md#resource-limits). |
 | `instance.disk_mb_per_second` | No limit | Most data that a runner reads or writes on its disk, in MB per second. For the Incus types, LXD and Firecracker. With `incus-container`, not with a `zfs` storage pool. See [Disk and network speed](backends.md#disk-and-network-speed). |
 | `instance.network_mbit_per_second` | No limit | Most data that a runner sends or receives, in Mbit per second, at most `34000`. For the Incus types, LXD and Firecracker. See [Disk and network speed](backends.md#disk-and-network-speed). |
-| `instance.network` | Backend default | Network that the runners use, which must exist on the backend's host. For the Incus types, LXD and Docker. It must not start with `-` or contain `:`. See [Networks and profiles](backends.md#networks-and-profiles) and [Docker's networks](nested-containers.md#network-and-limits-of-docker-containers). |
+| `instance.network` | Backend default | Network that the runners use, which must exist on the backend's host. For the Incus types, LXD and Docker. It must not start with `-` or contain `:`. See [Networks and profiles](backends.md#networks-and-profiles) and [Docker's networks](docker.md#network-and-limits-of-docker-containers). |
 | `instance.profiles` | `default` | Profiles that the runners get instead of the default one, for the Incus types and LXD. Later ones win. They must not be empty, start with `-`, contain `:` or be listed twice. A profile can remove the isolation of the runners, and arvm does not check that. See [Networks and profiles](backends.md#networks-and-profiles). |
-| `instance.pids_limit` | No limit | Most processes and threads in a runner's container. Only for Docker with Sysbox. See [Network and limits of Docker containers](nested-containers.md#network-and-limits-of-docker-containers). |
-| `instance.shm_mb` | `64` | Size of `/dev/shm` in MB. Only for Docker with Sysbox. See [Network and limits of Docker containers](nested-containers.md#network-and-limits-of-docker-containers). |
+| `instance.pids_limit` | No limit | Most processes and threads in a runner's container. Only for Docker with Sysbox. See [Network and limits of Docker containers](docker.md#network-and-limits-of-docker-containers). |
+| `instance.shm_mb` | `64` | Size of `/dev/shm` in MB. Only for Docker with Sysbox. See [Network and limits of Docker containers](docker.md#network-and-limits-of-docker-containers). |
 | `instance.user_data` | None | Path of a cloud-init file that sets up each runner, or the base it is cloned from. The image must contain cloud-init. Docker ignores it. See [Installing packages with cloud-init](backends.md#installing-packages-with-cloud-init). |
 | `instance.setup_script` | None | Path of a script that prepares container images and tools. arvm runs it as root in each runner, or in the base it is cloned from, after Docker and the runner are installed. Every job can read what it writes. See [Preparing images and tools](backends.md#preparing-images-and-tools). |
 | `instance.user` | `runner` | User that runs jobs, with `sudo` and access to Docker. arvm creates it if needed. With `root`, jobs run as root. At most 32 lowercase letters, digits, `_` and `-`, starting with a letter or `_`. See [The user that runs jobs](backends.md#the-user-that-runs-jobs). |
@@ -422,7 +422,7 @@ The hooks are for GitHub's runner. arvm refuses to start if a pool for Gitea has
 - **No protection:** the hook before the job runs before its steps, but later steps can change the other hook and everything else in the instance. Hooks are a convenience, and not a check that jobs of strangers cannot avoid.
 - **The files** must be regular ones of at most 1 MiB with Unix line endings. arvm refuses to start if it cannot use one, and reads them again for each runner. Only root and the user that runs arvm should be able to write to them and their directories.
 
-A change to `env` or to the path of a hook needs a restart, and no new [base](backends.md#cloning-runners-from-a-base). Runners that wait for a job keep the old variables and hooks until they are replaced. To replace one at once, delete it with [`arvmctl runner delete`](command-reference.md#runners), which also stops a job that it got meanwhile.
+A change to `env` or to the path of a hook needs a restart, and no new [base](orbstack.md#cloning-runners-from-a-base). Runners that wait for a job keep the old variables and hooks until they are replaced. To replace one at once, delete it with [`arvmctl runner delete`](command-reference.md#runners), which also stops a job that it got meanwhile.
 
 ### Estimated costs
 

@@ -30,7 +30,7 @@ Managing tokens needs a token with the `admin` scope in every mode, including `n
 
 ### Jobs on a Mac
 
-**On a Mac, listening on `localhost` does not keep jobs out.** Programs that run containers and machines there, such as Orbstack, can pass on connections to servers that only listen on the Mac's `localhost`. So on a Mac, the default mode is `required`, unless all backends are of the type `orbstack` with [network isolation](backends.md#isolated-machines), which is on by default. Machines with it cannot connect to the API.
+**On a Mac, listening on `localhost` does not keep jobs out.** Programs that run containers and machines there, such as Orbstack, can pass on connections to servers that only listen on the Mac's `localhost`. So on a Mac, the default mode is `required`, unless all backends are of the type `orbstack` with [network isolation](orbstack.md#isolated-machines), which is on by default. Machines with it cannot connect to the API.
 
 This concerns these backends:
 
@@ -452,7 +452,7 @@ A failed runner stays listed for about five minutes, but its instance is deleted
 curl "http://localhost:8443/api/v1/runners?state=failed"
 ```
 
-The reason is in each runner's `error_message`, which only has a part of a long output. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone. If a tool on arvm's host failed, such as `docker` or `incus`, both only have [the end of its output](backends.md).
+The reason is in each runner's `error_message`, which only has a part of a long output. Its [logs](#runner-logs) have the output of the setup and the console log, which are saved before the instance is deleted. They stay available after the runner is gone. If a tool such as `docker` or `incus` failed to create the instance, both only have [the end of its output](backends.md).
 
 While a runner still has its instance, you can look into it with [`arvm shell`](command-reference.md#open-a-shell-in-a-runner) on the host of the server. The API cannot do that.
 
@@ -703,9 +703,9 @@ Counters and histograms start at 0 when arvm starts:
 | `arvm_jobs_completed_total` | Counter | `pool`, `result` | Jobs that completed on a runner. |
 | `arvm_job_wait_seconds` | Histogram | `pool` | How long a job waited until a runner got it, whatever the reason. GitHub and Gitea are measured [differently](#how-the-wait-of-a-job-is-measured). |
 | `arvm_job_duration_seconds` | Histogram | `pool` | Time from when a runner got a job until the job completed. |
-| `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Includes waiting for a [base](backends.md#cloning-runners-from-a-base) to be built. Only includes runners that connected to GitHub or got a job, but not the time until then. Runners that are kept without a clear answer from GitHub are included too. |
+| `arvm_runner_provisioning_duration_seconds` | Histogram | `pool`, `backend` | Time to create an instance and start a runner in it, without waiting for other runners to be provisioned. Includes waiting for a [base](orbstack.md#cloning-runners-from-a-base) to be built. Only includes runners that connected to GitHub or got a job, but not the time until then. Runners that are kept without a clear answer from GitHub are included too. |
 | `arvm_runner_provisioning_failures_total` | Counter | `pool`, `backend` | Runners that could not be provisioned, or that did not connect to GitHub. |
-| `arvm_base_builds_total` | Counter | `backend`, `result` | Builds of [bases](backends.md#cloning-runners-from-a-base) that runners are cloned from, including those in the background. `backend` is that of the runner that started the build. Only exists for backends with cloning. |
+| `arvm_base_builds_total` | Counter | `backend`, `result` | Builds of [bases](orbstack.md#cloning-runners-from-a-base) that runners are cloned from, including those in the background. `backend` is that of the runner that started the build. Only exists for backends with cloning. |
 | `arvm_api_requests_total` | Counter | `method`, `path`, `code` | Requests to this API and the [dashboard](dashboard.md) that ended. |
 | `arvm_api_request_duration_seconds` | Histogram | `method`, `path` | Time to answer requests to this API and the dashboard. Requests that follow logs are left out, since they take as long as the client wants. |
 | `arvm_github_requests_total` | Counter | `endpoint`, `method`, `code` | HTTP requests sent to GitHub, including retries. |

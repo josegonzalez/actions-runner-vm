@@ -5,9 +5,13 @@ docs:
   - gitea.md
   - workflows.md
   - backends.md
+  - orbstack.md
+  - incus.md
+  - lxd.md
+  - docker.md
+  - firecracker.md
   - multiple-hosts.md
   - nested-containers.md
-  - firecracker.md
   - systemd.md
   - notifications.md
   - http-api.md
