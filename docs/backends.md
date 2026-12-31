@@ -2,6 +2,8 @@
 
 A backend creates the VMs and containers that runners run in. arvm drives each one through its command line tool, which must be installed on the machine that runs arvm.
 
+If this tool fails, for example when it creates an instance, arvm's error has at most the last 2 KiB of the tool's output. If the tool printed a lot, its first messages can be missing there.
+
 ## Choosing a backend
 
 The main question is how far apart jobs must be kept. Containers start faster and use less memory, but share the host's kernel, so a kernel exploit in a job can reach the host. VMs have their own kernel. Prefer one for code you do not trust, such as pull requests from forks. See [Public repositories](workflows.md#public-repositories) for what else to set.
