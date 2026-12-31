@@ -51,7 +51,8 @@ var databaseRestoreCmd = &cobra.Command{
 
 The current database is kept as a file next to it, whose name has
 "before-restore" and the time. If the command fails, the current database stays
-in place, unless the error says that the database was restored.
+in place, unless the error says that the database was restored, or where the
+files of the current database are now.
 
 API tokens are those of the backup afterwards: a token that was revoked since
 then works again. Check them before you start the server. arvm does not know
