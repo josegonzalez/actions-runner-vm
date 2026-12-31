@@ -3,6 +3,9 @@ package config
 import (
 	"fmt"
 	"maps"
+	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -141,5 +144,70 @@ func TestInstanceHooks_Provider(t *testing.T) {
 	}
 	if err := (PoolConfig{Provider: ProviderGitea, Instance: InstanceConfig{Env: map[string]string{"A": "1"}}}).validateEnv(); err != nil {
 		t.Errorf("Expected variables to work with Gitea, got %v", err)
+	}
+}
+
+// bash itself shows which names BashNames needs. Its program has all of them as text.
+func TestBashNames(t *testing.T) {
+	// The one in the PATH can be a script that starts it
+	find := exec.Command("bash", "-c", `printf %s "$BASH"`)
+	find.Env = []string{"PATH=" + os.Getenv("PATH")}
+	path, err := find.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bash := string(path)
+	program, err := os.ReadFile(bash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const value = "007"                 // A number, since bash ends at some names with another value
+	names := map[string]bool{"_": true} // The search needs two characters
+	env := []string{"_=" + value}
+	for _, word := range regexp.MustCompile(`[A-Z_][A-Z0-9_]+`).FindAllString(string(program), -1) {
+		// UID can be stored as the end of EUID only
+		for ; len(word) > 1; word = strings.TrimLeft(word[1:], "0123456789") {
+			// The first is a file to run, and with the other one, bash ends at an error
+			if !names[word] && word != "BASH_ENV" && word != "POSIXLY_CORRECT" {
+				names[word] = true
+				env = append(env, word+"="+value)
+			}
+		}
+	}
+	changed := map[string]bool{}
+	// As the runner's own script gets them, and as arvm's scripts set them
+	for script, args := range map[string][]string{"exec /usr/bin/env -0": nil, `export "$@" 2>/dev/null; exec /usr/bin/env -0`: env} {
+		cmd := exec.Command(bash, append([]string{"-c", script, "bash"}, args...)...)
+		cmd.Env = []string{}
+		if args == nil {
+			cmd.Env = env
+		}
+		output, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := map[string]bool{}
+		for entry := range strings.SplitSeq(string(output), "\x00") {
+			kept[entry] = true
+		}
+		for name := range names {
+			if !kept[name+"="+value] {
+				changed[name] = true
+			}
+		}
+	}
+	// Only a shell without a terminal, or one of root, removes the prompts
+	for _, name := range []string{"PS1", "PS2", "PS4"} {
+		delete(changed, name)
+	}
+	for _, name := range []string{"FUNCNAME", "IFS", "SECONDS", "UID"} {
+		if !changed[name] {
+			t.Errorf("Expected bash to change %s", name)
+		}
+	}
+	for name := range changed {
+		if reservedEnv(name) == "" {
+			t.Errorf("Expected %s to be refused, since bash changes it", name)
+		}
 	}
 }

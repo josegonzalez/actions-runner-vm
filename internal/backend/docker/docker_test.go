@@ -349,13 +349,14 @@ func TestExecInput_Open(t *testing.T) {
 			defer cancel()
 			if tt.stop {
 				go func() {
-					wait("\n")
-					cancel()
+					if wait("\n") == "\n" {
+						cancel()
+					}
 				}()
 			}
 			result, err := b.Exec(ctx, "vm", []string{"true"}, nil)
-			if tt.stop && err == nil {
-				t.Error("Expected an error")
+			if tt.stop && !errors.Is(err, context.Canceled) {
+				t.Errorf("Expected the test to stop docker after the line break, got %v", err)
 			}
 			if !tt.stop && (err != nil || result.Stdout != "\n") {
 				t.Errorf("Expected an input with a line break that has not ended, got %+v, %v", result, err)

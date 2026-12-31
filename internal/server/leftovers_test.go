@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/josegonzalez/actions-runner-vm/internal/backend"
 	"github.com/josegonzalez/actions-runner-vm/internal/logging"
 	"github.com/josegonzalez/actions-runner-vm/internal/store"
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
@@ -43,6 +44,7 @@ func TestWarnLeftovers(t *testing.T) {
 		setUp func(t *testing.T, srv *Server, b *listedBackend, backends map[string]types.Backend)
 		warns bool
 		fails string // Backend with a warning about a failed search
+		stops bool   // Whether the server stops during the first list
 		lists int
 	}{
 		{name: "found", warns: true, lists: 2},
@@ -69,6 +71,9 @@ func TestWarnLeftovers(t *testing.T) {
 		{name: "another backend fails", warns: true, fails: "other", lists: 2, setUp: func(t *testing.T, srv *Server, _ *listedBackend, backends map[string]types.Backend) {
 			backends["other"] = &listedBackend{err: errors.New("no answer")}
 		}},
+		{name: "server stops", stops: true, lists: 1, setUp: func(t *testing.T, srv *Server, b *listedBackend, _ map[string]types.Backend) {
+			b.err = errors.New("no answer")
+		}},
 		{name: "no ID", setUp: func(t *testing.T, srv *Server, _ *listedBackend, _ map[string]types.Backend) { srv.serverID = "" }},
 		{name: "no search", setUp: func(t *testing.T, srv *Server, _ *listedBackend, _ map[string]types.Backend) {
 			srv.leftoverBackends = nil
@@ -87,7 +92,13 @@ func TestWarnLeftovers(t *testing.T) {
 				tt.setUp(t, srv, b, backends)
 			}
 
-			srv.warnLeftovers(t.Context())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tt.stops {
+				b.onList = func(int) { cancel() }
+			}
+
+			srv.warnLeftovers(ctx)
 			if b.lists != tt.lists {
 				t.Errorf("Expected %d lists, got %d", tt.lists, b.lists)
 			}
@@ -110,6 +121,20 @@ func TestWarnLeftovers(t *testing.T) {
 				t.Errorf("Expected %d warnings, got %s", want, log.String())
 			}
 		})
+	}
+}
+
+func TestWarnLeftovers_DatabaseFails(t *testing.T) {
+	srv := newTestServer(t, "")
+	var log bytes.Buffer
+	srv.log = logging.NewWithOutput("warn", &log)
+	srv.leftoverBackends = func() map[string]types.Backend { return nil }
+	if err := srv.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv.warnLeftovers(t.Context())
+	if strings.Count(log.String(), "\n") != 1 || !strings.Contains(log.String(), "database is closed") {
+		t.Errorf("Expected one warning with the reason, got %s", log.String())
 	}
 }
 
@@ -144,7 +169,7 @@ func TestRun_LooksForLeftovers(t *testing.T) {
 	}
 }
 
-// New searches all backends that work.
+// New searches all backends that work, and no others.
 func TestWorkingBackends(t *testing.T) {
 	valid := newTestServer(t, "")
 	valid.shutdown()
@@ -155,5 +180,12 @@ func TestWorkingBackends(t *testing.T) {
 	defer srv.shutdown()
 	if backends := srv.leftoverBackends(); len(backends) != 1 || backends["d1"] == nil {
 		t.Errorf("Expected the backend d1, got %v", backends)
+	}
+	t.Setenv("PATH", t.TempDir()) // Without docker, the backend cannot be used
+	if err := srv.backends.(*backend.Coordinator).Initialize(t.Context()); err == nil {
+		t.Fatal("Expected no backend to work")
+	}
+	if backends := srv.leftoverBackends(); len(backends) != 0 {
+		t.Errorf("Expected no backend, got %v", backends)
 	}
 }
