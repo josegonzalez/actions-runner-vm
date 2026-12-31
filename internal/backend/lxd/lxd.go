@@ -92,7 +92,7 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	if err != nil {
 		b.log.Warn().Err(err).Msg("Failed to get the version of LXD")
 	}
-	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("LXD initialized")
+	b.log.Info().Str("version", cli.Printable(output)).Msg("LXD initialized")
 	return nil
 }
 

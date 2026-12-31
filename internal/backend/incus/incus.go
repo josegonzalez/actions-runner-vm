@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
@@ -104,7 +103,7 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	if err != nil {
 		b.log.Warn().Err(err).Msg("Failed to get the version of Incus")
 	}
-	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("Incus initialized")
+	b.log.Info().Str("version", cli.Printable(output)).Msg("Incus initialized")
 	return nil
 }
 

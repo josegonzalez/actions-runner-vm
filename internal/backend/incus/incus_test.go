@@ -268,7 +268,7 @@ func TestInitialize(t *testing.T) {
 	const script = `#!/bin/sh
 echo "$*" >>"$(dirname "$0")/calls"
 case "$*" in
-  *version*) echo "Server version: unreachable"; exit "$VERSION" ;;
+  *version*) head -c 100000 /dev/zero | tr '\0' x; echo "Server version: unreachable"; exit "$VERSION" ;;
   *project\ show*) [ "$PROJECT" = 0 ] || echo "Error: Project not found" >&2; exit "$PROJECT" ;;
   *) echo secret-name; [ "$LIST" = 0 ] || echo "Error: connection refused" >&2; exit "$LIST" ;;
 esac
@@ -309,6 +309,9 @@ esac
 			}
 			if got, err := os.ReadFile(calls); err != nil || string(got) != tt.calls {
 				t.Errorf("Expected %q, got %q, %v", tt.calls, got, err)
+			}
+			if log.Len() > 5000 {
+				t.Errorf("Expected a short log, got %d bytes", log.Len())
 			}
 			if strings.Contains(log.String(), "secret-name") || strings.Contains(fmt.Sprint(err), "secret-name") {
 				t.Errorf("Expected the names of instances to stay out of the log and the error, got %s, %v", log.String(), err)

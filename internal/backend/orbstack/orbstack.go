@@ -126,7 +126,7 @@ func (b *Backend) Initialize(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("orb CLI not available: %w", err)
 	}
-	b.log.Info().Str("version", strings.TrimSpace(string(output))).Msg("Orbstack initialized")
+	b.log.Info().Str("version", cli.Printable(output)).Msg("Orbstack initialized")
 	return nil
 }
 
