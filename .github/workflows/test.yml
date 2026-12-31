@@ -38,3 +38,23 @@ jobs:
 
       - name: Vet integration tests
         run: go vet -tags integration ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install golangci-lint
+        run: |
+          docker build -q -t golangci-lint .github/golangci-lint
+          mkdir "$RUNNER_TEMP/bin"
+          docker cp "$(docker create golangci-lint):/usr/bin/golangci-lint" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
+      - name: Lint
+        run: make lint

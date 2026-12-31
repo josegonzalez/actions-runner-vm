@@ -4,12 +4,13 @@ This page is for people who change arvm itself. You need Go 1.27.5 or later and 
 
 ## Build and test
 
-Run these before you open a pull request. CI runs the same tests and `go vet`:
+Run these before you open a pull request. CI runs the same tests and checks:
 
 ```bash
 make build
 make test
 make vet
+make lint
 ```
 
 Unit tests use fakes for GitHub, Gitea and the backends, so they need no credentials and create no instances.
@@ -23,9 +24,15 @@ Unit tests use fakes for GitHub, Gitea and the backends, so they need no credent
 | `make test-integration` | Run the [integration tests](#integration-tests). |
 | `make fmt` | Format the code. |
 | `make vet` | Run `go vet`. |
-| `make lint` | Run [golangci-lint](https://golangci-lint.run/), which must be installed. |
+| `make lint` | Run the [linter](#linter), which must be installed. |
 | `make generate` | Update the [configuration schema](#configuration-schema). |
 | `make clean` | Delete build output. |
+
+## Linter
+
+`make lint` runs [golangci-lint](https://golangci-lint.run/) and shows all findings. It checks the code for Linux, with the integration tests, as CI does. [Install](https://golangci-lint.run/docs/welcome/install/local/) the version named in `.github/golangci-lint/Dockerfile`, since others can have other findings. Dependabot updates that file, and CI takes the linter from its image.
+
+An ignored error is a finding, except where `.golangci.yml` says why it does not matter. Return or log it if it can hide a failure, for example when a file is written. Otherwise assign it to `_`, and say why if the code does not show it.
 
 ## Integration tests
 

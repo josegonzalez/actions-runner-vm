@@ -53,7 +53,17 @@ func integrationBackend(t *testing.T) *Backend {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dataDir) })
+	t.Cleanup(func() {
+		// An instance that could not be deleted can still run, and needs its files
+		left, err := os.ReadDir(filepath.Join(dataDir, "instances"))
+		if err != nil && !os.IsNotExist(err) || len(left) > 0 {
+			t.Errorf("Kept %s, since it can still have instances: %v, %v", dataDir, left, err)
+			return
+		}
+		if err := os.RemoveAll(dataDir); err != nil {
+			t.Errorf("Failed to delete %s: %v", dataDir, err)
+		}
+	})
 
 	settings := map[string]string{"kernel": kernel, "data_dir": dataDir}
 	if binary := os.Getenv("ARVM_FC_BINARY"); binary != "" {
@@ -86,8 +96,12 @@ func keepConsoleLog(t *testing.T, b *Backend, name string) {
 		return
 	}
 	if dir := os.Getenv("ARVM_FC_LOG_DIR"); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err == nil {
-			os.WriteFile(filepath.Join(dir, name+".console.log"), data, 0o644)
+		err := os.MkdirAll(dir, 0o755)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, name+".console.log"), data, 0o644)
+		}
+		if err != nil {
+			t.Logf("Failed to keep the console log of %s: %v", name, err)
 		}
 	}
 	tail := data
@@ -160,7 +174,7 @@ func TestIntegrationSpeed(t *testing.T) {
 	const name = "arvm-it-speed"
 	t.Cleanup(func() {
 		keepConsoleLog(t, b, name)
-		b.Delete(context.Background(), name, true)
+		backendtest.Delete(t, b, name)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -222,7 +236,7 @@ func TestIntegrationConcurrentCreate(t *testing.T) {
 		name := name
 		t.Cleanup(func() {
 			keepConsoleLog(t, b, name)
-			b.Delete(context.Background(), name, true)
+			backendtest.Delete(t, b, name)
 		})
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -231,10 +245,14 @@ func TestIntegrationConcurrentCreate(t *testing.T) {
 			errs <- err
 		}()
 	}
+	// Deleting the instances must not start while another one is still being created
 	for range names {
 		if err := <-errs; err != nil {
-			t.Fatalf("Create: %v", err)
+			t.Errorf("Create: %v", err)
 		}
+	}
+	if t.Failed() {
+		return
 	}
 
 	seen := map[string]string{}
@@ -285,9 +303,11 @@ func TestIntegrationDeleteUnmounts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer file.Close()
+			defer func() { _ = file.Close() }()
 			if !busy {
-				file.Close()
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			if err := b.Delete(context.Background(), "vm", true); err != nil {

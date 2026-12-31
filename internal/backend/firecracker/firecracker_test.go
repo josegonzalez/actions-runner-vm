@@ -223,6 +223,47 @@ esac`,
 	}
 }
 
+// What a conversion cannot delete can be several GB, so the log names it.
+func TestConvertImageReportsLeftovers(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can delete everything")
+	}
+	for name, tc := range map[string]struct {
+		mkfs string // Gets the path of the image as its last argument
+		want []string
+	}{
+		"nothing": {`exit 1`, nil},
+		"missing": {`rm "$image"; exit 1`, nil},
+		"both":    {`chmod 500 "$(dirname "$image")"; exit 1`, []string{"extract-", "image.ext4.tmp"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := backendtest.StandIn(t, map[string]string{
+				"docker":    `case "$1" in create) echo c1d2 ;; export) tar -cf - -C "$dir/content" . ;; esac`,
+				"mkfs.ext4": `for image; do :; done; ` + tc.mkfs,
+			})
+			if err := os.Mkdir(filepath.Join(dir, "content"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			b := newTestBackend(t)
+			var log bytes.Buffer
+			b.log = logging.NewWithOutput("warn", &log)
+			t.Cleanup(func() { _ = os.Chmod(b.imagesDir(), 0o700) })
+
+			if err := b.convertImage(context.Background(), "image", filepath.Join(b.imagesDir(), "image.ext4")); err == nil {
+				t.Error("Expected an error")
+			}
+			if got := strings.Count(log.String(), "Failed to delete"); got != len(tc.want) {
+				t.Errorf("Expected %d warnings, got %q", len(tc.want), log.String())
+			}
+			for _, path := range tc.want {
+				if !strings.Contains(log.String(), filepath.Join(b.imagesDir(), path)) {
+					t.Errorf("Expected a warning about %s, got %q", path, log.String())
+				}
+			}
+		})
+	}
+}
+
 func TestIsImagePath(t *testing.T) {
 	for _, image := range []string{"/x/r.ext4", "r.ext4", "/x/rootfs"} {
 		if !isImagePath(image) {
@@ -678,6 +719,133 @@ func TestDeletePartlyRemoved(t *testing.T) {
 	}
 	if _, err := b.Get(context.Background(), "partly"); !errors.Is(err, types.ErrInstanceNotFound) {
 		t.Errorf("Expected ErrInstanceNotFound, got %v", err)
+	}
+}
+
+// fakeVM is the process of a VM that is not real.
+type fakeVM struct {
+	pid     int
+	looks   int   // How often it is still there when someone looks. Below 0 is always
+	killErr error // What sending a signal returns
+	killed  []int // The processes that got a signal
+}
+
+func (f *fakeVM) use(t *testing.T, vmJSON string) {
+	t.Helper()
+	kill, read := sendKill, readCmdline
+	t.Cleanup(func() { sendKill, readCmdline = kill, read })
+	sendKill = func(pid int) error { f.killed = append(f.killed, pid); return f.killErr }
+	readCmdline = func(pid int) ([]byte, error) {
+		if pid != f.pid || f.looks == 0 {
+			return nil, fs.ErrNotExist
+		}
+		f.looks--
+		return []byte("firecracker\x00--config-file\x00" + vmJSON + "\x00"), nil
+	}
+}
+
+// Without its files, nothing could find a VM that still runs.
+func TestDeleteKeepsFilesOfRunningVM(t *testing.T) {
+	calls := backendtest.StandIn(t, map[string]string{"ip": `touch "$dir/called"`})
+	for name, tc := range map[string]struct {
+		killErr error
+		want    string
+	}{
+		"survives":       {nil, "failed to kill the VM's process 4242: it still runs"},
+		"cannot be sent": {syscall.EPERM, "failed to kill the VM's process 4242: operation not permitted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newTestBackend(t)
+			dir := b.instanceDir("vm")
+			writeTestMeta(t, b, "vm", 0)
+			m, err := readMeta(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.PID = 4242
+			vm := &fakeVM{pid: m.PID, looks: -1, killErr: tc.killErr}
+			vm.use(t, filepath.Join(dir, "vm.json"))
+
+			// The saved instance does not have the process yet, as after a failed start
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if err := b.remove(ctx, "vm", m); err == nil || err.Error() != tc.want {
+				t.Errorf("Expected error %q, got %v", tc.want, err)
+			}
+			if err := b.Delete(ctx, "vm", true); err == nil || err.Error() != tc.want {
+				t.Errorf("Expected error %q, got %v", tc.want, err)
+			}
+			if err := b.Stop(ctx, "vm", true); err == nil || err.Error() != tc.want {
+				t.Errorf("Expected error %q, got %v", tc.want, err)
+			}
+			if !slices.Equal(vm.killed, []int{4242, 4242, 4242}) {
+				t.Errorf("Expected SIGKILL each time, got %v", vm.killed)
+			}
+			if _, err := os.Stat(filepath.Join(calls, "called")); err == nil {
+				t.Error("Expected the network device to be kept")
+			}
+
+			vm.looks = 0
+			if err := b.Delete(context.Background(), "vm", true); err != nil {
+				t.Errorf("Expected the next deletion to work, got %v", err)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Expected the files to be gone, got %v", err)
+			}
+			if err := os.Remove(filepath.Join(calls, "called")); err != nil {
+				t.Errorf("Expected the network device to be deleted, got %v", err)
+			}
+		})
+	}
+}
+
+// A process that ends just when the time is over is gone.
+func TestKill_EndsWithContext(t *testing.T) {
+	b := newTestBackend(t)
+	vm := &fakeVM{pid: 4242, looks: 2}
+	vm.use(t, "/vm.json")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := b.kill(ctx, 4242, "/vm.json"); err != nil || !slices.Equal(vm.killed, []int{4242}) {
+		t.Errorf("Expected the process to be gone after one signal, got %v, %v", err, vm.killed)
+	}
+}
+
+// A creation that fails late leaves nothing, also if meta.json is damaged. That file would
+// keep all others from being created.
+func TestCreateFailsWithDamagedMeta(t *testing.T) {
+	b := newTestBackend(t)
+	b.binary = filepath.Join(t.TempDir(), "missing")
+	dir := backendtest.StandIn(t, map[string]string{
+		"cp":        `for target; do :; done; : >"$target"`,
+		"e2fsck":    "exit 0",
+		"resize2fs": "exit 0",
+		"mount":     "exit 0",
+		// What was written into the disk is not in the directory any more
+		"umount": `for mnt; do :; done; mv "$mnt" "$dir/disk" && mkdir "$mnt"`,
+		"ip": `echo "$*" >>"$dir/calls"
+case "$*" in "link set "*) echo "{" >'` + filepath.Join(b.instanceDir("vm"), "meta.json") + `' ;; esac`,
+	})
+	if err := os.WriteFile(b.keyPath()+".pub", []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(t.TempDir(), "image.ext4")
+	if err := os.WriteFile(image, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Create(context.Background(), types.InstanceSpec{Name: "vm", Image: image, DiskGB: 1}); err == nil || !strings.Contains(err.Error(), "failed to start firecracker") {
+		t.Fatalf("Expected the error of the start, got %v", err)
+	}
+	if _, err := os.Stat(b.instanceDir("vm")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Expected the files to be gone, got %v", err)
+	}
+	m, err := b.allocate("next", "")
+	if err != nil || m.Index != 0 {
+		t.Fatalf("Expected the next instance to get the first subnet, got %+v, %v", m, err)
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if err != nil || !strings.HasSuffix(string(calls), "link set "+m.Tap+" up\nlink del "+m.Tap+"\n") {
+		t.Errorf("Expected the network device to be deleted, got %q, %v", calls, err)
 	}
 }
 

@@ -497,7 +497,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		text.Write(buf[:n])
 	}
-	go io.Copy(io.Discard, logs)
+	go func() { _, _ = io.Copy(io.Discard, logs) }()
 	if !strings.Contains(text.String(), "[setup] installed\n") {
 		t.Errorf("Expected the output of the setup, got %q", text.String())
 	}

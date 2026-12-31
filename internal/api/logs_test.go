@@ -52,8 +52,8 @@ func serve(t *testing.T, srv *Server) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go srv.server.Serve(listener)
-	t.Cleanup(func() { srv.server.Close() })
+	go func() { _ = srv.server.Serve(listener) }()
+	t.Cleanup(func() { _ = srv.server.Close() })
 	return "http://" + listener.Addr().String()
 }
 

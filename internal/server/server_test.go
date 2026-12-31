@@ -38,7 +38,7 @@ func TestNewServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	// Create a test private key file
 	keyPath := filepath.Join(tmpDir, "test-key.pem")
@@ -233,7 +233,7 @@ func TestMetricsAreWired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.Stop(canceled, "x", true)
+	_ = b.Stop(canceled, "x", true) // Fails, which the metrics count
 	if err := srv.listeners[0].Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}

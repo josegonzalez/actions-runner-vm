@@ -181,7 +181,9 @@ func TestConvergeSkipsDisabledAndFailingPools(t *testing.T) {
 		config.PoolConfig{Name: "b", MaxRunners: 1},
 		config.PoolConfig{Name: "c", MaxRunners: 10},
 	)
-	poolMgr.Disable("a")
+	if err := poolMgr.Disable("a"); err != nil {
+		t.Fatal(err)
+	}
 	poolMgr.ProvisionFailed("c", "r1")
 
 	converge(t, d, g, Demand{Assigned: 3})
@@ -217,9 +219,13 @@ func TestCapacity(t *testing.T) {
 	expect(5) // Own runners do not reduce it
 	addRunner(t, f, "r2", "another-group", "busy")
 	expect(4)
-	poolMgr.Disable("b")
+	if err := poolMgr.Disable("b"); err != nil {
+		t.Fatal(err)
+	}
 	expect(2)
-	poolMgr.Disable("a")
+	if err := poolMgr.Disable("a"); err != nil {
+		t.Fatal(err)
+	}
 	expect(0)
 }
 

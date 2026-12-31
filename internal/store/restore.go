@@ -130,7 +130,7 @@ func (r *restore) copyBackup(backup string) (*tempFile, error) {
 	if f, err = regularFile(f); err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -486,7 +486,7 @@ func (r *restore) putInPlace(f func(target string) error) error {
 // syncReplaced makes the rename permanent.
 func (r *restore) syncReplaced() error {
 	if err := do("sync directory", func() error { return syncDir(filepath.Dir(r.path)) }); err != nil {
-		return fmt.Errorf("the backup is restored, but a power failure could still undo that: %w", err)
+		return fmt.Errorf("a power failure could still undo the restore: %w", err)
 	}
 	return nil
 }

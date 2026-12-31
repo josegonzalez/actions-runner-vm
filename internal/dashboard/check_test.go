@@ -146,7 +146,9 @@ func TestConfigCheck_TooManyWaiting(t *testing.T) {
 
 		close(finish)
 		for range maxWaitingChecks {
-			_ = <-results
+			if err := <-results; err != nil && !errors.Is(err, errBusy) {
+				t.Error(err)
+			}
 		}
 		for _, cancel := range leave {
 			cancel()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -510,6 +511,123 @@ func TestDatabaseRestore_Question(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// fullDisk fails after a number of writes.
+type fullDisk struct{ left int }
+
+func (f *fullDisk) Write(p []byte) (int, error) {
+	if f.left--; f.left < 0 {
+		return 0, syscall.ENOSPC
+	}
+	return len(p), nil
+}
+
+// What a restore changes must not get lost, also if no runner is affected.
+func TestDatabaseRestore_OutputFails(t *testing.T) {
+	for _, tt := range []struct {
+		writes   int
+		want     string
+		restored bool
+	}{
+		{0, "the database was not replaced: failed to write what the restore changes: no space left on device", false},
+		{1, "the database was restored, but not all messages about it could be written: no space left on device", true},
+	} {
+		dt := newDatabaseTest(t)
+		dt.addRunner("same", "b", 0)
+		dt.mustRun("backup", dt.backup)
+		dt.change(func(s *store.Store) {
+			if err := s.SetSetting("x", "y"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		config := writeFile(t, databaseConfig(dt.path), t.TempDir(), "config.yaml")
+		err := executeTo(&fullDisk{tt.writes}, "database", "--config", config, "restore", "--yes", dt.backup)
+		databaseRestoreYes = false
+		databaseRestoreCmd.Flags().Lookup("yes").Changed = false
+		if err == nil || err.Error() != tt.want {
+			t.Errorf("Expected error %q, got %v", tt.want, err)
+		}
+		dt.change(func(s *store.Store) {
+			if _, found, err := s.GetSetting("x"); err != nil || found == tt.restored {
+				t.Errorf("Expected restored=%v, got found=%v, %v", tt.restored, found, err)
+			}
+		})
+	}
+}
+
+// An answer does not count if its question could not be shown.
+func TestConfirm_QuestionFails(t *testing.T) {
+	if confirm(strings.NewReader("yes\n"), &fullDisk{}, "Delete it?") {
+		t.Error("Expected no confirmation without a question")
+	}
+	if !confirm(strings.NewReader("yes\n"), io.Discard, "Delete it?") {
+		t.Error("Expected a confirmation")
+	}
+}
+
+// closedPipe waits after the first write until the other end of the pipe is closed.
+type closedPipe struct{ first bool }
+
+func (c *closedPipe) Write(p []byte) (int, error) {
+	n, err := os.Stdout.Write(p)
+	if !c.first {
+		c.first = true
+		_, _ = io.Copy(io.Discard, os.Stdin) // The test closes it after the pipe
+	}
+	return n, err
+}
+
+// The command runs in a process of its own, since Go ends a program that writes to
+// a closed pipe on its standard output.
+func TestDatabaseRestore_ClosedPipe(t *testing.T) {
+	if config := os.Getenv("ARVM_TEST_CLOSED_PIPE"); config != "" {
+		rootCmd.SetOut(&closedPipe{})
+		rootCmd.SetArgs([]string{"database", "restore", "--yes", "--config", config, os.Getenv("ARVM_TEST_BACKUP")})
+		if Execute() != nil {
+			t.Fail()
+		}
+		return // TestMain then deletes the temporary home
+	}
+
+	dt := newDatabaseTest(t)
+	dt.mustRun("backup", dt.backup)
+	dt.addRunner("new", "b", 0)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDatabaseRestore_ClosedPipe$")
+	cmd.Env = append(os.Environ(), "ARVM_TEST_BACKUP="+dt.backup,
+		"ARVM_TEST_CLOSED_PIPE="+writeFile(t, databaseConfig(dt.path), t.TempDir(), "config.yaml"))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	preview := make([]byte, 1<<16)
+	n, err := stdout.Read(preview)
+	if err != nil || !strings.HasPrefix(string(preview[:n]), "Backup: ") {
+		t.Errorf("Expected what the restore changes, got %q, %v", preview[:n], err)
+	}
+	_ = stdout.Close()
+	_ = stdin.Close()
+	_ = cmd.Wait()
+
+	want := "the database was restored, but not all messages about it could be written"
+	// With coverage, the exit code is 2, since Go cannot print the report. A signal gives -1
+	if cmd.ProcessState.ExitCode() < 1 || !strings.Contains(stderr.String(), want) {
+		t.Errorf("Expected a failure and %q, got %s and %s", want, cmd.ProcessState, stderr.String())
+	}
+	if names := dt.runnerNames(); len(names) != 0 {
+		t.Errorf("Expected the database of the backup, got %v", names)
 	}
 }
 

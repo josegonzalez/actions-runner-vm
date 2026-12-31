@@ -1,0 +1,3 @@
+# CI only takes the program out of this image. The tag and the checksum are kept here so
+# that Dependabot updates them.
+FROM golangci/golangci-lint:v2.16.0-alpine@sha256:6f57a3cf4ec1cfcfc6d7f17eaf42b139372d760baa4b4ef11323d72d0be28ad5

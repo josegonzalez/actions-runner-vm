@@ -85,14 +85,14 @@ func TestCreateToken_FailedAnswer(t *testing.T) {
 func TestCreateToken_BrokenAnswer(t *testing.T) {
 	answerWith := func(text string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			io.Copy(io.Discard, r.Body)
+			_, _ = io.Copy(io.Discard, r.Body)
 			conn, _, err := http.NewResponseController(w).Hijack()
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			io.WriteString(conn, text)
-			conn.Close()
+			_, _ = io.WriteString(conn, text)
+			_ = conn.Close()
 		}
 	}
 	isURLError := func(err error) bool { _, ok := errors.AsType[*url.Error](err); return ok }

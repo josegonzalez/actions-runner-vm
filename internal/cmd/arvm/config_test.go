@@ -7,11 +7,13 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 )
@@ -73,17 +75,22 @@ func resetConfigFlag() {
 func execute(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
+	err := executeTo(&out, args...)
+	return out.String(), err
+}
+
+// executeTo is execute for another output.
+func executeTo(out io.Writer, args ...string) error {
 	rootCmd.SetArgs(args)
-	rootCmd.SetOut(&out)
-	rootCmd.SetErr(&out)
+	rootCmd.SetOut(out)
+	rootCmd.SetErr(out)
 	defer func() {
 		rootCmd.SetArgs(nil)
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)
 		resetConfigFlag()
 	}()
-	err := rootCmd.Execute()
-	return out.String(), err
+	return rootCmd.Execute()
 }
 
 func writeFile(t *testing.T, content string, elem ...string) string {
@@ -405,7 +412,7 @@ pools:
 		t.Fatal("Expected an error")
 	}
 	for _, text := range []string{err.Error(), out} {
-		if !strings.HasSuffix(strings.TrimSpace(text), "x?[2J? refused") || !strings.Contains(text, "backend b") || strings.Contains(text, "start") || strings.ContainsAny(text, "\x1b\xe9") || len(text) > 2500 {
+		if !strings.HasSuffix(strings.TrimSpace(text), "x?[2J? refused") || !strings.Contains(text, "backend b") || strings.Contains(text, "start") || strings.Contains(text, "\x1b") || !utf8.ValidString(text) || len(text) > 2500 {
 			t.Errorf("Expected the end of the error without control characters, got %d bytes: %q", len(text), text)
 		}
 	}

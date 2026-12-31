@@ -177,8 +177,8 @@ func refusingProxy(t *testing.T, text string) *url.URL {
 				return
 			}
 			_, _ = http.ReadRequest(bufio.NewReader(conn))
-			io.WriteString(conn, "HTTP/1.1 502 "+text+"\r\n\r\n")
-			conn.Close()
+			_, _ = io.WriteString(conn, "HTTP/1.1 502 "+text+"\r\n\r\n")
+			_ = conn.Close()
 		}
 	}()
 	return &url.URL{Scheme: "http", Host: listener.Addr().String()}

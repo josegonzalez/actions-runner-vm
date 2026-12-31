@@ -69,7 +69,7 @@ func Lock(path string, log *logging.Logger) (*FileLock, error) {
 	if err == nil {
 		return &FileLock{file: f}, nil
 	}
-	f.Close()
+	_ = f.Close()
 	if err == syscall.EWOULDBLOCK {
 		return nil, fmt.Errorf("%w %s", ErrLocked, path)
 	}
@@ -151,7 +151,7 @@ func openLockFile(path string) (*os.File, error) {
 			return nil, err
 		}
 		if err := f.Chmod(0o644); err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, err
 		}
 		return f, nil
@@ -166,7 +166,7 @@ func regularFile(f *os.File) (*os.File, error) {
 		err = fmt.Errorf("%s is not a regular file", f.Name())
 	}
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	return f, nil
