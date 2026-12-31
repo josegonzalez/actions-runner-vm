@@ -226,6 +226,14 @@ func TestStoppedCommandsReturn(t *testing.T) {
 	})
 }
 
+func TestLongErrors(t *testing.T) {
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckLongErrors(t, b, "lxc")
+}
+
 func TestOutputLimits(t *testing.T) {
 	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
 	if err != nil {

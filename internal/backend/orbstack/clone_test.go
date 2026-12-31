@@ -356,6 +356,29 @@ func TestStoppedCommandsReturn(t *testing.T) {
 	})
 }
 
+func TestLongErrors(t *testing.T) {
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckLongErrors(t, b, "orb")
+}
+
+// An older Orbstack prints the reason first, and then a long description of all flags.
+func TestCreate_UnknownFlag(t *testing.T) {
+	backendtest.StandIn(t, map[string]string{"orb": "{ echo 'Error: unknown flag: --cpus'; head -c 5000 /dev/zero | tr '\\0' x; echo ' the reason'; } >&2\nexit 1"})
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Create(t.Context(), types.InstanceSpec{Name: "vm", Image: "ubuntu", CPUs: 1})
+	if err == nil || !strings.Contains(err.Error(), "need Orbstack 2.2.0 or later") || !strings.HasSuffix(err.Error(), "output: unknown flag: --cpus") {
+		t.Errorf("Expected the needed version and the flag, got %v", err)
+	}
+	// Other commands do not have such a description
+	backendtest.CheckLongError(t, "Start", 1, b.Start(t.Context(), "vm"))
+}
+
 func TestOutputLimits(t *testing.T) {
 	backendtest.CheckLimit(t, "orb", "version", 1, func(ctx context.Context) error { _, err := InstalledVersion(ctx); return err })
 }

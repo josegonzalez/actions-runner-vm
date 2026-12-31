@@ -218,7 +218,7 @@ func (b *Backend) instanceDir(n string) string {
 func run(ctx context.Context, name string, args ...string) error {
 	output, err := cli.CombinedOutput(ctx, exec.CommandContext(ctx, name, args...))
 	if err != nil {
-		return fmt.Errorf("%s %s: %w, output: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
+		return fmt.Errorf("%s %s: %w, output: %s", name, strings.Join(args, " "), err, cli.Printable(output))
 	}
 	return nil
 }
@@ -572,10 +572,10 @@ func exportTo(ctx context.Context, cid, dir string) error {
 	if output, err := cli.CombinedOutput(ctx, untar); err != nil {
 		export.Process.Kill()
 		cli.Wait(ctx, export)
-		return fmt.Errorf("failed to extract container: %w, output: %s", err, strings.TrimSpace(string(output)))
+		return fmt.Errorf("failed to extract container: %w, output: %s", err, cli.Printable(output))
 	}
 	if err := cli.Wait(ctx, export); err != nil {
-		return fmt.Errorf("failed to export container: %w, output: %s", err, strings.TrimSpace(string(exportErr.Bytes())))
+		return fmt.Errorf("failed to export container: %w, output: %s", err, cli.Printable(exportErr.Bytes()))
 	}
 	return nil
 }
@@ -597,7 +597,7 @@ func growRootfs(ctx context.Context, rootfs string, size int64) error {
 	if err != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || !e2fsckOK(exitErr.ExitCode()) {
-			return fmt.Errorf("e2fsck failed: %w, output: %s", err, strings.TrimSpace(string(output)))
+			return fmt.Errorf("e2fsck failed: %w, output: %s", err, cli.Printable(output))
 		}
 	}
 	if err := run(ctx, "resize2fs", rootfs); err != nil {
@@ -752,7 +752,7 @@ func setupTap(ctx context.Context, m *meta) error {
 func deleteTap(ctx context.Context, tap string) error {
 	output, err := cli.CombinedOutput(ctx, exec.CommandContext(ctx, "ip", "link", "del", tap))
 	if err != nil && !strings.Contains(string(output), "Cannot find device") && !strings.Contains(string(output), "does not exist") {
-		return fmt.Errorf("failed to delete tap device: %w, output: %s", err, strings.TrimSpace(string(output)))
+		return fmt.Errorf("failed to delete tap device: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }

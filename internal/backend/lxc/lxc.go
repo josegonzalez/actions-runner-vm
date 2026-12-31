@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/backend/cli"
@@ -72,7 +71,7 @@ func List(ctx context.Context, command func(ctx context.Context, args ...string)
 	// example with many addresses. JSON has the fields of an instance with any column
 	output, err := cli.Output(ctx, command(ctx, append(args, "-c", "n", "--format", "json")...), cli.ListAnswer)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list instances: %w", withStderr(err))
+		return nil, fmt.Errorf("failed to list instances: %w", cli.WithStderr(err))
 	}
 	return parseInstances(output)
 }
@@ -264,7 +263,7 @@ func LaunchError(err error, output []byte, spec types.InstanceSpec) error {
 			hint = ", network_mbit_per_second needs a network device of the type bridged, p2p or routed, or ovn with Incus"
 		}
 	}
-	return fmt.Errorf("failed to create instance%s: %w, output: %s", hint, err, string(output))
+	return fmt.Errorf("failed to create instance%s: %w, output: %s", hint, err, cli.Printable(output))
 }
 
 // SettingsArgs returns the launch arguments that pass a backend's settings
@@ -350,28 +349,5 @@ func Find(ctx context.Context, command func(ctx context.Context, args ...string)
 
 // check runs a command without its output, which can have a line for each instance.
 func check(ctx context.Context, cmd *exec.Cmd) error {
-	return withStderr(cli.Discard(ctx, cmd, cli.ListAnswer))
-}
-
-// withStderr adds the end of what a command printed to stderr to its error, without
-// characters that could control a terminal, since it can come from the server.
-func withStderr(err error) error {
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return fmt.Errorf("%w: %s", err, printable(exitErr.Stderr))
-	}
-	return err
-}
-
-// printable returns the end of an output for an error.
-func printable(output []byte) string {
-	const limit = 2 << 10
-	output = output[max(0, len(output)-limit):]
-	text := strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
-			return '?'
-		}
-		return r
-	}, strings.ToValidUTF8(string(output), "?"))
-	return strings.TrimSpace(text)
+	return cli.WithStderr(cli.Discard(ctx, cmd, cli.ListAnswer))
 }

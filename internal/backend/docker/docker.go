@@ -114,16 +114,7 @@ func (b *Backend) Find(ctx context.Context, _ types.InstanceSetting, name string
 		return nil
 	}
 	_, err := cli.Output(ctx, b.dockerCmd(ctx, "network", "inspect", "--format", "{{.Name}}", name), cli.ShortAnswer)
-	return withStderr(err)
-}
-
-// withStderr adds what a command printed to stderr to its error.
-func withStderr(err error) error {
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
-	}
-	return err
+	return cli.WithStderr(err)
 }
 
 // markLabel is the label with the mark of the server that created a container.
@@ -164,7 +155,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	cmd := b.dockerCmd(ctx, b.runArgs(spec)...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create container: %w, output: %s", err, string(output))
+		return nil, fmt.Errorf("failed to create container: %w, output: %s", err, cli.Printable(output))
 	}
 
 	return b.Get(ctx, spec.Name)
@@ -265,7 +256,7 @@ const listFormat = `{"id":{{json .ID}},"names":{{json .Names}},"mark":{{json (.L
 func (b *Backend) List(ctx context.Context) ([]types.ListedInstance, error) {
 	output, err := cli.Output(ctx, b.dockerCmd(ctx, "ps", "--all", "--no-trunc", "--format", listFormat), cli.ListAnswer)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list containers: %w", withStderr(err))
+		return nil, fmt.Errorf("failed to list containers: %w", cli.WithStderr(err))
 	}
 	return parseContainers(output)
 }
@@ -320,7 +311,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	cmd := b.dockerCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to delete container: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to delete container: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -329,7 +320,7 @@ func (b *Backend) Start(ctx context.Context, id string) error {
 	cmd := b.dockerCmd(ctx, "start", id)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to start container: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to start container: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -343,7 +334,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 	cmd := b.dockerCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to stop container: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to stop container: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }

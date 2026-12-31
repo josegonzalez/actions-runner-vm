@@ -434,6 +434,14 @@ func TestNullScript(t *testing.T) {
 	}
 }
 
+func TestLongErrors(t *testing.T) {
+	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendtest.CheckLongErrors(t, b, "docker")
+}
+
 func TestOutputLimits(t *testing.T) {
 	b, err := New(config.BackendConfig{Name: "test"}, logging.New("error"))
 	if err != nil {
@@ -506,11 +514,11 @@ func TestList(t *testing.T) {
 	}
 	args, err := os.ReadFile(filepath.Join(dir, "args"))
 	const reason = "permission denied while trying to connect to the Docker daemon socket"
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho '"+reason+"' >&2\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n{ head -c 100000 /dev/zero | tr '\\0' x; echo '"+reason+"'; } >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.List(t.Context()); err == nil || !strings.Contains(err.Error(), reason) {
-		t.Errorf("Expected the reason in the error, got %v", err)
+	if _, err := b.List(t.Context()); err == nil || !strings.HasSuffix(err.Error(), reason) || len(err.Error()) > 2500 {
+		t.Errorf("Expected a short error with the reason, got %v", err)
 	}
 	if want := "-H\nssh://pi@pi1\nps\n--all\n--no-trunc\n--format\n" + listFormat + "\n"; err != nil || string(args) != want {
 		t.Errorf("Expected the arguments %q, got %q and %v", want, args, err)

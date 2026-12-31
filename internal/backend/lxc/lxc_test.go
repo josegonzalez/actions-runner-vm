@@ -188,6 +188,10 @@ func TestLaunchErrorDevices(t *testing.T) {
 			t.Errorf("Expected %q, got %q", want, err)
 		}
 	}
+	long := []byte(noRoot + strings.Repeat("x", 5000))
+	if err := LaunchError(errors.New("exit status 1"), long, size); !strings.Contains(err.Error(), "a root disk named root") || len(err.Error()) > 2500 {
+		t.Errorf("Expected a short error with the hint, got %q", err)
+	}
 }
 
 func TestSettingsArgs(t *testing.T) {

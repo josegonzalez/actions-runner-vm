@@ -9,7 +9,9 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/josegonzalez/actions-runner-vm/internal/types"
 )
@@ -104,6 +106,30 @@ func (b *answerBuffer) run(ctx context.Context) error {
 		exitErr.Stderr = stderr.Bytes()
 	}
 	return err
+}
+
+// WithStderr adds the end of what a command printed to stderr to the error of Output or
+// Discard.
+func WithStderr(err error) error {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return fmt.Errorf("%w: %s", err, Printable(exitErr.Stderr))
+	}
+	return err
+}
+
+// Printable returns the end of an output for an error, without characters that could control
+// a terminal, since it can come from a server.
+func Printable(output []byte) string {
+	const limit = 2 << 10
+	output = output[max(0, len(output)-limit):]
+	text := strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
+			return '?'
+		}
+		return r
+	}, strings.ToValidUTF8(string(output), "?"))
+	return strings.TrimSpace(text)
 }
 
 // CombinedOutput runs cmd, which must have been created with ctx, and returns the

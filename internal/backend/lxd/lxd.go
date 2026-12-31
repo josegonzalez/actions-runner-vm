@@ -173,7 +173,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	cmd := b.lxcCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to delete instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to delete instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -182,7 +182,7 @@ func (b *Backend) Start(ctx context.Context, id string) error {
 	cmd := b.lxcCmd(ctx, "start", b.instanceName(id))
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to start instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to start instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }
@@ -196,7 +196,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 	cmd := b.lxcCmd(ctx, args...)
 	output, err := cli.CombinedOutput(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("failed to stop instance: %w, output: %s", err, string(output))
+		return fmt.Errorf("failed to stop instance: %w, output: %s", err, cli.Printable(output))
 	}
 	return nil
 }

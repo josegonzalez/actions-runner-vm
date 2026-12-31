@@ -223,7 +223,7 @@ func orbCommand(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 // orb runs an orb command and returns its standard output. If the command fails,
-// the error has all of its output. The command ends with ctx, even if it left a
+// the error has the end of its output. The command ends with ctx, even if it left a
 // child behind that keeps its output open.
 func orb(ctx context.Context, args ...string) (string, error) {
 	result, err := cli.Run(ctx, orbCommand(ctx, args...), nil)
@@ -231,7 +231,12 @@ func orb(ctx context.Context, args ...string) (string, error) {
 		return "", err
 	}
 	if result.ExitCode != 0 {
-		return "", fmt.Errorf("exit status %d, output: %s%s", result.ExitCode, result.Stdout, result.Stderr)
+		output := result.Stdout + result.Stderr
+		// Create looks for this. It comes before a long description of all flags
+		if i := strings.Index(output, "unknown flag"); i >= 0 && args[0] == "create" {
+			output, _, _ = strings.Cut(output[i:], "\n")
+		}
+		return "", fmt.Errorf("exit status %d, output: %s", result.ExitCode, cli.Printable([]byte(output)))
 	}
 	return result.Stdout, nil
 }
