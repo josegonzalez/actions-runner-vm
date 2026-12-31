@@ -310,7 +310,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 	if err := b.provision(ctx, spec, m); err != nil {
 		cleanupCtx, cancel := b.cleanupContext(ctx)
 		defer cancel()
-		if removeErr := b.remove(cleanupCtx, spec.Name); removeErr != nil {
+		if removeErr := b.remove(cleanupCtx, spec.Name, m); removeErr != nil {
 			b.log.Warn().Err(removeErr).Str("name", spec.Name).Msg("Failed to clean up after a failed creation")
 		}
 		return nil, err
@@ -1015,7 +1015,7 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	if os.IsNotExist(err) {
 		// An interrupted removal can leave the other files behind
 		if _, statErr := os.Lstat(b.instanceDir(id)); statErr == nil && force {
-			return b.remove(ctx, id)
+			return b.remove(ctx, id, nil)
 		}
 		return fmt.Errorf("%w: %s", types.ErrInstanceNotFound, id)
 	}
@@ -1025,15 +1025,19 @@ func (b *Backend) Delete(ctx context.Context, id string, force bool) error {
 	if !force && alive(m.PID, filepath.Join(b.instanceDir(id), "vm.json")) {
 		return fmt.Errorf("instance is running: %s", id)
 	}
-	return b.remove(ctx, id)
+	return b.remove(ctx, id, m)
 }
 
-// remove kills an instance's VM and deletes its TAP device and files.
-func (b *Backend) remove(ctx context.Context, id string) error {
+// remove kills an instance's VM and deletes its TAP device and files. m is nil if they are
+// gone. After a failed creation, meta.json can be damaged or lack the process, so remove
+// does not read it.
+func (b *Backend) remove(ctx context.Context, id string, m *meta) error {
 	dir := b.instanceDir(id)
-	m, err := readMeta(dir)
-	if err == nil {
-		b.kill(ctx, m.PID, filepath.Join(dir, "vm.json"))
+	if m != nil {
+		if err := b.kill(ctx, m.PID, filepath.Join(dir, "vm.json")); err != nil {
+			// The next deletion needs the process
+			return errors.Join(err, writeMeta(dir, m))
+		}
 		if err := deleteTap(ctx, m.Tap); err != nil {
 			return err
 		}
@@ -1070,13 +1074,19 @@ func (b *Backend) unmount(ctx context.Context, mnt string) error {
 }
 
 // kill sends SIGKILL to a VM's process if it is still that VM, then waits
-// briefly for it to exit.
-func (b *Backend) kill(ctx context.Context, pid int, vmJSON string) {
+// briefly for it to exit. It returns an error if the process still runs.
+func (b *Backend) kill(ctx context.Context, pid int, vmJSON string) error {
 	if !alive(pid, vmJSON) {
-		return
+		return nil
 	}
-	syscall.Kill(pid, syscall.SIGKILL)
-	waitGone(ctx, pid, vmJSON, 5*time.Second)
+	err := sendKill(pid)
+	if waitGone(ctx, pid, vmJSON, 5*time.Second) {
+		return nil
+	}
+	if err == nil {
+		err = errors.New("it still runs")
+	}
+	return fmt.Errorf("failed to kill the VM's process %d: %w", pid, err)
 }
 
 // waitGone polls until the VM's process exits or the timeout passes.
@@ -1088,7 +1098,7 @@ func waitGone(ctx context.Context, pid int, vmJSON string, timeout time.Duration
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return !alive(pid, vmJSON)
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
@@ -1136,8 +1146,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 		}
 	}
 
-	b.kill(ctx, m.PID, vmJSON)
-	return nil
+	return b.kill(ctx, m.PID, vmJSON)
 }
 
 func (b *Backend) Exec(ctx context.Context, id string, cmdArgs []string, stdin io.Reader) (*types.ExecResult, error) {
@@ -1342,12 +1351,18 @@ func e2fsckOK(code int) bool {
 	return code >= 0 && code < 4
 }
 
+// These can be replaced in tests, so that no signal reaches another process.
+var (
+	sendKill    = func(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
+	readCmdline = func(pid int) ([]byte, error) { return os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)) }
+)
+
 // alive reports whether pid is the firecracker process for vmJSON.
 func alive(pid int, vmJSON string) bool {
 	if pid <= 0 {
 		return false
 	}
-	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	cmdline, err := readCmdline(pid)
 	if err != nil {
 		return false
 	}
