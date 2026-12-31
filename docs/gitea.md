@@ -247,4 +247,4 @@ arvm does not notice this change by itself. With runners left, it no longer find
 
 - [Configuration](configuration.md#gitea) - every setting of the `gitea` section
 - [Architecture](architecture.md#gitea) - how arvm follows Gitea's jobs and removes runners
-- [Backends](backends.md) - images and settings for each backend type
+- [Backends](backends.md) - choosing a backend, with images, limits and tools

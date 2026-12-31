@@ -1,6 +1,6 @@
 # Incus
 
-[Incus](https://linuxcontainers.org/incus/) runs both containers and VMs, on Linux. `incus-container` is the lightest option and works on small machines. `incus-vm` isolates jobs better and needs KVM.
+[Incus](https://linuxcontainers.org/incus/) runs both containers and VMs, on Linux. `incus-container` is the lightest option and works on small machines. `incus-vm` isolates jobs better and needs KVM. Containers share the host's kernel, so use `incus-vm` for code you do not trust. See [Choosing a backend](backends.md#choosing-a-backend).
 
 ```yaml
 backends:

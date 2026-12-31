@@ -332,7 +332,7 @@ backends:
 | `type` | Required | `orbstack`, `incus-vm`, `incus-container`, `lxd`, `docker` or `firecracker`. |
 | `remote` | Local host | Where to connect to. An Incus or LXD remote, or a Docker host such as `ssh://pi@pi1`. |
 | `project` | None | Incus or LXD project. |
-| `settings` | None | Options that depend on the type. See [Backends](backends.md). |
+| `settings` | None | Options that depend on the type. See the page of each backend: [Orbstack](orbstack.md#isolated-machines), [Incus](incus.md), [LXD](lxd.md), [Docker](docker.md) and [Firecracker](firecracker.md). |
 | `clone.enabled` | `false` | Clone runners from a prepared base, so that they start faster. Only for `orbstack`. See [Cloning runners from a base](orbstack.md#cloning-runners-from-a-base). |
 | `clone.base_max_age` | `7d` | Age after which a base is rebuilt, such as `12h` or `7d`. |
 
@@ -710,5 +710,5 @@ A killed command can leave files such as `state.db.restore-1234` and `state.db.c
 ## See also
 
 - [Getting started](getting-started.md) - a minimal configuration that runs a job
-- [Backends](backends.md) - images and settings for each backend type
+- [Backends](backends.md) - choosing a backend, with images, limits and tools
 - [HTTP API](http-api.md#authentication) - what the authentication modes protect

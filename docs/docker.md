@@ -9,6 +9,8 @@ The `docker` backend runs each runner as a container on a Linux host that has Do
 | [Sysbox](#docker-with-sysbox), the default | Container | Yes |
 | [Kata Containers](#docker-with-kata-containers) | VM | No |
 
+With Sysbox, runners share the host's kernel, so a kernel exploit in a job can reach the host. Use Kata Containers or a VM for code you do not trust. See [Choosing a backend](backends.md#choosing-a-backend).
+
 Docker passes the `proxies` in the `config.json` of its client on to every container, with every runtime. This is the file of the user that runs arvm. Every job can read these addresses, also a password in them.
 
 ## Docker with Sysbox

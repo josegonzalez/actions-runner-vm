@@ -134,5 +134,6 @@ backends:
 ## See also
 
 - [Backends](backends.md) - which backends support `remote`
-- [Nested containers](nested-containers.md) - runtimes for the Docker backend, and Raspberry Pi notes
+- [Docker](docker.md) - runtimes for the Docker backend
+- [Nested containers](nested-containers.md) - Docker inside runners, and Raspberry Pi notes
 - [Architecture](architecture.md#scale-sets) - how labels map to scale sets on GitHub
