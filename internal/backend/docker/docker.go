@@ -427,20 +427,3 @@ func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.R
 	}
 	return logs, nil
 }
-
-func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
-	content, err := io.ReadAll(src)
-	if err != nil {
-		return fmt.Errorf("failed to read source: %w", err)
-	}
-
-	// Write content via exec
-	result, err := b.Exec(ctx, id, []string{"sh", "-c", `cat >"$1" && chmod "$2" "$1"`, "sh", dst, fmt.Sprintf("%o", mode)}, bytes.NewReader(content))
-	if err == nil && result.ExitCode != 0 {
-		err = fmt.Errorf("exit code %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
-	}
-	if err != nil {
-		return fmt.Errorf("failed to copy file: %w", err)
-	}
-	return nil
-}

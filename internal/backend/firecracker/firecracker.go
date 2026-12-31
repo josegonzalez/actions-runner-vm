@@ -4,7 +4,6 @@
 package firecracker
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1200,23 +1199,6 @@ func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.R
 		return nil, fmt.Errorf("failed to open console log: %w", err)
 	}
 	return f, nil
-}
-
-func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
-	content, err := io.ReadAll(src)
-	if err != nil {
-		return fmt.Errorf("failed to read source: %w", err)
-	}
-
-	script := fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)
-	result, err := b.Exec(ctx, id, []string{"sh", "-c", script}, bytes.NewReader(content))
-	if err != nil {
-		return fmt.Errorf("failed to copy file: %w", err)
-	}
-	if result.ExitCode != 0 {
-		return fmt.Errorf("failed to copy file: exit code %d, output: %s", result.ExitCode, result.Stderr)
-	}
-	return nil
 }
 
 // validName reports whether an instance name is safe to use as a directory,

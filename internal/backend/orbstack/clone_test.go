@@ -90,7 +90,6 @@ func TestOrbVariables(t *testing.T) {
 			_, err := o.b.Exec(ctx, "m1", []string{"true"}, nil)
 			return err
 		},
-		"copy":       func(ctx context.Context) error { return o.b.CopyFile(ctx, "m1", strings.NewReader("a"), "/a", 0o600) },
 		"initialize": o.b.Initialize,
 		"version": func(ctx context.Context) error {
 			_, _ = InstalledVersion(ctx) // The stand-in has none
@@ -350,9 +349,6 @@ func TestStoppedCommandsReturn(t *testing.T) {
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
-		"CopyFile": func(ctx context.Context) error {
-			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
-		},
 	})
 }
 

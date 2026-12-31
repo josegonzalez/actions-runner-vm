@@ -171,9 +171,6 @@ type Backend interface {
 
 	// GetLogs retrieves instance logs.
 	GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error)
-
-	// CopyFile copies a file to the instance.
-	CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error
 }
 
 // LocalCreator is implemented by backends that create instances without a server,

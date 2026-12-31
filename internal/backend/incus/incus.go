@@ -2,7 +2,6 @@
 package incus
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -322,22 +321,4 @@ func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.R
 		return nil, fmt.Errorf("failed to get console log: %w", err)
 	}
 	return logs, nil
-}
-
-func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
-	content, err := io.ReadAll(src)
-	if err != nil {
-		return fmt.Errorf("failed to read source: %w", err)
-	}
-
-	// Write content via exec
-	args := []string{"exec", b.instanceName(id), "--", "sh", "-c", fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)}
-	cmd := b.incusCmd(ctx, args...)
-	cmd.Stdin = bytes.NewReader(content)
-
-	output, err := cli.CombinedOutput(ctx, cmd)
-	if err != nil {
-		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
-	}
-	return nil
 }

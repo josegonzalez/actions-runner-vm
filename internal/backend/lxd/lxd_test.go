@@ -220,9 +220,6 @@ func TestStoppedCommandsReturn(t *testing.T) {
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
-		"CopyFile": func(ctx context.Context) error {
-			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
-		},
 	})
 }
 

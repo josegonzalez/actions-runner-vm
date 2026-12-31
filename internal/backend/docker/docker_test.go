@@ -267,9 +267,6 @@ func TestStoppedCommandsReturn(t *testing.T) {
 		"Delete": func(ctx context.Context) error { return b.Delete(ctx, "vm", true) },
 		"Start":  func(ctx context.Context) error { return b.Start(ctx, "vm") },
 		"Stop":   func(ctx context.Context) error { return b.Stop(ctx, "vm", true) },
-		"CopyFile": func(ctx context.Context) error {
-			return b.CopyFile(ctx, "vm", strings.NewReader("text"), "/file", 0o600)
-		},
 	})
 }
 
@@ -290,7 +287,7 @@ func fakeDocker(t *testing.T, script string) *Backend {
 
 func TestExecInput(t *testing.T) {
 	dir := t.TempDir()
-	calls, dst := filepath.Join(dir, "calls"), filepath.Join(dir, "it's a copy")
+	calls := filepath.Join(dir, "calls")
 	// Runs the command on this host
 	b := fakeDocker(t, "printf '<%s>' \"$@\" >"+shell.Join(calls)+"\nshift 3\nexec \"$@\"\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -321,27 +318,6 @@ func TestExecInput(t *testing.T) {
 		if result.ExitCode != 3 || result.Stdout != tt.stdout {
 			t.Errorf("%s: expected exit 3 and stdout %q, got %d and %q", tt.name, tt.stdout, result.ExitCode, result.Stdout)
 		}
-	}
-	for _, tt := range []struct{ name, content, args string }{
-		{"empty file", "", null},
-		{"file", "x", plain},
-	} {
-		_ = os.Remove(dst)
-		if err := b.CopyFile(ctx, "vm", strings.NewReader(tt.content), dst, 0o640); err != nil {
-			t.Fatalf("%s: unexpected error: %v", tt.name, err)
-		}
-		checkArgs(tt.name, tt.args+`<sh><-c><cat >"$1" && chmod "$2" "$1"><sh><`+dst+"><640>")
-		info, err := os.Stat(dst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, err := os.ReadFile(dst); err != nil || string(got) != tt.content || info.Mode() != 0o640 {
-			t.Errorf("%s: expected %q with mode 640, got %q with %v, %v", tt.name, tt.content, got, info.Mode(), err)
-		}
-	}
-	missing := filepath.Join(dir, "missing", "file")
-	if err := b.CopyFile(ctx, "vm", strings.NewReader("x"), missing, 0o600); err == nil || !strings.Contains(err.Error(), missing) {
-		t.Errorf("Expected an error with the message of the command, got %v", err)
 	}
 }
 

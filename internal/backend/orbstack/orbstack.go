@@ -2,7 +2,6 @@
 package orbstack
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -409,25 +408,6 @@ func (b *Backend) WaitForReady(ctx context.Context, id string, timeout time.Dura
 func (b *Backend) GetLogs(ctx context.Context, id string, since time.Time) (io.ReadCloser, error) {
 	// Orbstack doesn't have a native log streaming, return empty reader
 	return io.NopCloser(strings.NewReader("")), nil
-}
-
-func (b *Backend) CopyFile(ctx context.Context, id string, src io.Reader, dst string, mode int) error {
-	// Read content
-	content, err := io.ReadAll(src)
-	if err != nil {
-		return fmt.Errorf("failed to read source: %w", err)
-	}
-
-	// Use cat to write the file via stdin
-	script := fmt.Sprintf("cat > %s && chmod %o %s", dst, mode, dst)
-	cmd := orbCommand(ctx, runArgs(id, "sh", "-c", script)...)
-	cmd.Stdin = bytes.NewReader(content)
-
-	output, err := cli.CombinedOutput(ctx, cmd)
-	if err != nil {
-		return fmt.Errorf("failed to copy file: %w, output: %s", err, string(output))
-	}
-	return nil
 }
 
 // BaseKey covers the user data's contents, so that changing the file leads to a
