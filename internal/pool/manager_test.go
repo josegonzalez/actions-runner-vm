@@ -175,7 +175,9 @@ func TestGroups(t *testing.T) {
 		t.Errorf("Unexpected second group: %+v", groups[1])
 	}
 
-	m.Disable("pi-a")
+	if err := m.Disable("pi-a"); err != nil {
+		t.Fatal(err)
+	}
 	if configs := m.EnabledConfigs(groups[0]); len(configs) != 1 || configs[0].Name != "pi-b" {
 		t.Errorf("Expected only pi-b to be enabled, got %+v", configs)
 	}
@@ -311,13 +313,15 @@ func TestGetStatus(t *testing.T) {
 	}
 
 	for _, r := range runners {
-		s.CreateRunner(&store.Runner{
+		if err := s.CreateRunner(&store.Runner{
 			ID:          r.id,
 			Name:        r.id,
 			PoolID:      r.pool,
 			BackendType: "orbstack",
 			State:       r.state,
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	status, err := m.GetStatus("pool-1")

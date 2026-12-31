@@ -100,20 +100,24 @@ func TestManagerList(t *testing.T) {
 	defer s.Close()
 
 	// Add some runners to the store
-	s.CreateRunner(&store.Runner{
+	if err := s.CreateRunner(&store.Runner{
 		ID:          "r1",
 		Name:        "runner-1",
 		PoolID:      "test-pool",
 		BackendType: "test-backend",
 		State:       "idle",
-	})
-	s.CreateRunner(&store.Runner{
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRunner(&store.Runner{
 		ID:          "r2",
 		Name:        "runner-2",
 		PoolID:      "test-pool",
 		BackendType: "test-backend",
 		State:       "busy",
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	runners, err := m.List("", "")
 	if err != nil {
@@ -147,14 +151,20 @@ func TestManagerGetLogs(t *testing.T) {
 	defer s.Close()
 
 	// Add a runner and some logs
-	s.CreateRunner(&store.Runner{
+	if err := s.CreateRunner(&store.Runner{
 		ID:     "r1",
 		Name:   "runner-1",
 		PoolID: "test-pool",
 		State:  "idle",
-	})
-	s.AddRunnerLog("r1", "info", "log line 1", 0)
-	s.AddRunnerLog("r1", "info", "log line 2", 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddRunnerLog("r1", "info", "log line 1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddRunnerLog("r1", "info", "log line 2", 0); err != nil {
+		t.Fatal(err)
+	}
 
 	logs, err := m.GetLogs(context.Background(), "r1")
 	if err != nil {
@@ -206,7 +216,9 @@ func TestManagerCleanupLoop(t *testing.T) {
 	defer cancel()
 
 	// Start should launch cleanup loop
-	m.Start(ctx)
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	// Wait for context to cancel and loop to exit
 	time.Sleep(150 * time.Millisecond)
@@ -244,8 +256,12 @@ func TestCleanupStaleRunnersRemovesOldFailed(t *testing.T) {
 	m.backends = coord
 
 	old := time.Now().Add(-10 * time.Minute)
-	s.CreateRunner(&store.Runner{ID: "old-failed", Name: "old-failed", PoolID: "test-pool", BackendType: "test-backend", State: "failed", CreatedAt: old, UpdatedAt: old})
-	s.CreateRunner(&store.Runner{ID: "new-failed", Name: "new-failed", PoolID: "test-pool", BackendType: "test-backend", State: "failed", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	if err := s.CreateRunner(&store.Runner{ID: "old-failed", Name: "old-failed", PoolID: "test-pool", BackendType: "test-backend", State: "failed", CreatedAt: old, UpdatedAt: old}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRunner(&store.Runner{ID: "new-failed", Name: "new-failed", PoolID: "test-pool", BackendType: "test-backend", State: "failed", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
 
 	m.check(context.Background())
 	m.wg.Wait()

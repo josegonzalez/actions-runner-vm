@@ -472,7 +472,9 @@ func TestJobStartedBeforeRunnerIsIdle(t *testing.T) {
 	m, s, b, _ := setupLifecycle(t)
 	b.onStart = func() {
 		runners, _ := s.ListRunners("", "")
-		m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: runners[0].Name})
+		if err := m.JobStarted(types.JobEvent{RequestID: 5, RunnerName: runners[0].Name}); err != nil {
+			t.Error(err)
+		}
 	}
 	if r := create(t, m); r.State != StateBusy {
 		t.Errorf("Expected the runner to stay busy, got %s", r.State)

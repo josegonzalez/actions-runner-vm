@@ -263,7 +263,9 @@ func TestCountActiveRunners(t *testing.T) {
 		{"with-instance", "pool-2", "failed"},
 	}
 	for _, r := range runners {
-		s.CreateRunner(&Runner{ID: r.id, Name: r.id, PoolID: r.pool, BackendType: "incus-container", State: r.state, CreatedAt: time.Now(), UpdatedAt: time.Now()})
+		if err := s.CreateRunner(&Runner{ID: r.id, Name: r.id, PoolID: r.pool, BackendType: "incus-container", State: r.state, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := s.DB().Exec("UPDATE runners SET instance_id = CASE id WHEN 'with-instance' THEN 'vm' ELSE '' END"); err != nil {
 		t.Fatal(err)
@@ -331,7 +333,9 @@ func TestCountRunnersByState(t *testing.T) {
 			CreatedAt:   time.Now(),
 			UpdatedAt:   time.Now(),
 		}
-		s.CreateRunner(r)
+		if err := s.CreateRunner(r); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// An empty ID also means that there is no instance
@@ -394,7 +398,9 @@ func TestAddEvent(t *testing.T) {
 
 	// Verify event was added
 	var count int
-	s.db.QueryRow("SELECT COUNT(*) FROM events").Scan(&count)
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM events").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
 	if count != 1 {
 		t.Errorf("Expected 1 event, got %d", count)
 	}
@@ -418,7 +424,9 @@ func TestCleanupOldData(t *testing.T) {
 	}
 
 	// Add recent log
-	s.AddRunnerLog("runner-1", "info", "recent message", 0)
+	if err := s.AddRunnerLog("runner-1", "info", "recent message", 0); err != nil {
+		t.Fatal(err)
+	}
 
 	// Cleanup with 7 day retention
 	if err := s.CleanupOldData(context.Background(), 7, 30); err != nil {
@@ -1280,7 +1288,9 @@ func TestCreateRunner_DuplicateName(t *testing.T) {
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
 	}
-	s.CreateRunner(runner)
+	if err := s.CreateRunner(runner); err != nil {
+		t.Fatal(err)
+	}
 
 	runner2 := &Runner{
 		ID:          "id-2",

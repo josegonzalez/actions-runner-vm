@@ -29,10 +29,11 @@ func FollowLogs(
 	defer context.AfterFunc(closing, cancel)()
 
 	// The server's timeouts cover whole requests, so replace them. An expired
-	// read deadline would look like a client that disconnected.
+	// read deadline would look like a client that disconnected. Not every writer has
+	// deadlines, and writing shows if the connection is closed.
 	rc := http.NewResponseController(w)
-	rc.SetReadDeadline(time.Time{})
-	rc.SetWriteDeadline(time.Time{})
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 
 	started := false
 	err := follow(ctx, func(text string) error {
@@ -41,7 +42,7 @@ func FollowLogs(
 			SetLogHeaders(w)
 			w.WriteHeader(http.StatusOK)
 		}
-		rc.SetWriteDeadline(time.Now().Add(followWriteTimeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(followWriteTimeout))
 		if _, err := io.WriteString(w, text); err != nil {
 			return err
 		}

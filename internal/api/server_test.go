@@ -266,12 +266,14 @@ func TestListJobs(t *testing.T) {
 	defer s.Close()
 
 	// Add a test job
-	s.CreateJob(&store.Job{
+	if err := s.CreateJob(&store.Job{
 		GitHubJobID: 12345,
 		PoolID:      "test-pool",
 		Status:      "completed",
 		QueuedAt:    time.Now(),
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	req := newRequest(http.MethodGet, "/api/v1/jobs?since=1h", nil)
 	w := httptest.NewRecorder()

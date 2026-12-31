@@ -253,7 +253,7 @@ func openConn(ctx context.Context, path, options string) (*conn, error) {
 	}
 	c, err := db.Conn(ctx)
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 	return &conn{c, db}, nil
@@ -265,10 +265,10 @@ func openCopy(ctx context.Context, path string) (*conn, error) {
 	return openConn(ctx, path, "mode=ro&immutable=1&_defensive=1&_pragma=trusted_schema(0)")
 }
 
-// close can be called more than once.
+// close can be called more than once. SQLite reports no failure here. What was changed is
+// safe once it was committed.
 func (c *conn) close() {
-	c.Conn.Close()
-	c.db.Close()
+	_, _ = c.Close(), c.db.Close()
 }
 
 // version returns a number that changes when another connection changes the
@@ -300,7 +300,7 @@ func (c *conn) copyTo(ctx context.Context, target string, check func(*conn) erro
 		return 0, err
 	}
 	// While it is open, no other file can get its inode number and look the same
-	defer placeholder.Close()
+	defer func() { _ = placeholder.Close() }()
 	isReserved := func() bool {
 		info, err := os.Lstat(target)
 		return err == nil && os.SameFile(info, reserved)
@@ -471,8 +471,7 @@ func missing(path string) error {
 // discard closes the file and removes its temporary name, with what SQLite leaves
 // next to it if the disk is full.
 func (t *tempFile) discard() error {
-	t.Close()
-	var err error
+	err := t.Close()
 	for _, suffix := range FileSuffixes {
 		if suffix != "" || !t.renamed {
 			err = withCleanup(err, os.Remove(t.Name()+suffix))
@@ -504,7 +503,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	err = f.Sync()
 	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
 		return nil
@@ -735,13 +734,13 @@ func currentSchema(ctx context.Context) (map[string]*table, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	// Each connection has its own database in memory, and the pool only has one
 	c, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	return (&conn{Conn: c}).schema(ctx)
 }
 

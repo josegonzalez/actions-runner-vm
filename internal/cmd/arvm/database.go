@@ -1,6 +1,7 @@
 package arvm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -50,7 +51,7 @@ var databaseRestoreCmd = &cobra.Command{
 
 The current database is kept as a file next to it, whose name has
 "before-restore" and the time. If the command fails, the current database stays
-in place.
+in place, unless the error says that the database was restored.
 
 API tokens are those of the backup afterwards: a token that was revoked since
 then works again. Check them before you start the server. arvm does not know
@@ -178,7 +179,7 @@ func restoreDatabase(cmd *cobra.Command, backup string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Release()
+	defer func() { _ = lock.Release() }() // The end of the process releases it too
 	if !lock.Held() {
 		return fmt.Errorf("the file system does not support locks, so arvm cannot check that no server uses %s", file)
 	}
@@ -188,6 +189,9 @@ func restoreDatabase(cmd *cobra.Command, backup string) error {
 	out := cmd.OutOrStdout()
 	var contents *store.Contents
 	confirmed := false
+	// If out is a pipe that its reader closes, writing returns an error, instead of Go ending
+	// the program without a message
+	signal.Ignore(syscall.SIGPIPE)
 	result, err := store.Restore(ctx, file, lock, backup, store.RestoreOptions{
 		Confirm: func(c *store.Contents, changes store.Changes) (bool, error) {
 			contents = c
@@ -205,34 +209,55 @@ func restoreDatabase(cmd *cobra.Command, backup string) error {
 		},
 	})
 
-	// These stay after an error too
+	switch {
+	case result.Restored && err != nil:
+		err = fmt.Errorf("the database was restored, but %w", err)
+	case result.Restored:
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		err = errors.New("canceled, so the database was not replaced")
+	case err != nil:
+		err = fmt.Errorf("the database was not replaced: %w", err)
+	}
+	text := restoreText(file, result, contents)
+	if err == nil && !confirmed {
+		text += "Nothing was changed\n"
+	}
+	if text == "" {
+		return err
+	}
+	if _, writeErr := io.WriteString(out, text); writeErr != nil {
+		switch {
+		case err != nil:
+			err = fmt.Errorf("%w. Not all messages about it could be written: %w", err, writeErr)
+		case result.Restored:
+			err = fmt.Errorf("the database was restored, but not all messages about it could be written: %w", writeErr)
+		default:
+			err = fmt.Errorf("the database was not replaced, but that could not be written: %w", writeErr)
+		}
+	}
+	return err
+}
+
+// restoreText says what a restore has changed, also if it failed.
+func restoreText(file string, result store.RestoreResult, contents *store.Contents) string {
+	var text strings.Builder
 	if result.Copy != "" {
-		fmt.Fprintf(out, "\nThe previous database was copied to %s\n", cleanText(result.Copy))
+		fmt.Fprintf(&text, "\nThe previous database was copied to %s\n", cleanText(result.Copy))
 		if result.CopyRefused != nil {
-			fmt.Fprintf(out, "It cannot be restored as it is: %s\n", cleanText(result.CopyRefused.Error()))
+			fmt.Fprintf(&text, "It cannot be restored as it is: %s\n", cleanText(result.CopyRefused.Error()))
 		}
 	}
 	if result.Restored && len(result.Moved) > 0 {
-		fmt.Fprintln(out, "\nThe previous database was damaged or missing. What was left of it is now at:")
+		fmt.Fprintln(&text, "\nThe previous database was damaged or missing. What was left of it is now at:")
 		for _, path := range result.Moved {
-			fmt.Fprintf(out, "  %s\n", cleanText(path))
+			fmt.Fprintf(&text, "  %s\n", cleanText(path))
 		}
 	}
 	if result.Restored {
-		fmt.Fprintf(out, "Restored %s\n", cleanText(file))
-		fmt.Fprintf(out, "\nTokens are those of the backup (valid: %d). Tokens that were revoked since then work again, so check them with arvm token list before you start the server.\n", contents.ValidTokens)
+		fmt.Fprintf(&text, "Restored %s\n", cleanText(file))
+		fmt.Fprintf(&text, "\nTokens are those of the backup (valid: %d). Tokens that were revoked since then work again, so check them with arvm token list before you start the server.\n", contents.ValidTokens)
 	}
-	switch {
-	case result.Restored && err != nil:
-		return err
-	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return errors.New("canceled, so the database was not replaced")
-	case err != nil:
-		return fmt.Errorf("the database was not replaced: %w", err)
-	case !confirmed:
-		fmt.Fprintln(out, "Nothing was changed")
-	}
-	return nil
+	return text.String()
 }
 
 func poolNames(pools []string) string {
@@ -246,8 +271,18 @@ func poolNames(pools []string) string {
 	return strings.Join(names, ", ")
 }
 
-// printRestore shows what a restore would bring back, and what it would lose.
-func printRestore(out io.Writer, backup string, c *store.Contents, changes store.Changes) error {
+// printRestore shows what a restore would bring back, and what it would lose. Nobody may
+// miss that, so it returns an error if it cannot be written.
+func printRestore(w io.Writer, backup string, c *store.Contents, changes store.Changes) error {
+	out := &bytes.Buffer{}
+	describeRestore(out, backup, c, changes)
+	if _, err := w.Write(out.Bytes()); err != nil {
+		return fmt.Errorf("failed to write what the restore changes: %w", err)
+	}
+	return nil
+}
+
+func describeRestore(out *bytes.Buffer, backup string, c *store.Contents, changes store.Changes) {
 	fmt.Fprintf(out, "Backup: %s\n", cleanText(backup))
 	if c.Newest.IsZero() {
 		fmt.Fprintln(out, "The backup is empty: it has no runners, jobs, tokens or events")
@@ -268,22 +303,20 @@ func printRestore(out io.Writer, backup string, c *store.Contents, changes store
 	if changes.Unreadable != nil {
 		fmt.Fprintln(out, "\nTokens that were revoked since the backup work again. Their number is unknown")
 		if errors.Is(changes.Unreadable, store.ErrUnfinished) {
-			_, err := fmt.Fprintln(out, "\nThe current database has an unfinished change, so arvm cannot compare it with the backup. After the restore, look for runners that are newer than the backup with \"arvm instance prune\"")
-			return err
+			fmt.Fprintln(out, "\nThe current database has an unfinished change, so arvm cannot compare it with the backup. After the restore, look for runners that are newer than the backup with \"arvm instance prune\"")
+			return
 		}
 		fmt.Fprintf(out, "\nThe current database cannot be read, so look for runners that are newer than the backup with \"arvm instance prune\" after the restore: %s\n", printable(changes.Unreadable.Error()))
-		return nil
+		return
 	}
 	fmt.Fprintf(out, "\nTokens that were revoked since the backup work again: %d\n", changes.RevokedTokens)
-	if err := printRunners(out, "arvm will not know these runners or their instances. After the restore, \"arvm instance prune\" lists the instances and deletes those that are certainly from this server. Delete the others by name or on the backend yourself:", changes.Unknown); err != nil {
-		return err
-	}
-	return printRunners(out, "These runners were not set up yet in the backup, so arvm deletes them when it starts, even if they have a job:", changes.Interrupted)
+	describeRunners(out, "arvm will not know these runners or their instances. After the restore, \"arvm instance prune\" lists the instances and deletes those that are certainly from this server. Delete the others by name or on the backend yourself:", changes.Unknown)
+	describeRunners(out, "These runners were not set up yet in the backup, so arvm deletes them when it starts, even if they have a job:", changes.Interrupted)
 }
 
-func printRunners(out io.Writer, title string, runners []*store.Runner) error {
+func describeRunners(out *bytes.Buffer, title string, runners []*store.Runner) {
 	if len(runners) == 0 {
-		return nil
+		return
 	}
 	fmt.Fprintf(out, "\n%s\n", title)
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -291,7 +324,7 @@ func printRunners(out io.Writer, title string, runners []*store.Runner) error {
 	for _, r := range runners {
 		fmt.Fprintf(w, "  %s\t%s\n", printable(r.Name), printable(r.BackendType))
 	}
-	return w.Flush()
+	_ = w.Flush() // A buffer takes everything
 }
 
 // interruptibleReader stops waiting for input when its context ends.

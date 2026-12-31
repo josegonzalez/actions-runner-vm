@@ -223,6 +223,47 @@ esac`,
 	}
 }
 
+// What a conversion cannot delete can be several GB, so the log names it.
+func TestConvertImageReportsLeftovers(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can delete everything")
+	}
+	for name, tc := range map[string]struct {
+		mkfs string // Gets the path of the image as its last argument
+		want []string
+	}{
+		"nothing": {`exit 1`, nil},
+		"missing": {`rm "$image"; exit 1`, nil},
+		"both":    {`chmod 500 "$(dirname "$image")"; exit 1`, []string{"extract-", "image.ext4.tmp"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := backendtest.StandIn(t, map[string]string{
+				"docker":    `case "$1" in create) echo c1d2 ;; export) tar -cf - -C "$dir/content" . ;; esac`,
+				"mkfs.ext4": `for image; do :; done; ` + tc.mkfs,
+			})
+			if err := os.Mkdir(filepath.Join(dir, "content"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			b := newTestBackend(t)
+			var log bytes.Buffer
+			b.log = logging.NewWithOutput("warn", &log)
+			t.Cleanup(func() { _ = os.Chmod(b.imagesDir(), 0o700) })
+
+			if err := b.convertImage(context.Background(), "image", filepath.Join(b.imagesDir(), "image.ext4")); err == nil {
+				t.Error("Expected an error")
+			}
+			if got := strings.Count(log.String(), "Failed to delete"); got != len(tc.want) {
+				t.Errorf("Expected %d warnings, got %q", len(tc.want), log.String())
+			}
+			for _, path := range tc.want {
+				if !strings.Contains(log.String(), filepath.Join(b.imagesDir(), path)) {
+					t.Errorf("Expected a warning about %s, got %q", path, log.String())
+				}
+			}
+		})
+	}
+}
+
 func TestIsImagePath(t *testing.T) {
 	for _, image := range []string{"/x/r.ext4", "r.ext4", "/x/rootfs"} {
 		if !isImagePath(image) {

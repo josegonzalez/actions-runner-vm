@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -315,6 +316,21 @@ func TestTempFile_Leftovers(t *testing.T) {
 		}
 		wantFiles(t, dir, want...)
 	}
+}
+
+func TestTempFile_CloseFails(t *testing.T) {
+	dir := t.TempDir()
+	tmp, err := createTemp(filepath.Join(dir, "backup.tmp-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tmp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tmp.discard(); !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("Expected the error of closing the file, got %v", err)
+	}
+	wantFiles(t, dir)
 }
 
 func TestBackup_NoRegularFile(t *testing.T) {

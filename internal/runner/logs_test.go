@@ -84,7 +84,7 @@ func TestDeletionSavesOutputOnce(t *testing.T) {
 		{"concurrent", StateIdle, func(m *Manager) error {
 			var wg sync.WaitGroup
 			for range 4 {
-				wg.Go(func() { m.Delete(ctx, "r1") })
+				wg.Go(func() { _ = m.Delete(ctx, "r1") })
 			}
 			wg.Wait()
 			return nil
@@ -604,8 +604,8 @@ func TestReadsDuringDeletion(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 		}
-		wg.Go(func() { m.Delete(context.Background(), "r1") })
-		m.Delete(context.Background(), "r1")
+		wg.Go(func() { _ = m.Delete(context.Background(), "r1") })
+		_ = m.Delete(context.Background(), "r1")
 		wg.Wait()
 	}
 }
@@ -672,7 +672,10 @@ func TestFollowLogs_HungInstance(t *testing.T) {
 	waitFor(t, func() bool { return b.instance.Reads() > 0 })
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Expected following to end while the instance hangs")
 	}

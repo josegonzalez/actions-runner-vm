@@ -108,7 +108,9 @@ func TestLock_SameDatabase(t *testing.T) {
 		t.Run(fmt.Sprintf("exists=%t", exists), func(t *testing.T) {
 			for _, path := range paths {
 				if !exists {
-					os.Remove(database)
+					if err := os.Remove(database); err != nil && !errors.Is(err, fs.ErrNotExist) {
+						t.Fatal(err)
+					}
 				}
 				l, err := Lock(database, quiet)
 				if err != nil {
@@ -359,11 +361,13 @@ func TestLock_ProcessKilled(t *testing.T) {
 		}
 	}
 	if child != 0 {
-		defer syscall.Kill(child, syscall.SIGKILL)
+		defer func() { _ = syscall.Kill(child, syscall.SIGKILL) }()
 		checkLocked(t, path, true)
 	}
-	helper.Process.Kill()
-	helper.Wait()
+	if err := helper.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = helper.Wait() // Fails, since it was killed
 	if child == 0 {
 		t.Fatal("Expected the helper to start a child process")
 	}

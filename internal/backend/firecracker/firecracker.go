@@ -406,8 +406,7 @@ func (b *Backend) allocate(name, mark string) (*meta, error) {
 		return nil, fmt.Errorf("failed to create instance dir: %w", err)
 	}
 	if err := writeMeta(dir, m); err != nil {
-		os.RemoveAll(dir)
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	return m, nil
 }
@@ -487,7 +486,7 @@ func (b *Backend) imageLock(id string) chan struct{} {
 }
 
 // convertImage exports an OCI image's filesystem into an ext4 file.
-func (b *Backend) convertImage(ctx context.Context, image, dst string) error {
+func (b *Backend) convertImage(ctx context.Context, image, dst string) (err error) {
 	if err := os.MkdirAll(b.imagesDir(), 0o700); err != nil {
 		return fmt.Errorf("failed to create images dir: %w", err)
 	}
@@ -496,7 +495,7 @@ func (b *Backend) convertImage(ctx context.Context, image, dst string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create extract dir: %w", err)
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { b.warnLeft(tmp, os.RemoveAll(tmp)) }()
 
 	// The command is never run, it only allows images without a CMD
 	output, err := cli.Output(ctx, exec.CommandContext(ctx, "docker", "create", image, "/bin/true"), cli.ShortAnswer)
@@ -528,27 +527,35 @@ func (b *Backend) convertImage(ctx context.Context, image, dst string) error {
 	size := imageSize(contentBytes)
 
 	tmpImg := dst + ".tmp"
-	os.Remove(tmpImg)
+	_ = os.Remove(tmpImg) // If it is still there, OpenFile fails
 	f, err := os.OpenFile(tmpImg, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to create image file: %w", err)
 	}
-	f.Close()
-	if err := os.Truncate(tmpImg, size); err != nil {
-		os.Remove(tmpImg)
+	defer func() {
+		if err != nil {
+			b.warnLeft(tmpImg, os.Remove(tmpImg))
+		}
+	}()
+	if err := errors.Join(f.Truncate(size), f.Close()); err != nil {
 		return fmt.Errorf("failed to size image file: %w", err)
 	}
 
 	inodes := strconv.FormatInt(inodeCount(entries, size), 10)
 	if err := run(ctx, "mkfs.ext4", "-F", "-q", "-N", inodes, "-d", tmp, tmpImg); err != nil {
-		os.Remove(tmpImg)
 		return fmt.Errorf("failed to build rootfs: %w", err)
 	}
 	if err := os.Rename(tmpImg, dst); err != nil {
-		os.Remove(tmpImg)
 		return fmt.Errorf("failed to store rootfs: %w", err)
 	}
 	return nil
+}
+
+// warnLeft logs that something of a conversion could not be deleted.
+func (b *Backend) warnLeft(path string, err error) {
+	if err != nil && !os.IsNotExist(err) {
+		b.log.Warn().Err(err).Str("path", path).Msg("Failed to delete what a conversion left, which uses disk space until you delete it")
+	}
 }
 
 // exportTo streams a container's filesystem into dir.
@@ -569,8 +576,8 @@ func exportTo(ctx context.Context, cid, dir string) error {
 		return fmt.Errorf("failed to export container: %w", err)
 	}
 	if output, err := cli.CombinedOutput(ctx, untar); err != nil {
-		export.Process.Kill()
-		cli.Wait(ctx, export)
+		_ = export.Process.Kill()
+		_ = cli.Wait(ctx, export) // It fails, since it was killed
 		return fmt.Errorf("failed to extract container: %w, output: %s", err, cli.Printable(output))
 	}
 	if err := cli.Wait(ctx, export); err != nil {
@@ -656,7 +663,7 @@ func (b *Backend) injectFiles(ctx context.Context, dir, rootfs string, spec type
 		return fmt.Errorf("failed to create mount point: %w", err)
 	}
 	// Remove only the empty mount point, never the guest's files
-	defer os.Remove(mnt)
+	defer func() { _ = os.Remove(mnt) }()
 
 	umount := func() error {
 		cleanupCtx, cancel := b.cleanupContext(ctx)
@@ -665,7 +672,7 @@ func (b *Backend) injectFiles(ctx context.Context, dir, rootfs string, spec type
 	}
 	if err := run(ctx, "mount", "-o", "loop", rootfs, mnt); err != nil {
 		if ctx.Err() != nil {
-			umount() // It may have been mounted just before the command was stopped
+			_ = umount() // It may have been mounted just before the command was stopped
 		}
 		return fmt.Errorf("failed to mount rootfs: %w", err)
 	}
@@ -863,7 +870,7 @@ func (b *Backend) launch(dir string, m *meta) error {
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()
-	logFile.Close()
+	_ = logFile.Close() // The process has its own copy
 	if err != nil {
 		return fmt.Errorf("failed to start firecracker: %w", err)
 	}
@@ -873,15 +880,15 @@ func (b *Backend) launch(dir string, m *meta) error {
 	if err := writeMeta(dir, m); err != nil {
 		// Nothing could find the process later. SIGKILL cannot be ignored
 		if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
-			go cmd.Wait()
+			go func() { _ = cmd.Wait() }()
 			return errors.Join(err, fmt.Errorf("failed to stop firecracker, process %d still runs: %w", m.PID, killErr))
 		}
-		cmd.Wait()
+		_ = cmd.Wait()
 		return err
 	}
 
 	// Reap the process when it exits
-	go cmd.Wait()
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
 
@@ -1139,7 +1146,7 @@ func (b *Backend) Stop(ctx context.Context, id string, force bool) error {
 		// With reboot=k firecracker exits when the guest reboots. The
 		// connection drops during the reboot, so the result is ignored.
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		b.Exec(rctx, id, []string{"reboot"}, nil)
+		_, _ = b.Exec(rctx, id, []string{"reboot"}, nil)
 		cancel()
 		if waitGone(ctx, m.PID, vmJSON, 30*time.Second) {
 			return nil
@@ -1398,7 +1405,7 @@ func readMeta(dir string) (*meta, error) {
 }
 
 // writeMeta replaces meta.json atomically so readers never see a partial file.
-func writeMeta(dir string, m *meta) error {
+func writeMeta(dir string, m *meta) (err error) {
 	data, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -1407,17 +1414,16 @@ func writeMeta(dir string, m *meta) error {
 	if err != nil {
 		return fmt.Errorf("failed to write meta: %w", err)
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return fmt.Errorf("failed to write meta: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
+	defer func() {
+		if err != nil {
+			_ = os.Remove(f.Name()) // Otherwise it is deleted with the instance
+		}
+	}()
+	_, err = f.Write(data)
+	if err := errors.Join(err, f.Close()); err != nil {
 		return fmt.Errorf("failed to write meta: %w", err)
 	}
 	if err := os.Rename(f.Name(), filepath.Join(dir, "meta.json")); err != nil {
-		os.Remove(f.Name())
 		return fmt.Errorf("failed to write meta: %w", err)
 	}
 	return nil

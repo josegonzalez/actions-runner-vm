@@ -270,9 +270,10 @@ func (b *Backend) Get(ctx context.Context, id string) (*types.Instance, error) {
 	for _, m := range machines {
 		if m.Name == id {
 			status := types.StatusStopped
-			if m.State == "running" {
+			switch m.State {
+			case "running":
 				status = types.StatusRunning
-			} else if m.State == "starting" {
+			case "starting":
 				status = types.StatusStarting
 			}
 

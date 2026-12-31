@@ -280,6 +280,19 @@ func CheckNetworkLimit(t *testing.T, tool, name string) {
 	}
 }
 
+// Delete deletes an instance at the end of a test. The test fails if that does not work,
+// unless the instance does not exist.
+func Delete(t *testing.T, b types.Backend, name string) {
+	t.Helper()
+	err := b.Delete(context.Background(), name, true)
+	if err == nil {
+		return
+	}
+	if _, getErr := b.Get(context.Background(), name); !errors.Is(getErr, types.ErrInstanceNotFound) {
+		t.Errorf("Failed to delete %s: %v", name, err)
+	}
+}
+
 // CheckNetworkRefused checks that an instance is not created with a limit for a network
 // that knows none, and that the error names the setting.
 func CheckNetworkRefused(t *testing.T, b types.Backend, spec types.InstanceSpec) {
@@ -290,7 +303,7 @@ func CheckNetworkRefused(t *testing.T, b types.Backend, spec types.InstanceSpec)
 		t.Fatalf("ip link add: %v, output: %s", err, output)
 	}
 	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", link).Run() })
-	t.Cleanup(func() { _ = b.Delete(context.Background(), spec.Name, true) })
+	t.Cleanup(func() { Delete(t, b, spec.Name) })
 	spec.Network = link
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -306,7 +319,7 @@ func CheckNetworkRefused(t *testing.T, b types.Backend, spec types.InstanceSpec)
 func CheckDiskTooSmall(t *testing.T, b types.Backend, spec types.InstanceSpec) {
 	t.Helper()
 	spec.DiskGB = 1
-	t.Cleanup(func() { b.Delete(context.Background(), spec.Name, true) })
+	t.Cleanup(func() { Delete(t, b, spec.Name) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -360,7 +373,7 @@ func create(t *testing.T, b types.Backend, spec types.InstanceSpec, userData, wa
 	if err := os.WriteFile(spec.UserData, []byte(userData), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = b.Delete(context.Background(), spec.Name, true) })
+	t.Cleanup(func() { Delete(t, b, spec.Name) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -482,7 +495,7 @@ func Lifecycle(t *testing.T, b types.Backend, opts Options) {
 	t.Cleanup(func() {
 		if !deleted {
 			beforeDelete()
-			b.Delete(context.Background(), name, true)
+			Delete(t, b, name)
 		}
 	})
 

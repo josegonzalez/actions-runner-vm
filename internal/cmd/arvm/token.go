@@ -88,12 +88,20 @@ func runTokenCreate(cmd *cobra.Command, args []string) (err error) {
 		cmd.SilenceUsage = true // The error is not about how the command is used
 		return fmt.Errorf("failed to open %s: %w", cfg.Database.Path, err)
 	}
-	defer s.Close()
+	created := false
+	defer func() {
+		closeErr := s.Close()
+		if closeErr != nil && created {
+			closeErr = fmt.Errorf("the token was created, but closing the database failed: %w", closeErr)
+		}
+		err = errors.Join(err, closeErr)
+	}()
 
 	token, secret, err := s.CreateToken(tokenName, tokenScopes, lifetime)
 	if err != nil {
 		return fmt.Errorf("failed to create token: %w", err)
 	}
+	created = true
 
 	// It depends on the environment, which can be another one than that of the server
 	if database, err := store.FilePath(cfg.Database.Path); err == nil && database != "" {

@@ -433,7 +433,7 @@ func (s *Server) handleGetUsage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(data)
+	_ = json.NewEncoder(w).Encode(data) // Fails if the client is gone
 }
 
 func (s *Server) writeError(w http.ResponseWriter, status int, message string) {
