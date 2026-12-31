@@ -80,6 +80,14 @@ Then load the change:
 sudo apparmor_parser -r /etc/apparmor.d/fusermount3
 ```
 
+### Sysbox does not start
+
+`sysbox-fs`, a service of Sysbox, [sometimes hangs when it starts](https://github.com/nestybox/sysbox/issues/1047). Sysbox then stays off, and every runner fails with `failed to get sysbox-fs mountpoint`. If `systemctl is-active sysbox` does not print `active` on the Docker host, start it again:
+
+```bash
+sudo systemctl restart sysbox
+```
+
 ### Commands that never end
 
 Docker can lose the end of an empty input of `docker exec -i`. A command that reads its input to the end then waits forever. In our tests with Docker 29.4.2, that happened to 3 of 2400 commands with Sysbox 0.7.2, and to 49 of 14200 with `runc`. arvm avoids it: its own commands without input read `/dev/null` in the container. Two cases are left:
