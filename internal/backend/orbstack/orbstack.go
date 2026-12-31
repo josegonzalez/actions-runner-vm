@@ -135,7 +135,7 @@ func (b *Backend) Create(ctx context.Context, spec types.InstanceSpec) (*types.I
 
 	// Create the machine using orb create
 	if _, err := orb(ctx, b.createArgs(spec)...); err != nil {
-		if strings.Contains(err.Error(), "unknown flag") {
+		if strings.Contains(err.Error(), "unknown flag: --") {
 			return nil, fmt.Errorf("failed to create machine, cpus, memory_mb and disk_gb need Orbstack 2.2.0 or later, and isolation needs 2.1.2 or later unless the backend sets isolated to false: %w", err)
 		}
 		return nil, fmt.Errorf("failed to create machine: %w", err)
@@ -232,7 +232,7 @@ func orb(ctx context.Context, args ...string) (string, error) {
 	if result.ExitCode != 0 {
 		output := result.Stdout + result.Stderr
 		// Create looks for this. It comes before a long description of all flags
-		if i := strings.Index(output, "unknown flag"); i >= 0 && args[0] == "create" {
+		if i := strings.Index(output, "unknown flag: --"); i >= 0 && args[0] == "create" {
 			output, _, _ = strings.Cut(output[i:], "\n")
 		}
 		return "", fmt.Errorf("exit status %d, output: %s", result.ExitCode, cli.Printable([]byte(output)))

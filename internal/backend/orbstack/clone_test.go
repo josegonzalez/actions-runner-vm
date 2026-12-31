@@ -373,6 +373,15 @@ func TestCreate_UnknownFlag(t *testing.T) {
 	}
 	// Other commands do not have such a description
 	backendtest.CheckLongError(t, "Start", 1, b.Start(t.Context(), "vm"))
+
+	// The path of a file can have these words too
+	for _, output := range []string{"Error: open /tmp/unknown flag.yaml: permission denied", "Reading /tmp/unknown flag.yaml\nError: disk full"} {
+		backendtest.StandIn(t, map[string]string{"orb": "echo '" + output + "' >&2\nexit 1"})
+		_, err := b.Create(t.Context(), types.InstanceSpec{Name: "vm", Image: "ubuntu"})
+		if err == nil || strings.Contains(err.Error(), "need Orbstack") || !strings.HasSuffix(err.Error(), "output: "+output) {
+			t.Errorf("Expected only the output %q, got %v", output, err)
+		}
+	}
 }
 
 func TestOutputLimits(t *testing.T) {
