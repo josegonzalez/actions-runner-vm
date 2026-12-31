@@ -186,6 +186,7 @@ jobs:
     timeout-minutes: 30
     env:
       SYSBOX_VERSION: 0.7.2
+      SYSBOX_SHA256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
       IMAGE: nestybox/ubuntu-jammy-systemd-docker
     steps:
       - uses: actions/checkout@v7
@@ -212,6 +213,7 @@ jobs:
         run: |
           deb="sysbox-ce_${SYSBOX_VERSION}.linux_$(dpkg --print-architecture).deb"
           curl -fsSL -o "$RUNNER_TEMP/$deb" "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/$deb"
+          echo "$SYSBOX_SHA256  $RUNNER_TEMP/$deb" | sha256sum -c --strict -
           sudo apt-get install -y jq "$RUNNER_TEMP/$deb"
           docker info --format '{{json .Runtimes}}'
 

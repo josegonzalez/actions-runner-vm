@@ -3,7 +3,8 @@
 # the integration tests. Run as root. Restarts Docker.
 #
 # Usage: scripts/kata-setup.sh
-# Set KATA_VERSION (e.g. 4.5.0) to pick the release.
+# Set KATA_VERSION (e.g. 4.5.0) to pick the release. If its checksum is not below, also
+# set KATA_SHA256 to the one of its kata-static archive for this architecture.
 set -euo pipefail
 
 KATA_VERSION="${KATA_VERSION:-4.5.0}"
@@ -17,12 +18,24 @@ if [[ "$(id -u)" != 0 ]]; then
   exit 1
 fi
 
+archive="kata-static-${KATA_VERSION}-$(dpkg --print-architecture).tar.zst"
+case "$archive" in
+  kata-static-4.5.0-amd64.tar.zst) sum=959bbddf993cfb1d6ea2be6f1247f580d0ce6a27e6e1f63a9622b0cb751e10ad ;;
+  kata-static-4.5.0-arm64.tar.zst) sum=d973644884a1fcb3bcb754479695b0606c565a71ecfb1c2e8e7470b06df0528f ;;
+  *) sum="${KATA_SHA256:?must be the SHA-256 checksum of ${archive}, which is not in this script}" ;;
+esac
+
 apt-get update
 apt-get install -y curl jq zstd
 
 echo "kata ${KATA_VERSION}"
-curl -fsSL "$RELEASES/${KATA_VERSION}/kata-static-${KATA_VERSION}-$(dpkg --print-architecture).tar.zst" \
-  | tar --zstd -x -C /
+# Not /tmp, which can be in memory
+tmp="$(mktemp -d /var/tmp/arvm-kata.XXXXXX)"
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL -o "$tmp/$archive" "$RELEASES/${KATA_VERSION}/$archive"
+echo "$sum  $tmp/$archive" | sha256sum -c --strict -
+tar --zstd -x -C / -f "$tmp/$archive"
+rm "$tmp/$archive"
 for file in "$SHIM" "$CONFIG"; do
   if [[ ! -e "$file" ]]; then
     echo "${file} is missing from the Kata release" >&2
@@ -34,8 +47,7 @@ modprobe -a vhost_vsock vhost_net
 
 # Docker does not start with a broken daemon.json, so the new content is checked first
 daemon=/etc/docker/daemon.json
-new="$(mktemp /tmp/arvm-kata.XXXXXX)"
-trap 'rm -f "$new"' EXIT
+new="$tmp/daemon.json"
 if [[ -e "$daemon" ]]; then cat "$daemon"; fi \
   | jq -s --arg shim "$SHIM" --arg config "$CONFIG" \
     'if length == 0 then {}

@@ -4,49 +4,49 @@
 # rootfs keeps its file ownership.
 #
 # Usage: scripts/firecracker-test-assets.sh <output-dir>
-# Set FIRECRACKER_VERSION (e.g. v1.10.1) to pin the release.
+# The versions are fixed, so that their checksums can be compared. To use newer ones, change
+# them here with their checksums.
 set -euo pipefail
 
 OUT="${1:?usage: $0 <output-dir>}"
 ARCH="$(uname -m)"
-S3="https://s3.amazonaws.com/spec.ccfc.min"
-RELEASES="https://github.com/firecracker-microvm/firecracker/releases"
+FIRECRACKER=v1.19.0
+KERNEL=6.18.69
+ARTIFACTS="https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261230-4c4355622379-0/${ARCH}"
+RELEASE="https://github.com/firecracker-microvm/firecracker/releases/download/${FIRECRACKER}"
+
+case "$ARCH" in
+  x86_64) sums="\
+400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a  firecracker.tgz
+a511a79233110a04fd1b5488cf9eb39730b19ac32048786b36ec2051574e21d0  vmlinux
+64b3dd53764d254ccf2e64324c951c7105db8ae55222e73ba414ce2b15f13160  rootfs.squashfs" ;;
+  aarch64) sums="\
+73ff6d342a3a318c8c233325dbcbc422ee40713ea174d53c190bf76cd2f6d19d  firecracker.tgz
+151d47fd89bbda0eabcb48fc4917ae72580d39a2c890a1870d2b2913c37613b1  vmlinux
+77a73692423b2e33315d745ec40e26550ed6c6692a2173af42021b21ffde6141  rootfs.squashfs" ;;
+  *) echo "no test files for ${ARCH}" >&2; exit 1 ;;
+esac
 
 mkdir -p "$OUT"
 cd "$OUT"
+# The files only get their final names once all of them are checked and complete
+tmp="$(mktemp -d "$PWD/download.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
 
-version="${FIRECRACKER_VERSION:-}"
-if [[ -z "$version" ]]; then
-  version="$(basename "$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$RELEASES/latest")")"
-fi
-echo "firecracker ${version}"
-curl -fsSL "$RELEASES/download/${version}/firecracker-${version}-${ARCH}.tgz" | tar -xz
-mv "release-${version}-${ARCH}/firecracker-${version}-${ARCH}" firecracker
-rm -rf "release-${version}-${ARCH}"
+curl -fsSL -o firecracker.tgz "$RELEASE/firecracker-${FIRECRACKER}-${ARCH}.tgz"
+curl -fsSL -o vmlinux "$ARTIFACTS/vmlinux-${KERNEL}"
+curl -fsSL -o rootfs.squashfs "$ARTIFACTS/ubuntu-24.04.squashfs"
+sha256sum -c --strict <<<"$sums"
+
+tar -xzf firecracker.tgz
+mv "release-${FIRECRACKER}-${ARCH}/firecracker-${FIRECRACKER}-${ARCH}" firecracker
 chmod +x firecracker
 
-prefix="$(curl -fsSL "$S3?list-type=2&prefix=firecracker-ci/&delimiter=/" \
-  | grep -oP "(?<=<Prefix>)firecracker-ci/[0-9]{8}-[^/]+/(?=</Prefix>)" \
-  | sort | tail -1)"
-echo "artifacts ${prefix}"
-
-kernel_key="$(curl -fsSL "$S3?list-type=2&prefix=${prefix}${ARCH}/vmlinux-" \
-  | grep -oP "(?<=<Key>)(${prefix}${ARCH}/vmlinux-[0-9]+\.[0-9]+\.[0-9]{1,3})(?=</Key>)" \
-  | sort -V | tail -1)"
-curl -fsSL -o vmlinux "$S3/${kernel_key}"
-echo "kernel ${kernel_key}"
-
-rootfs_key="$(curl -fsSL "$S3?list-type=2&prefix=${prefix}${ARCH}/ubuntu-" \
-  | grep -oP "(?<=<Key>)(${prefix}${ARCH}/ubuntu-[0-9]+\.[0-9]+\.squashfs)(?=</Key>)" \
-  | sort -V | tail -1)"
-curl -fsSL -o rootfs.squashfs "$S3/${rootfs_key}"
-echo "rootfs ${rootfs_key}"
-
 # The CI rootfs is squashfs; the backend needs ext4
-rm -rf squashfs-root
 unsquashfs -q rootfs.squashfs
 truncate -s 1G rootfs.ext4
 mkfs.ext4 -q -F -d squashfs-root rootfs.ext4
-rm -rf squashfs-root rootfs.squashfs
 
-ls -la "$OUT"
+mv firecracker vmlinux rootfs.ext4 ..
+ls -la ../firecracker ../vmlinux ../rootfs.ext4
