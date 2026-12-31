@@ -75,10 +75,14 @@ See the [command reference](docs/command-reference.md) for all flags and options
 - [Configuration](docs/configuration.md) - every setting in the configuration file, with defaults
 - [Gitea](docs/gitea.md) - running the jobs of a self-hosted Gitea server
 - [Workflows](docs/workflows.md) - switching to GitHub's runners when arvm is off, and public repositories
-- [Backends](docs/backends.md) - choosing where runners run, and setting up Orbstack, Incus and LXD
-- [Multiple hosts](docs/multiple-hosts.md) - spreading runners over several machines
-- [Nested containers](docs/nested-containers.md) - running Docker inside runners with Incus or Sysbox, and isolating runners with Kata Containers
+- [Backends](docs/backends.md) - choosing where runners run, with images, limits and tools
+- [Orbstack](docs/orbstack.md) - runners as Linux machines on a Mac, and cloning them from a base
+- [Incus](docs/incus.md) - runners in Incus containers or VMs
+- [LXD](docs/lxd.md) - runners in LXD VMs
+- [Docker](docs/docker.md) - runners in containers with Sysbox or Kata Containers
 - [Firecracker](docs/firecracker.md) - running each runner in a Firecracker microVM
+- [Multiple hosts](docs/multiple-hosts.md) - spreading runners over several machines
+- [Nested containers](docs/nested-containers.md) - running Docker inside runners, and a registry mirror
 - [Running as a service](docs/systemd.md) - keeping arvm running with systemd
 - [HTTP API](docs/http-api.md) - endpoints, authentication and metrics
 - [Architecture](docs/architecture.md) - how a queued job becomes a runner, and how runners are cleaned up

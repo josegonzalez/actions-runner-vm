@@ -134,7 +134,7 @@ func (d *doctor) backendFix(b config.BackendConfig) string {
 	case types.BackendFirecracker:
 		return "Firecracker needs root, KVM and some programs. See " + docs + "firecracker.md#host-requirements"
 	case types.BackendOrbstack:
-		command, needs = []string{"orb", "version"}, "See "+docs+"backends.md#orbstack"
+		command, needs = []string{"orb", "version"}, "See "+docs+"orbstack.md"
 	case types.BackendDocker:
 		command = []string{"docker"}
 		if b.Remote != "" {
@@ -178,7 +178,7 @@ func (d *doctor) orbstackVersion(ctx context.Context, backends []config.BackendC
 		})
 		if oldest, settings := b.NeedsVersion(limits); installed.Before(oldest) {
 			return problem(fmt.Sprintf("%s, but %s of backend %s need %s or later", installed, settings, cfg.Name, oldest),
-				"Run: orb update. Without an update, change these settings, see "+docs+"backends.md#orbstack")
+				"Run: orb update. Without an update, change these settings, see "+docs+"orbstack.md")
 		}
 	}
 	return ok("%s", installed)
