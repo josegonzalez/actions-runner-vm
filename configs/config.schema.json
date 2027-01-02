@@ -716,6 +716,16 @@
               "object",
               "null"
             ]
+          },
+          "min_free_disk_gb": {
+            "maximum": 1048576,
+            "minimum": 0,
+            "description": "Create no runners on this backend while its disk has less free space, in GB of 1024 MB. 0 turns the check off. Only for orbstack.",
+            "default": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,

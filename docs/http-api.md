@@ -267,7 +267,7 @@ If arvm listens on an address other than localhost and the mode is `none` or `op
 | Field | Description |
 |-------|-------------|
 | `enabled` | Whether new runners are allowed in the pool. |
-| `available` | `false` if the pool's backend did not work when arvm started, and [has not worked since](multiple-hosts.md#hosts-that-are-down). The pool gets no runners then. Servers of older versions do not send it. |
+| `available` | `false` if the pool's backend did not work when arvm started, and [has not worked since](multiple-hosts.md#hosts-that-are-down). The pool gets no runners then. Servers of older versions do not send it. It stays `true` while the backend has too little [free disk space](orbstack.md#free-disk-space), although the pool gets no runners then either. |
 | `pending_runners` | Runners that are being set up. |
 
 ## Job fields

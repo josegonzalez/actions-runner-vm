@@ -121,7 +121,13 @@ type BackendConfig struct {
 	Settings map[string]string `yaml:"settings" toml:"settings" json:"settings"`
 	// Cloning runners from a prepared base. Only for orbstack
 	Clone CloneConfig `yaml:"clone" toml:"clone" json:"clone"`
+	// Create no runners on this backend while its disk has less free space, in GB of
+	// 1024 MB. 0 turns the check off. Only for orbstack
+	MinFreeDiskGB int `yaml:"min_free_disk_gb" toml:"min_free_disk_gb" json:"min_free_disk_gb" jsonschema:"minimum=0,maximum=1048576,default=0"`
 }
+
+// maxMinFreeDiskGB is the highest min_free_disk_gb, a PB, so that it fits in bytes.
+const maxMinFreeDiskGB = 1 << 20
 
 // defaultBaseMaxAge is how old a base may get unless the configuration says
 // otherwise.
@@ -626,6 +632,12 @@ func (c *Config) Validate() error {
 		}
 		if b.Clone.Enabled && types.BackendType(b.Type) != types.BackendOrbstack {
 			return fmt.Errorf("backend %q cannot set clone.enabled, since its type is %s and only orbstack supports it", b.Name, b.Type)
+		}
+		if b.MinFreeDiskGB < 0 || b.MinFreeDiskGB > maxMinFreeDiskGB {
+			return fmt.Errorf("backend %q must have a min_free_disk_gb from 0 to %d", b.Name, maxMinFreeDiskGB)
+		}
+		if b.MinFreeDiskGB > 0 && types.BackendType(b.Type) != types.BackendOrbstack {
+			return fmt.Errorf("backend %q cannot set min_free_disk_gb, since its type is %s and only orbstack supports it", b.Name, b.Type)
 		}
 	}
 

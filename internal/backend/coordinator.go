@@ -34,8 +34,11 @@ type Coordinator struct {
 	maintainers     []maintainer
 	checkers        map[string]checker
 	finders         map[string]finder
+	disks           map[string]*disk // Backends with min_free_disk_gb
 	log             *logging.Logger
 	initializeLimit time.Duration
+	diskInterval    time.Duration
+	diskLimit       time.Duration
 
 	mu     sync.RWMutex // Protects states
 	states map[string]state
@@ -76,8 +79,11 @@ func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *log
 		backends:        make(map[string]types.Backend),
 		checkers:        make(map[string]checker),
 		finders:         make(map[string]finder),
+		disks:           make(map[string]*disk),
 		log:             log,
 		initializeLimit: InitializeLimit,
+		diskInterval:    diskInterval,
+		diskLimit:       diskLimit,
 		states:          make(map[string]state),
 	}
 
@@ -104,6 +110,9 @@ func NewCoordinator(configs []config.BackendConfig, m *metrics.Metrics, log *log
 		}
 		if f, ok := backend.(finder); ok {
 			c.finders[cfg.Name] = f
+		}
+		if r, ok := backend.(diskReader); ok && cfg.MinFreeDiskGB > 0 {
+			c.disks[cfg.Name] = &disk{reader: r, min: uint64(cfg.MinFreeDiskGB) * gib, reading: make(chan struct{}, 1)}
 		}
 		c.backends[cfg.Name] = Instrument(backend, m)
 	}

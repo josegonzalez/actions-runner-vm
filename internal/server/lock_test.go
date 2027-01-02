@@ -82,6 +82,8 @@ func TestNew_FailureReleasesDatabase(t *testing.T) {
 // recorder counts how often the parts of a server are started and stopped.
 type recorder struct {
 	initialized, maintained, runnersStarted, runnersStopped, listenerStarted, listenerStopped, movedRemoved atomic.Int32
+	// disksRead counts the readings of free disk space before runners and listeners start
+	disksRead atomic.Int32
 	initializeErr, runnersErr, listenerErr                                                                  error
 	// ctx is the context that the runner manager got
 	ctx context.Context
@@ -100,6 +102,14 @@ func (r recordingBackends) Maintain(ctx context.Context) {
 	r.maintained.Add(1)
 	<-ctx.Done()
 }
+
+func (r recordingBackends) ReadDisks(context.Context) {
+	if r.runnersStarted.Load() == 0 && r.listenerStarted.Load() == 0 {
+		r.disksRead.Add(1)
+	}
+}
+
+func (r recordingBackends) WatchDisks(ctx context.Context) { <-ctx.Done() }
 
 type recordingRunners struct{ *recorder }
 
@@ -213,6 +223,9 @@ func TestRun_StartFails(t *testing.T) {
 			}
 			if name == "listener" && rec.movedRemoved.Load() != 1 {
 				t.Error("Expected the runners of moved pools to be removed before the listener starts")
+			}
+			if n := rec.disksRead.Load(); n != 1 {
+				t.Errorf("Expected the free disk space to be read once before runners and listeners start, got %d", n)
 			}
 			checkReleased(t, srv)
 		})

@@ -589,6 +589,10 @@ func (b *fakeBackends) Initialize(ctx context.Context) error {
 
 func (b *fakeBackends) Retry(context.Context, func(ctx context.Context, name string)) {}
 
+func (b *fakeBackends) ReadDisks(context.Context) {}
+
+func (b *fakeBackends) WatchDisks(ctx context.Context) { <-ctx.Done() }
+
 func (b *fakeBackends) Maintain(ctx context.Context) {
 	close(b.started)
 	<-ctx.Done()
@@ -746,6 +750,29 @@ func TestPoolsWatchBackends(t *testing.T) {
 	}
 	if srv.poolMgr.Get("p1").Available {
 		t.Error("Expected the pool to be unavailable")
+	}
+}
+
+// The pools follow what the backends read about their free disk space.
+func TestPoolsWatchDisks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	valid := newTestServer(t, "")
+	valid.shutdown()
+	cfg := *valid.cfg
+	cfg.Backends = []config.BackendConfig{{Name: "o1", Type: "orbstack", MinFreeDiskGB: 1 << 20}}
+	cfg.Pools = []config.PoolConfig{{Name: "p1", Backend: "o1", Labels: []string{"linux"}, MaxRunners: 5, Ephemeral: true}}
+	srv, err := New(&cfg, logging.New("fatal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.shutdown()
+
+	if srv.poolMgr.Get("p1").LowOnDisk {
+		t.Error("Expected the pool to have enough space before the first reading")
+	}
+	srv.backends.ReadDisks(context.Background())
+	if !srv.poolMgr.Get("p1").LowOnDisk {
+		t.Error("Expected the pool to be low on disk, since no disk has a PB free")
 	}
 }
 

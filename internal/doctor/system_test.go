@@ -247,6 +247,52 @@ func TestBackends_OrbstackUnavailable(t *testing.T) {
 	o.expect(Skipped, "Orbstack version", `"backend orb"`)
 }
 
+// The free disk space of an Orbstack backend is compared with its min_free_disk_gb,
+// whether the backend works or not.
+func TestBackends_OrbstackDisk(t *testing.T) {
+	const gib = 1 << 30
+	failure := errors.New("failure")
+	for _, tt := range []struct {
+		name   string
+		limit  string
+		free   uint64
+		err    error
+		status Status
+		parts  []string
+	}{
+		{name: "enough", limit: "40", free: 40 * gib, status: OK, parts: []string{"40.0 GB free, at least 40"}},
+		{name: "low", limit: "40", free: 39*gib + gib/2, status: Warning, parts: []string{
+			"only 39.5 GB free in ", "HUAQ24HBR6.dev.orbstack/data, less than min_free_disk_gb: 40, so arvm creates no runners on it",
+			"Delete files that you do not need, or lower max_runners or instance.disk_gb of its pools",
+		}},
+		{name: "unknown", limit: "40", err: failure, status: Skipped, parts: []string{"the free space of ", "is unknown: failure"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSetup(t)
+			data := filepath.Join(s.home, "Library", "Group Containers", "HUAQ24HBR6.dev.orbstack", "data")
+			if err := os.MkdirAll(data, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			s.opts.Free = func(dir string) (uint64, error) {
+				if dir == data || dir == s.home {
+					return tt.free, tt.err
+				}
+				return 212e9, nil
+			}
+			s.backends = dockerBackend + "  - {name: orb, type: orbstack, min_free_disk_gb: " + tt.limit + "}\n"
+			o := s.run()
+			o.expect(tt.status, "disk of backend orb", tt.parts...)
+			o.only("backend orb", "Orbstack version", "disk of backend orb", "disk") // The database is below the home directory too
+		})
+	}
+
+	s := newSetup(t)
+	s.backends = dockerBackend + "  - {name: orb, type: orbstack}\n"
+	if found := s.run().find("disk of backend orb"); len(found) != 0 {
+		t.Errorf("Expected no check without min_free_disk_gb, got %+v", found)
+	}
+}
+
 // The client of Incus creates its configuration and cache if they are missing.
 func TestBackends_IncusConfiguration(t *testing.T) {
 	s := newSetup(t)

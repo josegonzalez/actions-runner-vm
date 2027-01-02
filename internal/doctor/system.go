@@ -33,6 +33,12 @@ func (d *doctor) backendChecks() []check {
 		checks = append(checks, c)
 		if types.BackendType(b.Type) == types.BackendOrbstack {
 			orbstacks, names = append(orbstacks, b), append(names, c.name)
+			if b.MinFreeDiskGB > 0 {
+				checks = append(checks, check{
+					name: "disk of " + c.name, slow: "Run: df -h ~",
+					run: func(context.Context) []Result { return []Result{d.backendDisk(b)} },
+				})
+			}
 		}
 	}
 	if len(orbstacks) > 0 {
@@ -46,6 +52,27 @@ func (d *doctor) backendChecks() []check {
 
 // backendCheck returns the name of the check of a backend.
 func backendCheck(name string) string { return "backend " + name }
+
+// backendDisk compares the free disk space of an Orbstack backend with its
+// min_free_disk_gb, as the server does.
+func (d *doctor) backendDisk(b config.BackendConfig) Result {
+	home, err := d.Home()
+	if err != nil {
+		return skipped("the home directory is unknown: %v", err)
+	}
+	free, dir, err := orbstack.FreeDisk(home, d.Free)
+	if err != nil {
+		return skipped("the free space of %s is unknown: %v", dir, err)
+	}
+	const gib = 1 << 30
+	if free < uint64(b.MinFreeDiskGB)*gib {
+		return warning(
+			fmt.Sprintf("only %.1f GB free in %s, less than min_free_disk_gb: %d, so arvm creates no runners on it", float64(free)/gib, dir, b.MinFreeDiskGB),
+			"Delete files that you do not need, or lower max_runners or instance.disk_gb of its pools",
+		)
+	}
+	return ok("%.1f GB free, at least %d", float64(free)/gib, b.MinFreeDiskGB)
+}
 
 func (d *doctor) backend(ctx context.Context, b config.BackendConfig) []Result {
 	coordinator, err := backend.NewCoordinator(d.cfg.Backends, metrics.New(), d.quiet)

@@ -53,8 +53,9 @@ func New(maxRunners int, runnerCreator RunnerCreator, poolMgr *pool.Manager, log
 func (d *Dispatcher) SetMaxRunners(maxRunners int) { d.maxRunners.Store(int64(maxRunners)) }
 
 // Capacity returns how many jobs a group can run at once, which is 0 while arvm is
-// paused. It excludes disabled pools, free places on backends that do not work, places
-// that kept machines take, and global capacity that other groups are using.
+// paused. It excludes disabled pools, free places on backends that do not work or have
+// too little free disk space, places that kept machines take, and global capacity that
+// other groups are using.
 func (d *Dispatcher) Capacity(g pool.Group) (int, error) {
 	if _, paused := d.poolMgr.Paused(); paused {
 		return 0, nil
@@ -64,7 +65,7 @@ func (d *Dispatcher) Capacity(g pool.Group) (int, error) {
 		return 0, fmt.Errorf("failed to count active runners: %w", err)
 	}
 
-	limit, err := d.poolMgr.BusyOnUnavailable(g)
+	limit, err := d.poolMgr.BusyOnBlocked(g)
 	if err != nil {
 		return 0, err
 	}
