@@ -34,6 +34,8 @@ type Manager struct {
 	attempts map[string]Attempts
 	// available is set by WatchBackends
 	available func(backend string) bool
+	// lowOnDisk is set by WatchDisks
+	lowOnDisk func(backend string) bool
 	// pausedSince is zero unless arvm is paused
 	pausedSince time.Time
 	// pauseLogged is when the log last said that arvm is paused
@@ -95,6 +97,7 @@ type Pool struct {
 	Config    config.PoolConfig
 	Enabled   bool
 	Available bool // Whether its backend works. Only set in copies
+	LowOnDisk bool // Whether its backend has too little free disk space. Only set in copies
 }
 
 // NewManager creates a new pool manager.
@@ -109,6 +112,7 @@ func NewManager(pools []config.PoolConfig, s *store.Store, log *logging.Logger) 
 		closed:   make(chan struct{}, 1),
 
 		available: func(string) bool { return true },
+		lowOnDisk: func(string) bool { return false },
 	}
 
 	for _, cfg := range pools {
@@ -128,10 +132,18 @@ func (m *Manager) WatchBackends(available func(backend string) bool) {
 	m.available = available
 }
 
+// WatchDisks sets what says whether a backend has too little free disk space for new
+// runners. Without it, none has. It must be called before the manager is used, and
+// lowOnDisk must not call the manager.
+func (m *Manager) WatchDisks(lowOnDisk func(backend string) bool) {
+	m.lowOnDisk = lowOnDisk
+}
+
 // copyOf returns a copy of a pool. The caller holds the mutex.
 func (m *Manager) copyOf(p *Pool) Pool {
 	pool := *p
 	pool.Available = m.available(p.Config.Backend)
+	pool.LowOnDisk = m.lowOnDisk(p.Config.Backend)
 	return pool
 }
 
@@ -427,7 +439,8 @@ func (m *Manager) GroupsOf(provider string) []Group {
 }
 
 // EnabledConfigs returns the configuration of the group's pools that can get runners:
-// those that are enabled and whose backend works. There are none while arvm is paused.
+// those that are enabled and whose backend works and has enough free disk space. There
+// are none while arvm is paused.
 func (m *Manager) EnabledConfigs(g Group) []config.PoolConfig {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -437,23 +450,23 @@ func (m *Manager) EnabledConfigs(g Group) []config.PoolConfig {
 
 	var configs []config.PoolConfig
 	for _, name := range g.Pools {
-		if p := m.pools[name]; p != nil && p.Enabled && m.available(p.Config.Backend) {
+		if p := m.pools[name]; p != nil && p.Enabled && m.available(p.Config.Backend) && !m.lowOnDisk(p.Config.Backend) {
 			configs = append(configs, p.Config)
 		}
 	}
 	return configs
 }
 
-// BusyOnUnavailable counts the busy runners of the group's pools whose backend does not
-// work. GitHub still counts their jobs.
-func (m *Manager) BusyOnUnavailable(g Group) (int, error) {
+// BusyOnBlocked counts the busy runners of the group's pools whose backend does not
+// work or has too little free disk space. GitHub still counts their jobs.
+func (m *Manager) BusyOnBlocked(g Group) (int, error) {
 	busy := 0
 	for _, name := range g.Pools {
 		status, err := m.GetStatus(name)
 		if err != nil {
 			return 0, fmt.Errorf("failed to count runners of pool %s: %w", name, err)
 		}
-		if status != nil && !status.Available {
+		if status != nil && (!status.Available || status.LowOnDisk) {
 			busy += status.BusyRunners
 		}
 	}
@@ -597,6 +610,7 @@ func (m *Manager) GetStatus(name string) (*Status, error) {
 		Name:           name,
 		Enabled:        pool.Enabled,
 		Available:      pool.Available,
+		LowOnDisk:      pool.LowOnDisk,
 		TotalRunners:   sumCounts(counts),
 		IdleRunners:    counts["idle"].Total,
 		BusyRunners:    counts["busy"].Total,
@@ -609,6 +623,7 @@ type Status struct {
 	Name           string `json:"name"`
 	Enabled        bool   `json:"enabled"`
 	Available      bool   `json:"available"`
+	LowOnDisk      bool   `json:"-"`
 	TotalRunners   int    `json:"total_runners"`
 	IdleRunners    int    `json:"idle_runners"`
 	BusyRunners    int    `json:"busy_runners"`

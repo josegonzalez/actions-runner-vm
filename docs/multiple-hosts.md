@@ -86,7 +86,7 @@ A host must be trusted. The program of its backend, such as `incus` or `docker`,
 
 When arvm starts, it checks all backends at the same time, for up to 30 seconds each. If at least one works, it starts, and logs an error for each of the others. If none works, it exits with `failed to initialize backends` and the error of each.
 
-A pool whose backend did not work gets no runners. New jobs go to other pools with the same labels, or wait on GitHub or Gitea. A Gitea job can also go to a pool with more labels. Its [status](http-api.md#pool-fields) has `"available": false`, and the [dashboard](dashboard.md) shows `backend unavailable`.
+A pool whose backend did not work gets no runners. New jobs go to other pools with the same labels, or wait on GitHub or Gitea. A Gitea job can also go to a pool with more labels. Its [status](http-api.md#pool-fields) has `"available": false`, and the [dashboard](dashboard.md) shows `backend unavailable`. A pool whose backend has too little [free disk space](orbstack.md#free-disk-space) gets no runners in the same way, but keeps `"available": true`.
 
 - **Trying again:** arvm checks the backend again after 10 seconds, and then waits twice as long each time, up to 5 minutes. Once the backend works, arvm logs `Backend is available now`, and its pools get runners within 10 seconds. If its runners are [clones](orbstack.md#cloning-runners-from-a-base), arvm deletes the bases that are no longer needed first.
 - **Existing runners:** arvm keeps the runners that it has on such a backend, and does not ask the backend about them. Those that have to be deleted are deleted as soon as it works again. Until then, deleting one by hand fails with `backend <name> is unavailable`.

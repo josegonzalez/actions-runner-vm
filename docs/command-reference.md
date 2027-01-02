@@ -76,6 +76,7 @@ Run it as the user that runs the server and with the same `PATH`, since the chec
 - The output can have the names of users, accounts, repositories, backends and scale sets, paths, the IDs of the app and its installation, and the addresses of servers. arvm hides the keys and tokens that it knows or recognizes, but check the output before you post it publicly.
 - A backend that does not work is a `warning` that names its pools if another one works, since arvm then starts without it. It is a `problem` if none works, or if there are enabled pools but none of them has a backend that works. If doctor cannot read the database, it takes the enabled pools from the configuration, without changes by `arvmctl`.
 - A network or profile that a pool uses but its backend does not have is a `warning` that names the pools. See [Networks and profiles](backends.md#networks-and-profiles).
+- An Orbstack backend with [`min_free_disk_gb`](orbstack.md#free-disk-space) gets a line `disk of backend <name>`. It is a `warning` if less space is free, since arvm then creates no runners on it. It is not a `problem`, since arvm still starts.
 - As root, it does not open a database that another user can change. The line then says which user to run it as.
 - It does not look at access control lists. If you use them, check who can change the paths in a command before you run it with `sudo`.
 - With a `gitea` section, it lists the runners of `gitea.scope` with the token. It cannot tell whether the token may also create runners.

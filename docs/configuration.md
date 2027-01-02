@@ -335,6 +335,7 @@ backends:
 | `settings` | None | Options that depend on the type. See the page of each backend: [Orbstack](orbstack.md#isolated-machines), [Incus](incus.md), [LXD](lxd.md), [Docker](docker.md) and [Firecracker](firecracker.md). |
 | `clone.enabled` | `false` | Clone runners from a prepared base, so that they start faster. Only for `orbstack`. See [Cloning runners from a base](orbstack.md#cloning-runners-from-a-base). |
 | `clone.base_max_age` | `7d` | Age after which a base is rebuilt, such as `12h` or `7d`. |
+| `min_free_disk_gb` | `0` | Create no runners on the backend while less disk space is free, in GB of 1024 MB. `0` turns the check off. Only for `orbstack`. See [Free disk space](orbstack.md#free-disk-space). |
 
 ## Pools
 

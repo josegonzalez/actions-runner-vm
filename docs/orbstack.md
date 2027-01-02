@@ -106,6 +106,26 @@ Docker still works inside isolated runners, with [`nested: true`](nested-contain
 
 All Orbstack machines share one Linux kernel, even isolated ones, so a kernel exploit in a job can still escape. Do not use this backend for code you do not trust. See [Orbstack's security model](https://docs.orbstack.dev/machines/isolated).
 
+## Free disk space
+
+All Orbstack machines keep their disks in files on your Mac, which grow as jobs write. If that disk fills up, jobs fail in the middle of a step, and the rest of the Mac suffers too. With `min_free_disk_gb`, arvm creates no runners while less space is free:
+
+```yaml
+backends:
+  - name: orbstack-local
+    type: orbstack
+    min_free_disk_gb: 40
+```
+
+- **What counts:** the free space of the disk with Orbstack's data, `~/Library/Group Containers/HUAQ24HBR6.dev.orbstack/data`, in GB of 1024 MB, like `disk_gb`. If that directory is missing or cannot be read, arvm reads that of the home directory instead, which is the same disk unless Orbstack's data was moved. macOS can free more space on demand than it reports as free.
+- **When:** arvm reads it when it starts, before the first runner, and then every 30 seconds.
+- **Too little:** the backend's pools get no runners, also none for `min_runners`, and arvm takes no jobs for them from GitHub, as for a [backend that does not work](multiple-hosts.md#hosts-that-are-down). New jobs go to other pools with the same labels, or wait on GitHub or Gitea. arvm logs a warning with the free space and the limit. Existing runners are not stopped. No [base](#cloning-runners-from-a-base) is rebuilt either, since that only starts when a runner is created.
+- **Enough again:** arvm logs it at the next reading, and the pools get runners within about 10 seconds after that.
+- **Cannot be read:** arvm logs a warning, and creates runners as if there were enough space, so that a broken check does not stop all jobs. It reads again 30 seconds later.
+- **Not a guarantee:** runners that start before the next reading all see the same value, and running jobs keep writing. Leave room for that: what a few jobs write at the same time, plus the size of a base with cloning.
+- **Where it shows:** in the log and in [`arvm doctor`](command-reference.md#check-the-setup). The [pool status](http-api.md#pool-fields) and the dashboard do not show it, and `available` stays `true`.
+- **Changing the value** needs a restart.
+
 ## Proxy on Orbstack
 
 `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the environment of the server only apply to arvm itself, and do not reach the runners. If runners need a proxy, there are two ways:

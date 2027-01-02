@@ -1000,6 +1000,61 @@ pools: [{name: p1, backend: b1, labels: [linux], instance: {image: i}}]
 	}
 }
 
+func TestMinFreeDiskGB(t *testing.T) {
+	validate := func(backendType, value string) error {
+		t.Helper()
+		settings := "{}"
+		if backendType == "firecracker" {
+			settings = "{kernel: k}"
+		}
+		cfg, err := Parse([]byte(`
+github: {app_id: 1, installation_id: 2, private_key: key, scope: {type: organization, name: o}}
+backends: [{name: b1, type: `+backendType+`, settings: `+settings+`, min_free_disk_gb: `+value+`}]
+pools: [{name: p1, backend: b1, labels: [linux], instance: {image: i}}]
+`), "yaml")
+		if err != nil {
+			return err
+		}
+		return cfg.Validate()
+	}
+
+	for _, tt := range []struct {
+		backendType, value, err string
+	}{
+		{"orbstack", "40", ""},
+		{"orbstack", "0", ""},
+		{"orbstack", "1048576", ""},
+		{"docker", "0", ""},
+		{"firecracker", "0", ""},
+		{"orbstack", "-1", "backends[0].min_free_disk_gb: must not be negative"},
+		{"orbstack", "1048577", `backend "b1" must have a min_free_disk_gb from 0 to 1048576`},
+		{"docker", "10", `backend "b1" cannot set min_free_disk_gb, since its type is docker and only orbstack supports it`},
+		{"incus-vm", "1", `backend "b1" cannot set min_free_disk_gb, since its type is incus-vm and only orbstack supports it`},
+	} {
+		err := validate(tt.backendType, tt.value)
+		if tt.err == "" && err != nil {
+			t.Errorf("%s with %s: unexpected error: %v", tt.backendType, tt.value, err)
+		}
+		if tt.err != "" && (err == nil || err.Error() != tt.err) {
+			t.Errorf("%s with %s: expected %q, got %v", tt.backendType, tt.value, tt.err, err)
+		}
+	}
+
+	// The schema keeps such values out of files, but not out of a configuration that a
+	// program makes
+	for _, value := range []int{-1, 1048577} {
+		cfg := &Config{
+			GitHub:   GitHubConfig{AppID: 1, InstallationID: 2, PrivateKey: "key", Scope: ScopeConfig{Type: "organization", Name: "o"}},
+			Backends: []BackendConfig{{Name: "b1", Type: "orbstack", MinFreeDiskGB: value}},
+			Pools:    []PoolConfig{{Name: "p1", Backend: "b1", Labels: []string{"linux"}, Instance: InstanceConfig{Image: "i"}}},
+		}
+		want := `backend "b1" must have a min_free_disk_gb from 0 to 1048576`
+		if err := cfg.Validate(); err == nil || err.Error() != want {
+			t.Errorf("%d: expected %q, got %v", value, want, err)
+		}
+	}
+}
+
 // Such a value would be an option for the backend's tool.
 func TestValidate_RemoteLikeOption(t *testing.T) {
 	for _, setting := range []string{"remote: --force-local", "project: -v", "remote: pi1", "project: a-b"} {

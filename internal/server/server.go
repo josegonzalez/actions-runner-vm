@@ -90,6 +90,8 @@ type backends interface {
 	Initialize(ctx context.Context) error
 	Retry(ctx context.Context, prepare func(ctx context.Context, name string))
 	Maintain(ctx context.Context)
+	ReadDisks(ctx context.Context)
+	WatchDisks(ctx context.Context)
 }
 
 // runnerManager is the part of runner.Manager that the server controls.
@@ -211,6 +213,7 @@ func newWithStore(cfg *config.Config, s *store.Store, log *logging.Logger) (*Ser
 	// Initialize pool manager
 	poolMgr := pool.NewManager(cfg.Pools, s, log.WithComponent("pool"))
 	poolMgr.WatchBackends(coord.Available)
+	poolMgr.WatchDisks(coord.LowOnDisk)
 
 	baseMaxAges, err := baseMaxAges(cfg.Backends)
 	if err != nil {
@@ -449,6 +452,12 @@ func (s *Server) Run(ctx context.Context) error {
 	// the backends to be initialized
 	stopMaintain := startBackground(ctx, s.backends.Maintain)
 	defer stopMaintain()
+
+	// Pools whose backend has too little free disk space get no runners, also not the
+	// first ones
+	s.backends.ReadDisks(ctx)
+	stopDisks := startBackground(ctx, s.backends.WatchDisks)
+	defer stopDisks()
 
 	if err := s.start(ctx); err != nil {
 		l.Close()

@@ -301,6 +301,60 @@ func TestUnavailableBackend(t *testing.T) {
 	})
 }
 
+// A backend with too little free disk space gets no runners, also none for min_runners,
+// and offers GitHub no places. Its busy runners still count, since GitHub counts their
+// jobs, and none of its runners is touched.
+func TestLowOnDisk(t *testing.T) {
+	low := true
+	start := func(t *testing.T, a config.PoolConfig) (*Dispatcher, *fakeCreator, pool.Group) {
+		t.Helper()
+		low = true
+		a.Name, a.Backend = "a", "x"
+		d, f, poolMgr, g := setup(t, 100, a, config.PoolConfig{Name: "b", Backend: "y", MaxRunners: 1})
+		poolMgr.WatchDisks(func(name string) bool { return low && name == "x" })
+		return d, f, g
+	}
+	wantCapacity := func(t *testing.T, d *Dispatcher, g pool.Group, want int) {
+		t.Helper()
+		if got, err := d.Capacity(g); err != nil || got != want {
+			t.Errorf("Expected a capacity of %d, got %d, %v", want, got, err)
+		}
+	}
+
+	t.Run("jobs", func(t *testing.T) {
+		d, f, g := start(t, config.PoolConfig{MaxRunners: 5})
+		wantCapacity(t, d, g, 1)
+		converge(t, d, g, Demand{Assigned: 3})
+		expectCreated(t, f, "b")
+
+		low = false
+		wantCapacity(t, d, g, 6)
+		converge(t, d, g, Demand{Assigned: 3})
+		expectCreated(t, f, "b", "a", "a")
+	})
+	t.Run("min_runners", func(t *testing.T) {
+		d, f, g := start(t, config.PoolConfig{MaxRunners: 5, MinRunners: 1})
+		converge(t, d, g, Demand{})
+		expectCreated(t, f)
+
+		low = false
+		converge(t, d, g, Demand{})
+		expectCreated(t, f, "a")
+	})
+	t.Run("busy runners", func(t *testing.T) {
+		d, f, g := start(t, config.PoolConfig{MaxRunners: 5})
+		addRunner(t, f, "1", "a", "busy")
+		addRunner(t, f, "2", "a", "busy")
+		addRunner(t, f, "3", "a", "idle")
+		wantCapacity(t, d, g, 3)
+		converge(t, d, g, Demand{Assigned: 3, Running: 2})
+		expectCreated(t, f)
+		if n, err := f.store.CountActiveRunners("a"); err != nil || n != 3 {
+			t.Errorf("Expected the runners of a to stay, got %d, %v", n, err)
+		}
+	})
+}
+
 // Lower limits stop no runner, and higher ones make room for more.
 func TestConverge_ChangedLimits(t *testing.T) {
 	d, f, pools, g := setup(t, 10, config.PoolConfig{Name: "p", MaxRunners: 1})

@@ -99,6 +99,7 @@ type Options struct {
 	GOOS    string                           // Operating system
 	Euid    func() int                       // The user that runs the checks
 	Free    func(dir string) (uint64, error) // Free bytes for this user
+	Home    func() (string, error)           // Home directory of this user
 	Now     func() time.Time
 	Lookup  func(name string) (*user.User, error)
 	Owner   func(path string, info fs.FileInfo) (uid int, mode fs.FileMode)
@@ -360,6 +361,9 @@ func (d *doctor) setDefaults() {
 	}
 	if d.Free == nil {
 		d.Free = diskspace.Free
+	}
+	if d.Home == nil {
+		d.Home = os.UserHomeDir
 	}
 	if d.Lookup == nil {
 		d.Lookup = user.Lookup
